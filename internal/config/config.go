@@ -9,15 +9,16 @@ import (
 )
 
 type Config struct {
-	HTTPAddr    string
-	RedisAddr   string
-	WorkerCount int
-	DBHost      string
-	DBPort      int
-	DBUser      string
-	DBPassword  string
-	DBName      string
-	DBSSLMode   string
+	HTTPAddr     string
+	RedisAddr    string
+	WorkerCount  int
+	DBHost       string
+	DBPort       int
+	DBUser       string
+	DBPassword   string
+	DBName       string
+	DBSSLMode    string
+	CookieSecure bool
 }
 
 func Load() (*Config, error) {
@@ -49,16 +50,19 @@ func Load() (*Config, error) {
 		}
 	}
 
+	cookieSecure := os.Getenv("COOKIE_SECURE") == "true"
+
 	cfg := &Config{
-		HTTPAddr:    httpAddr,
-		RedisAddr:   redisAddr,
-		WorkerCount: workerCount,
-		DBHost:      os.Getenv("DB_HOST"),
-		DBPort:      port,
-		DBUser:      os.Getenv("DB_USER"),
-		DBPassword:  os.Getenv("DB_PASSWORD"),
-		DBName:      os.Getenv("DB_NAME"),
-		DBSSLMode:   os.Getenv("DB_SSLMODE"),
+		HTTPAddr:     httpAddr,
+		CookieSecure: cookieSecure,
+		RedisAddr:    redisAddr,
+		WorkerCount:  workerCount,
+		DBHost:       os.Getenv("DB_HOST"),
+		DBPort:       port,
+		DBUser:       os.Getenv("DB_USER"),
+		DBPassword:   os.Getenv("DB_PASSWORD"),
+		DBName:       os.Getenv("DB_NAME"),
+		DBSSLMode:    os.Getenv("DB_SSLMODE"),
 	}
 
 	if cfg.DBHost == "" {

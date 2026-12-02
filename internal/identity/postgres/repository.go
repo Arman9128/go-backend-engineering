@@ -1,0 +1,202 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/Arman9128/go-backend-engineering/internal/identity"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const emailUniqueIndex = "idx_users_email_lower"
+
+type Repository struct {
+	db *sql.DB
+}
+
+func NewRepository(db *sql.DB) *Repository {
+	return &Repository{db: db}
+}
+
+var _ identity.Repository = (*Repository)(nil)
+
+func (r *Repository) CreateUserAndSession(
+	ctx context.Context,
+	user identity.User,
+	session identity.Session,
+) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin identity registration transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO users (
+			id, email, name, password_hash,
+			email_verified_at, created_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`,
+		user.ID,
+		user.Email,
+		user.Name,
+		user.PasswordHash,
+		user.EmailVerifiedAt,
+		user.CreatedAt,
+		user.UpdatedAt,
+	)
+	if err != nil {
+		return mapUserInsertError(err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO user_sessions (
+			id, user_id, token_hash, expires_at, created_at
+		)
+		VALUES ($1, $2, $3, $4, $5)
+	`,
+		session.ID,
+		session.UserID,
+		session.TokenHash,
+		session.ExpiresAt,
+		session.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create registration session: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit identity registration transaction: %w", err)
+	}
+
+	return nil
+}
+
+func (r *Repository) GetUserByEmail(
+	ctx context.Context,
+	email string,
+) (identity.User, error) {
+	var user identity.User
+
+	err := r.db.QueryRowContext(ctx, `
+		SELECT
+			id, email, name, COALESCE(password_hash, ''),
+			email_verified_at, created_at, updated_at
+		FROM users
+		WHERE LOWER(email) = LOWER($1)
+	`, email).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.EmailVerifiedAt,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.User{}, identity.ErrUserNotFound
+	}
+	if err != nil {
+		return identity.User{}, fmt.Errorf("get user by email: %w", err)
+	}
+
+	return user, nil
+}
+
+func (r *Repository) CreateSession(
+	ctx context.Context,
+	session identity.Session,
+) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO user_sessions (
+			id, user_id, token_hash, expires_at, created_at
+		)
+		VALUES ($1, $2, $3, $4, $5)
+	`,
+		session.ID,
+		session.UserID,
+		session.TokenHash,
+		session.ExpiresAt,
+		session.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create user session: %w", err)
+	}
+
+	return nil
+}
+
+func (r *Repository) GetUserBySessionTokenHash(
+	ctx context.Context,
+	tokenHash []byte,
+) (identity.User, error) {
+	var user identity.User
+
+	err := r.db.QueryRowContext(ctx, `
+		UPDATE user_sessions AS sessions
+		SET last_seen_at = NOW()
+		FROM users
+		WHERE sessions.user_id = users.id
+			AND sessions.token_hash = $1
+			AND sessions.revoked_at IS NULL
+			AND sessions.expires_at > NOW()
+		RETURNING
+			users.id,
+			users.email,
+			users.name,
+			COALESCE(users.password_hash, ''),
+			users.email_verified_at,
+			users.created_at,
+			users.updated_at
+	`, tokenHash).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.EmailVerifiedAt,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.User{}, identity.ErrUserNotFound
+	}
+	if err != nil {
+		return identity.User{}, fmt.Errorf("get user by session token: %w", err)
+	}
+
+	return user, nil
+}
+
+func (r *Repository) RevokeSession(
+	ctx context.Context,
+	tokenHash []byte,
+) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE user_sessions
+		SET revoked_at = NOW()
+		WHERE token_hash = $1
+			AND revoked_at IS NULL
+	`, tokenHash)
+	if err != nil {
+		return fmt.Errorf("revoke user session: %w", err)
+	}
+
+	return nil
+}
+
+func mapUserInsertError(err error) error {
+	var pgErr *pgconn.PgError
+
+	if errors.As(err, &pgErr) &&
+		pgErr.Code == "23505" &&
+		pgErr.ConstraintName == emailUniqueIndex {
+		return fmt.Errorf("%w: %v", identity.ErrEmailAlreadyUsed, err)
+	}
+
+	return fmt.Errorf("create user: %w", err)
+}

@@ -32,6 +32,8 @@ This repository documents the practical development of engineering skills throug
 - OpenTelemetry
 - GitHub Actions
 
+Technologies are introduced progressively as part of the learning roadmap. Not all technologies are currently implemented.
+
 ## Project Roadmap
 
 1. Go Fundamentals
@@ -53,6 +55,48 @@ The final goal is to build a distributed task processing platform using Go.
 
 The platform will evolve incrementally from a basic application into a production-oriented backend system with APIs, databases, message queues, independent workers, monitoring, and scalable infrastructure.
 
+### Current Implementation
+
+The project already includes a working backend foundation:
+
+- Go HTTP API.
+- PostgreSQL persistence and database migrations.
+- Redis Streams and consumer groups.
+- Transactional Outbox Pattern.
+- Configurable concurrent worker pool.
+- Retry handling and Dead Letter Queue.
+- Idempotent event processing.
+- Processing leases and lease renewal.
+- Atomic task completion.
+- Pending message recovery.
+- Graceful shutdown.
+- Email/password registration and login.
+- Argon2id password hashing.
+- Server-side sessions with hashed tokens.
+- HttpOnly cookie authentication and logout.
+- Authentication middleware for protected routes.
+- Unit, integration, and end-to-end tests.
+- Race detector and static analysis.
+
+### Future Extensions
+
+The practical project may be extended beyond its original task processing scope with additional product functionality.
+
+Planned extensions include:
+
+- Multi-tenant SaaS architecture with independent organizations.
+- Authorization and permission management.
+- Organization membership, roles, and invitations.
+- Project and issue management.
+- Task assignment, priorities, statuses, and comments.
+- Activity history and project analytics.
+- Background job monitoring dashboard.
+- Next.js frontend application.
+- Google OAuth integration.
+- Production deployment and infrastructure.
+
+These extensions complement the core Go backend engineering project. They do not replace its original learning objectives or the twelve-stage engineering roadmap.
+
 ## Learning Philosophy
 
 Every topic is studied through practical implementation.
@@ -60,3 +104,5 @@ Every topic is studied through practical implementation.
 The repository contains exercises, experiments, project milestones, architectural decisions, and technical documentation.
 
 The goal is not just to learn tools, but to understand how and why production-grade systems are designed and operated.
+
+The practical project serves as an evolving environment for applying engineering concepts, validating architectural decisions, and developing production-oriented backend skills.

@@ -15,6 +15,8 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/database"
 	"github.com/Arman9128/go-backend-engineering/internal/httpapi"
 	"github.com/Arman9128/go-backend-engineering/internal/idempotency"
+	"github.com/Arman9128/go-backend-engineering/internal/identity"
+	identitypostgres "github.com/Arman9128/go-backend-engineering/internal/identity/postgres"
 	"github.com/Arman9128/go-backend-engineering/internal/outbox"
 	"github.com/Arman9128/go-backend-engineering/internal/queue"
 	"github.com/Arman9128/go-backend-engineering/internal/storage"
@@ -58,9 +60,17 @@ func run() error {
 	taskService := task.NewService("Task Platform API", taskStorage)
 	handler := httpapi.NewHandler(taskService, db)
 
+	identityRepository := identitypostgres.NewRepository(db)
+	identityService := identity.NewService(identityRepository)
+	identityHandler := httpapi.NewIdentityHandler(identityService, cfg.CookieSecure)
+
+	mux := http.NewServeMux()
+	mux.Handle("/auth/", identityHandler.Routes())
+	mux.Handle("/", handler.Routes())
+
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           handler.Routes(),
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
