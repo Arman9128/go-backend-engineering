@@ -25,6 +25,139 @@ func (p *failingEventProcessor) Process(
 	return errors.New("simulated processing failure")
 }
 
+func TestWorkerRestartRecoveryIntegration(t *testing.T) {
+	if os.Getenv("REDIS_INTEGRATION") != "1" {
+		t.Skip("set REDIS_INTEGRATION=1 to run Redis integration test")
+	}
+
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		addr = "localhost:6379"
+	}
+
+	redisClient, err := queue.NewRedisClient(addr)
+	if err != nil {
+		t.Fatalf("connect to Redis: %v", err)
+	}
+	defer redisClient.Close()
+
+	rawClient := redis.NewClient(&redis.Options{Addr: addr})
+	defer rawClient.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+	stream := "test:worker:restart:" + suffix
+	group := "test-worker-restart-" + suffix
+
+	defer func() {
+		if err := rawClient.Del(
+			context.Background(),
+			stream,
+			stream+":dead",
+		).Err(); err != nil {
+			t.Errorf("delete test Redis streams: %v", err)
+		}
+	}()
+
+	if err := redisClient.CreateConsumerGroup(ctx, stream, group); err != nil {
+		t.Fatalf("create consumer group: %v", err)
+	}
+
+	eventID := time.Now().UnixNano()
+	payload := []byte(`{"id":789,"name":"worker-restart-test"}`)
+
+	if _, err := redisClient.Publish(
+		ctx,
+		stream,
+		eventID,
+		"task.created",
+		payload,
+	); err != nil {
+		t.Fatalf("publish event: %v", err)
+	}
+
+	originalWorker := NewWorker(
+		redisClient,
+		&mockEventProcessor{},
+		stream,
+		group,
+		"worker-before-restart",
+	)
+
+	originalMessages, err := redisClient.ReadGroup(
+		ctx,
+		stream,
+		group,
+		originalWorker.consumer,
+		10,
+		time.Second,
+	)
+	if err != nil {
+		t.Fatalf("read message with original worker: %v", err)
+	}
+	if len(originalMessages) != 1 {
+		t.Fatalf("original worker messages = %d, want 1", len(originalMessages))
+	}
+
+	originalMessage := originalMessages[0]
+
+	pendingBeforeRecovery, err := rawClient.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: stream,
+		Group:  group,
+		Start:  originalMessage.ID,
+		End:    originalMessage.ID,
+		Count:  1,
+	}).Result()
+	if err != nil {
+		t.Fatalf("check pending message before recovery: %v", err)
+	}
+	if len(pendingBeforeRecovery) != 1 {
+		t.Fatalf("pending messages before recovery = %d, want 1", len(pendingBeforeRecovery))
+	}
+
+	time.Sleep(100 * time.Millisecond)
+
+	processor := &mockEventProcessor{}
+	restartedWorker := NewWorker(
+		redisClient,
+		processor,
+		stream,
+		group,
+		"worker-after-restart",
+	)
+	restartedWorker.claimMinIdle = 50 * time.Millisecond
+
+	if err := restartedWorker.recoverPending(ctx); err != nil {
+		t.Fatalf("recover pending messages after restart: %v", err)
+	}
+
+	if processor.calls != 1 {
+		t.Fatalf("restarted worker processor calls = %d, want 1", processor.calls)
+	}
+
+	pendingAfterRecovery, err := rawClient.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: stream,
+		Group:  group,
+		Start:  originalMessage.ID,
+		End:    originalMessage.ID,
+		Count:  1,
+	}).Result()
+	if err != nil {
+		t.Fatalf("check pending message after recovery: %v", err)
+	}
+	if len(pendingAfterRecovery) != 0 {
+		t.Fatalf("pending messages after recovery = %d, want 0", len(pendingAfterRecovery))
+	}
+
+	t.Logf(
+		"Worker restart recovery succeeded: message_id=%s event_id=%d",
+		originalMessage.ID,
+		eventID,
+	)
+}
+
 func TestWorkerDeadLetterIntegration(t *testing.T) {
 	if os.Getenv("REDIS_INTEGRATION") != "1" {
 		t.Skip("set REDIS_INTEGRATION=1 to run Redis integration test")

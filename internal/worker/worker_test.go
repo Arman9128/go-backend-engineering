@@ -10,18 +10,21 @@ import (
 )
 
 type mockMessageQueue struct {
-	messages         []queue.Message
-	pending          []queue.Message
-	acknowledged     []string
-	claimCalls       int
-	claimNext        string
-	claimErr         error
-	ackErr           error
-	createGroupErr   error
-	deadLettered     []string
-	deadLetterCalls  int
-	deadLetterResult bool
-	deadLetterErr    error
+	messages           []queue.Message
+	pending            []queue.Message
+	acknowledged       []string
+	claimCalls         int
+	claimNext          string
+	claimErr           error
+	claimResponses     []claimPendingResponse
+	claimStarts        []string
+	claimResponseIndex int
+	ackErr             error
+	createGroupErr     error
+	deadLettered       []string
+	deadLetterCalls    int
+	deadLetterResult   bool
+	deadLetterErr      error
 }
 
 func (m *mockMessageQueue) CreateConsumerGroup(
@@ -79,6 +82,12 @@ func (m *mockMessageQueue) MoveToDeadLetter(
 	return m.deadLetterResult, nil
 }
 
+type claimPendingResponse struct {
+	messages []queue.Message
+	next     string
+	err      error
+}
+
 func (m *mockMessageQueue) ClaimPending(
 	ctx context.Context,
 	stream string,
@@ -89,6 +98,18 @@ func (m *mockMessageQueue) ClaimPending(
 	count int64,
 ) ([]queue.Message, string, error) {
 	m.claimCalls++
+	m.claimStarts = append(m.claimStarts, start)
+
+	if len(m.claimResponses) > 0 {
+		if m.claimResponseIndex >= len(m.claimResponses) {
+			return nil, "", errors.New("unexpected ClaimPending call")
+		}
+
+		response := m.claimResponses[m.claimResponseIndex]
+		m.claimResponseIndex++
+
+		return response.messages, response.next, response.err
+	}
 
 	if m.claimErr != nil {
 		return nil, "", m.claimErr
@@ -369,6 +390,158 @@ func TestWorkerRecoverPending(t *testing.T) {
 		messageQueue.acknowledged[0] != message.ID {
 		t.Fatalf("acknowledged messages = %v, want [%s]",
 			messageQueue.acknowledged, message.ID)
+	}
+}
+
+func TestWorkerRecoverPendingIntakeCancellation(t *testing.T) {
+	messageQueue := &mockMessageQueue{}
+	processor := &mockEventProcessor{}
+	worker := NewWorker(
+		messageQueue,
+		processor,
+		"tasks:events",
+		"task-workers",
+		"worker-1",
+	)
+
+	intakeCtx, cancelIntake := context.WithCancel(context.Background())
+	cancelIntake()
+
+	err := worker.recoverPendingWithContexts(intakeCtx, context.Background())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("recoverPendingWithContexts() error = %v, want %v", err, context.Canceled)
+	}
+
+	if messageQueue.claimCalls != 0 {
+		t.Fatalf("ClaimPending() calls = %d, want 0", messageQueue.claimCalls)
+	}
+}
+
+func TestWorkerRecoverPendingProcessingCancellation(t *testing.T) {
+	messageQueue := &mockMessageQueue{}
+	processor := &mockEventProcessor{}
+	worker := NewWorker(
+		messageQueue,
+		processor,
+		"tasks:events",
+		"task-workers",
+		"worker-1",
+	)
+
+	processingCtx, cancelProcessing := context.WithCancel(context.Background())
+	cancelProcessing()
+
+	err := worker.recoverPendingWithContexts(context.Background(), processingCtx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("recoverPendingWithContexts() error = %v, want %v", err, context.Canceled)
+	}
+
+	if messageQueue.claimCalls != 0 {
+		t.Fatalf("ClaimPending() calls = %d, want 0", messageQueue.claimCalls)
+	}
+}
+
+func TestWorkerRecoverPendingClaimError(t *testing.T) {
+	claimErr := errors.New("redis claim failed")
+	messageQueue := &mockMessageQueue{
+		claimErr: claimErr,
+	}
+	processor := &mockEventProcessor{}
+
+	worker := NewWorker(
+		messageQueue,
+		processor,
+		"tasks:events",
+		"task-workers",
+		"worker-1",
+	)
+
+	err := worker.recoverPending(context.Background())
+	if !errors.Is(err, claimErr) {
+		t.Fatalf("recoverPending() error = %v, want %v", err, claimErr)
+	}
+
+	if messageQueue.claimCalls != 1 {
+		t.Fatalf("ClaimPending() calls = %d, want 1", messageQueue.claimCalls)
+	}
+
+	if processor.calls != 0 {
+		t.Fatalf("processor calls = %d, want 0", processor.calls)
+	}
+
+	if len(messageQueue.acknowledged) != 0 {
+		t.Fatalf("ACK calls = %d, want 0", len(messageQueue.acknowledged))
+	}
+}
+
+func TestWorkerRecoverPendingMultipleBatches(t *testing.T) {
+	messages := [][]queue.Message{
+		{
+			{ID: "3-0", EventID: 3},
+			{ID: "4-0", EventID: 4},
+		},
+		{
+			{ID: "5-0", EventID: 5},
+			{ID: "6-0", EventID: 6},
+		},
+		{
+			{ID: "7-0", EventID: 7},
+		},
+	}
+
+	messageQueue := &mockMessageQueue{
+		claimResponses: []claimPendingResponse{
+			{messages: messages[0], next: "5-0"},
+			{messages: messages[1], next: "7-0"},
+			{messages: messages[2], next: "0-0"},
+		},
+	}
+
+	processor := &mockEventProcessor{}
+	worker := NewWorker(
+		messageQueue,
+		processor,
+		"tasks:events",
+		"task-workers",
+		"worker-1",
+	)
+
+	if err := worker.recoverPending(context.Background()); err != nil {
+		t.Fatalf("recoverPending() error = %v", err)
+	}
+
+	if messageQueue.claimCalls != 3 {
+		t.Fatalf("ClaimPending() calls = %d, want 3", messageQueue.claimCalls)
+	}
+
+	expectedStarts := []string{"0-0", "5-0", "7-0"}
+	if len(messageQueue.claimStarts) != len(expectedStarts) {
+		t.Fatalf("ClaimPending() starts = %v, want %v",
+			messageQueue.claimStarts, expectedStarts)
+	}
+
+	for i, want := range expectedStarts {
+		if messageQueue.claimStarts[i] != want {
+			t.Errorf("ClaimPending() start[%d] = %q, want %q",
+				i, messageQueue.claimStarts[i], want)
+		}
+	}
+
+	if processor.calls != 5 {
+		t.Fatalf("processor calls = %d, want 5", processor.calls)
+	}
+
+	expectedACKs := []string{"3-0", "4-0", "5-0", "6-0", "7-0"}
+	if len(messageQueue.acknowledged) != len(expectedACKs) {
+		t.Fatalf("acknowledged messages = %v, want %v",
+			messageQueue.acknowledged, expectedACKs)
+	}
+
+	for i, want := range expectedACKs {
+		if messageQueue.acknowledged[i] != want {
+			t.Errorf("acknowledged[%d] = %q, want %q",
+				i, messageQueue.acknowledged[i], want)
+		}
 	}
 }
 
