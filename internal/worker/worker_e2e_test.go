@@ -25,6 +25,25 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+type failOnceCompleteStore struct {
+	idempotency.Store
+	err    error
+	failed bool
+}
+
+func (s *failOnceCompleteStore) Complete(
+	ctx context.Context,
+	eventID int64,
+	token string,
+) error {
+	if !s.failed {
+		s.failed = true
+		return s.err
+	}
+
+	return s.Store.Complete(ctx, eventID, token)
+}
+
 func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	if os.Getenv("POSTGRES_INTEGRATION") != "1" ||
 		os.Getenv("REDIS_INTEGRATION") != "1" {
@@ -364,8 +383,167 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("pending messages = %d, want 0", len(pending))
 	}
 
+	// Verify recovery after the business operation succeeds but
+	// idempotency completion temporarily fails.
+	recoveryTask, err := taskService.SubmitTaskWithTags(
+		"idempotency recovery integration task",
+		[]string{"integration", "recovery"},
+	)
+	if err != nil {
+		t.Fatalf("submit recovery task: %v", err)
+	}
+
+	var recoveryEventID int64
+	if err := testDB.QueryRowContext(ctx, `
+		SELECT id
+		FROM outbox_events
+		WHERE aggregate_id = $1
+		  AND event_type = 'task.created'
+	`, recoveryTask.ID).Scan(&recoveryEventID); err != nil {
+		t.Fatalf("read recovery outbox event: %v", err)
+	}
+
+	recoveryPublished, err := publisher.PublishNext(ctx)
+	if err != nil {
+		t.Fatalf("publish recovery event: %v", err)
+	}
+	if !recoveryPublished {
+		t.Fatal("recovery event was not published")
+	}
+
+	recoveryMessages, err := redisClient.ReadGroup(
+		ctx, stream, group, consumer, 10, time.Second,
+	)
+	if err != nil {
+		t.Fatalf("read recovery event: %v", err)
+	}
+	if len(recoveryMessages) != 1 {
+		t.Fatalf("recovery messages = %d, want 1", len(recoveryMessages))
+	}
+	if recoveryMessages[0].EventID != recoveryEventID {
+		t.Fatalf("recovery event ID = %d, want %d", recoveryMessages[0].EventID, recoveryEventID)
+	}
+
+	recoveryStore := &failOnceCompleteStore{
+		Store: idempotency.NewPostgresStore(testDB, time.Second),
+		err:   fmt.Errorf("simulated idempotency completion failure"),
+	}
+	worker.SetIdempotencyStore(recoveryStore)
+	worker.leaseRenewInterval = 0
+	worker.claimMinIdle = time.Millisecond
+
+	worker.processMessages(ctx, recoveryMessages)
+
+	if !recoveryStore.failed {
+		t.Fatal("expected the first idempotency completion to fail")
+	}
+
+	var recoveryTaskStatus string
+	if err := testDB.QueryRowContext(ctx,
+		"SELECT status FROM tasks WHERE id = $1",
+		recoveryTask.ID,
+	).Scan(&recoveryTaskStatus); err != nil {
+		t.Fatalf("read task status after simulated failure: %v", err)
+	}
+	if recoveryTaskStatus != task.StatusCompleted {
+		t.Fatalf("task status after simulated failure = %q, want completed", recoveryTaskStatus)
+	}
+
+	var recoveryEventStatus string
+	var recoveryAttempts int
+	if err := testDB.QueryRowContext(ctx, `
+		SELECT status, attempts
+		FROM processed_events
+		WHERE event_id = $1
+	`, recoveryEventID).Scan(&recoveryEventStatus, &recoveryAttempts); err != nil {
+		t.Fatalf("read idempotency state after simulated failure: %v", err)
+	}
+	if recoveryEventStatus != "processing" {
+		t.Fatalf("event status after simulated failure = %q, want processing", recoveryEventStatus)
+	}
+	if recoveryAttempts != 1 {
+		t.Fatalf("attempts after first processing = %d, want 1", recoveryAttempts)
+	}
+
+	pendingAfterFailure, err := rawRedis.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: stream, Group: group, Start: "-", End: "+", Count: 10,
+	}).Result()
+	if err != nil {
+		t.Fatalf("check pending message after simulated failure: %v", err)
+	}
+	if len(pendingAfterFailure) != 1 {
+		t.Fatalf("pending messages after simulated failure = %d, want 1", len(pendingAfterFailure))
+	}
+
+	// Wait until PostgreSQL confirms that the idempotency lease has expired.
+	for {
+		var leaseExpired bool
+		if err := testDB.QueryRowContext(ctx, `
+			SELECT locked_until <= NOW()
+			FROM processed_events
+			WHERE event_id = $1
+		`, recoveryEventID).Scan(&leaseExpired); err != nil {
+			t.Fatalf("check idempotency lease expiration: %v", err)
+		}
+		if leaseExpired {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for idempotency lease expiration: %v", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	if err := worker.recoverPending(ctx); err != nil {
+		t.Fatalf("recover pending event: %v", err)
+	}
+
+	if err := testDB.QueryRowContext(ctx, `
+		SELECT status, attempts
+		FROM processed_events
+		WHERE event_id = $1
+	`, recoveryEventID).Scan(&recoveryEventStatus, &recoveryAttempts); err != nil {
+		t.Fatalf("read idempotency state after recovery: %v", err)
+	}
+	if recoveryEventStatus != "completed" {
+		t.Fatalf("event status after recovery = %q, want completed", recoveryEventStatus)
+	}
+	if recoveryAttempts != 2 {
+		t.Fatalf("attempts after recovery = %d, want 2", recoveryAttempts)
+	}
+
+	if err := testDB.QueryRowContext(ctx,
+		"SELECT status FROM tasks WHERE id = $1",
+		recoveryTask.ID,
+	).Scan(&recoveryTaskStatus); err != nil {
+		t.Fatalf("read task status after recovery: %v", err)
+	}
+	if recoveryTaskStatus != task.StatusCompleted {
+		t.Fatalf("task status after recovery = %q, want completed", recoveryTaskStatus)
+	}
+
+	pendingAfterRecovery, err := rawRedis.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: stream, Group: group, Start: "-", End: "+", Count: 10,
+	}).Result()
+	if err != nil {
+		t.Fatalf("check pending messages after recovery: %v", err)
+	}
+	if len(pendingAfterRecovery) != 0 {
+		t.Fatalf("pending messages after recovery = %d, want 0", len(pendingAfterRecovery))
+	}
+
+	deadLetterAfterRecovery, err := rawRedis.XRange(ctx, stream+":dead", "-", "+").Result()
+	if err != nil {
+		t.Fatalf("check dead letter stream after recovery: %v", err)
+	}
+	if len(deadLetterAfterRecovery) != 0 {
+		t.Fatalf("dead letter messages after recovery = %d, want 0", len(deadLetterAfterRecovery))
+	}
+
 	t.Logf(
-		"End-to-end task processing succeeded: task_id=%d event_id=%d",
+		"End-to-end processing and failure recovery succeeded: task_id=%d event_id=%d",
 		created.ID,
 		eventID,
 	)
