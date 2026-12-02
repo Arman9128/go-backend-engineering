@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,11 +79,29 @@ func newMockIdentityService() *mockIdentityService {
 	}
 }
 
+func newTestIdentityHandler(service IdentityService, cookieSecure bool) *IdentityHandler {
+	handler := NewIdentityHandler(service, cookieSecure)
+	handler.SetAllowedOrigin("http://localhost:8080")
+	handler.SetRateLimitStore(&mockRateLimitStore{
+		count: 0,
+		ttl:   time.Minute,
+	})
+	return handler
+}
+
+func newTestRequest(method, target string, body io.Reader) *http.Request {
+	request := httptest.NewRequest(method, target, body)
+	if method == http.MethodPost {
+		request.Header.Set("Origin", "http://localhost:8080")
+	}
+	return request
+}
+
 func TestIdentityRegister(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, true)
+	handler := newTestIdentityHandler(service, true)
 
-	request := httptest.NewRequest(
+	request := newTestRequest(
 		http.MethodPost,
 		"/auth/register",
 		strings.NewReader(`{
@@ -124,6 +143,15 @@ func TestIdentityRegister(t *testing.T) {
 	if cookie.SameSite != http.SameSiteLaxMode {
 		t.Errorf("expected SameSite=Lax, got %v", cookie.SameSite)
 	}
+	if cookie.Path != "/" {
+		t.Errorf("expected cookie Path=/, got %q", cookie.Path)
+	}
+	if cookie.Expires.IsZero() {
+		t.Error("session cookie must have an expiration time")
+	}
+	if cookie.MaxAge <= 0 {
+		t.Errorf("expected positive cookie MaxAge, got %d", cookie.MaxAge)
+	}
 
 	body := recorder.Body.String()
 	if strings.Contains(body, service.authResult.Token) {
@@ -149,9 +177,9 @@ func TestIdentityRegister(t *testing.T) {
 func TestIdentityRegisterInvalidData(t *testing.T) {
 	service := newMockIdentityService()
 	service.registerErr = identity.ErrInvalidRegistration
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(
+	request := newTestRequest(
 		http.MethodPost,
 		"/auth/register",
 		strings.NewReader(`{"email":"invalid"}`),
@@ -168,9 +196,9 @@ func TestIdentityRegisterInvalidData(t *testing.T) {
 func TestIdentityRegisterInternalError(t *testing.T) {
 	service := newMockIdentityService()
 	service.registerErr = errors.New("database email connection failed")
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(
+	request := newTestRequest(
 		http.MethodPost,
 		"/auth/register",
 		strings.NewReader(`{"email":"user@example.com","name":"Test User","password":"strong-password"}`),
@@ -187,9 +215,9 @@ func TestIdentityRegisterInternalError(t *testing.T) {
 func TestIdentityRegisterDuplicateEmail(t *testing.T) {
 	service := newMockIdentityService()
 	service.registerErr = identity.ErrEmailAlreadyUsed
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(
+	request := newTestRequest(
 		http.MethodPost,
 		"/auth/register",
 		strings.NewReader(`{
@@ -209,9 +237,9 @@ func TestIdentityRegisterDuplicateEmail(t *testing.T) {
 
 func TestIdentityLogin(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(
+	request := newTestRequest(
 		http.MethodPost,
 		"/auth/login",
 		strings.NewReader(`{
@@ -231,21 +259,34 @@ func TestIdentityLogin(t *testing.T) {
 		t.Errorf("expected 1 login call, got %d", service.loginCalls)
 	}
 
-	cookie := recorder.Result().Cookies()
-	if len(cookie) != 1 || cookie[0].Value != service.authResult.Token {
-		t.Error("expected session cookie to be set")
+	cookies := recorder.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected 1 session cookie, got %d", len(cookies))
 	}
-	if cookie[0].Secure {
+	cookie := cookies[0]
+	if cookie.Value != service.authResult.Token {
+		t.Error("unexpected session cookie value")
+	}
+	if !cookie.HttpOnly {
+		t.Error("session cookie must be HttpOnly")
+	}
+	if cookie.Secure {
 		t.Error("cookie must not be Secure when disabled in configuration")
+	}
+	if cookie.Path != "/" {
+		t.Errorf("expected cookie Path=/, got %q", cookie.Path)
+	}
+	if cookie.SameSite != http.SameSiteLaxMode {
+		t.Errorf("expected SameSite=Lax, got %v", cookie.SameSite)
 	}
 }
 
 func TestIdentityLoginInvalidCredentials(t *testing.T) {
 	service := newMockIdentityService()
 	service.loginErr = identity.ErrInvalidCredentials
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(
+	request := newTestRequest(
 		http.MethodPost,
 		"/auth/login",
 		strings.NewReader(`{
@@ -262,11 +303,90 @@ func TestIdentityLoginInvalidCredentials(t *testing.T) {
 	}
 }
 
+func TestIdentityLoginDoesNotRevealAccountExistence(t *testing.T) {
+	tests := []struct {
+		name  string
+		email string
+	}{
+		{name: "wrong password", email: "user@example.com"},
+		{name: "unknown email", email: "unknown@example.com"},
+	}
+
+	var expectedBody string
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := newMockIdentityService()
+			service.loginErr = identity.ErrInvalidCredentials
+			handler := newTestIdentityHandler(service, false)
+
+			request := newTestRequest(
+				http.MethodPost,
+				"/auth/login",
+				strings.NewReader(`{"email":"`+tt.email+`","password":"wrong-password"}`),
+			)
+			recorder := httptest.NewRecorder()
+
+			handler.Routes().ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusUnauthorized {
+				t.Fatalf("expected status 401, got %d", recorder.Code)
+			}
+
+			if len(recorder.Result().Cookies()) != 0 {
+				t.Error("failed login must not set a session cookie")
+			}
+
+			if expectedBody == "" {
+				expectedBody = recorder.Body.String()
+			} else if recorder.Body.String() != expectedBody {
+				t.Errorf("login responses differ and may reveal account existence:\nfirst: %s\ncurrent: %s",
+					expectedBody, recorder.Body.String())
+			}
+
+			if !strings.Contains(recorder.Body.String(), "invalid email or password") {
+				t.Errorf("unexpected login error response: %s", recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestIdentityLoginHidesInternalError(t *testing.T) {
+	service := newMockIdentityService()
+	service.loginErr = errors.New("database connection password leaked")
+	handler := newTestIdentityHandler(service, false)
+
+	request := newTestRequest(
+		http.MethodPost,
+		"/auth/login",
+		strings.NewReader(`{"email":"user@example.com","password":"password"}`),
+	)
+	recorder := httptest.NewRecorder()
+
+	handler.Routes().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d", recorder.Code)
+	}
+
+	if strings.Contains(recorder.Body.String(), "database connection password leaked") {
+		t.Error("internal error details must not be exposed")
+	}
+
+	if !strings.Contains(recorder.Body.String(), "failed to log in") {
+		t.Errorf("expected generic login error, got: %s", recorder.Body.String())
+	}
+
+	if len(recorder.Result().Cookies()) != 0 {
+		t.Error("failed login must not set a session cookie")
+	}
+}
+
 func TestIdentityMe(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	request := newTestRequest(http.MethodGet, "/auth/me", nil)
 	request.AddCookie(&http.Cookie{
 		Name:  sessionCookieName,
 		Value: "valid-session-token",
@@ -293,9 +413,9 @@ func TestIdentityMe(t *testing.T) {
 
 func TestIdentityMeWithoutCookie(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	request := newTestRequest(http.MethodGet, "/auth/me", nil)
 	recorder := httptest.NewRecorder()
 
 	handler.Routes().ServeHTTP(recorder, request)
@@ -311,9 +431,9 @@ func TestIdentityMeWithoutCookie(t *testing.T) {
 func TestIdentityMeInvalidSession(t *testing.T) {
 	service := newMockIdentityService()
 	service.authenticateErr = identity.ErrInvalidSession
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	request := newTestRequest(http.MethodGet, "/auth/me", nil)
 	request.AddCookie(&http.Cookie{
 		Name:  sessionCookieName,
 		Value: "expired-session-token",
@@ -327,16 +447,26 @@ func TestIdentityMeInvalidSession(t *testing.T) {
 	}
 
 	cookies := recorder.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].MaxAge != -1 {
-		t.Error("expected invalid session cookie to be cleared")
+	if len(cookies) != 1 {
+		t.Fatalf("expected 1 clearing cookie, got %d", len(cookies))
+	}
+	cookie := cookies[0]
+	if cookie.MaxAge != -1 {
+		t.Errorf("expected MaxAge=-1, got %d", cookie.MaxAge)
+	}
+	if cookie.Value != "" || cookie.Path != "/" {
+		t.Error("clearing cookie must have an empty value and Path=/")
+	}
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		t.Error("clearing cookie must preserve HttpOnly and SameSite=Lax")
 	}
 }
 
 func TestIdentityLogout(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	request := newTestRequest(http.MethodPost, "/auth/logout", nil)
 	request.AddCookie(&http.Cookie{
 		Name:  sessionCookieName,
 		Value: "valid-session-token",
@@ -356,16 +486,19 @@ func TestIdentityLogout(t *testing.T) {
 	}
 
 	cookies := recorder.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].MaxAge != -1 {
+	if len(cookies) != 1 {
+		t.Fatalf("expected 1 clearing cookie, got %d", len(cookies))
+	}
+	if cookies[0].MaxAge != -1 || cookies[0].Value != "" {
 		t.Error("expected session cookie to be cleared")
 	}
 }
 
 func TestIdentityLogoutWithoutCookie(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
-	request := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	request := newTestRequest(http.MethodPost, "/auth/logout", nil)
 	recorder := httptest.NewRecorder()
 
 	handler.Routes().ServeHTTP(recorder, request)
@@ -393,9 +526,9 @@ func TestIdentityInvalidJSON(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			service := newMockIdentityService()
-			handler := NewIdentityHandler(service, false)
+			handler := newTestIdentityHandler(service, false)
 
-			request := httptest.NewRequest(
+			request := newTestRequest(
 				http.MethodPost,
 				"/auth/login",
 				strings.NewReader(test.body),
@@ -416,7 +549,7 @@ func TestIdentityInvalidJSON(t *testing.T) {
 
 func TestRequireAuthentication(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := AuthenticatedUser(r.Context())
@@ -435,7 +568,7 @@ func TestRequireAuthentication(t *testing.T) {
 
 	protected := handler.RequireAuthentication(next)
 
-	request := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	request := newTestRequest(http.MethodGet, "/protected", nil)
 	request.AddCookie(&http.Cookie{
 		Name:  sessionCookieName,
 		Value: "valid-session-token",
@@ -451,13 +584,13 @@ func TestRequireAuthentication(t *testing.T) {
 
 func TestRequireAuthenticationWithoutCookie(t *testing.T) {
 	service := newMockIdentityService()
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
 	protected := handler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("protected handler must not be called")
 	}))
 
-	request := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	request := newTestRequest(http.MethodGet, "/protected", nil)
 	recorder := httptest.NewRecorder()
 
 	protected.ServeHTTP(recorder, request)
@@ -473,13 +606,13 @@ func TestRequireAuthenticationWithoutCookie(t *testing.T) {
 func TestRequireAuthenticationInternalError(t *testing.T) {
 	service := newMockIdentityService()
 	service.authenticateErr = errors.New("database unavailable")
-	handler := NewIdentityHandler(service, false)
+	handler := newTestIdentityHandler(service, false)
 
 	protected := handler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("protected handler must not be called")
 	}))
 
-	request := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	request := newTestRequest(http.MethodGet, "/protected", nil)
 	request.AddCookie(&http.Cookie{
 		Name:  sessionCookieName,
 		Value: "valid-session-token",

@@ -334,6 +334,22 @@ func TestServiceLoginRejectsInvalidCredentials(t *testing.T) {
 	}
 }
 
+func TestDummyPasswordHashIsValid(t *testing.T) {
+	NewService(newMockRepository())
+
+	if dummyPasswordHash == "" {
+		t.Fatal("dummy password hash was not initialized")
+	}
+
+	valid, err := VerifyPassword("arbitrary-password", dummyPasswordHash)
+	if err != nil {
+		t.Fatalf("verify dummy password hash: %v", err)
+	}
+	if valid {
+		t.Fatal("arbitrary password unexpectedly matched dummy hash")
+	}
+}
+
 func TestServiceAuthenticateAndLogout(t *testing.T) {
 	repository := newMockRepository()
 	service := NewService(repository)

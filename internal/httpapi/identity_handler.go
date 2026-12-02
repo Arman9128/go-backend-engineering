@@ -22,8 +22,10 @@ type IdentityService interface {
 }
 
 type IdentityHandler struct {
-	service      IdentityService
-	cookieSecure bool
+	service        IdentityService
+	cookieSecure   bool
+	rateLimitStore RateLimitStore
+	allowedOrigin  string
 }
 
 func NewIdentityHandler(service IdentityService, cookieSecure bool) *IdentityHandler {
@@ -31,6 +33,14 @@ func NewIdentityHandler(service IdentityService, cookieSecure bool) *IdentityHan
 		service:      service,
 		cookieSecure: cookieSecure,
 	}
+}
+
+func (h *IdentityHandler) SetRateLimitStore(store RateLimitStore) {
+	h.rateLimitStore = store
+}
+
+func (h *IdentityHandler) SetAllowedOrigin(origin string) {
+	h.allowedOrigin = origin
 }
 
 type authRequest struct {
@@ -54,10 +64,22 @@ type identityAuthResponse struct {
 func (h *IdentityHandler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("POST /auth/register", h.register)
-	mux.HandleFunc("POST /auth/login", h.login)
+	mux.Handle("POST /auth/register", validateOrigin(h.allowedOrigin, rateLimit(
+		h.rateLimitStore,
+		"register",
+		5,
+		time.Hour,
+		http.HandlerFunc(h.register),
+	)))
+	mux.Handle("POST /auth/login", validateOrigin(h.allowedOrigin, rateLimit(
+		h.rateLimitStore,
+		"login",
+		10,
+		15*time.Minute,
+		http.HandlerFunc(h.login),
+	)))
 	mux.HandleFunc("GET /auth/me", h.me)
-	mux.HandleFunc("POST /auth/logout", h.logout)
+	mux.Handle("POST /auth/logout", validateOrigin(h.allowedOrigin, http.HandlerFunc(h.logout)))
 
 	return mux
 }

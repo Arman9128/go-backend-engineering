@@ -2,8 +2,11 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -19,6 +22,54 @@ type Config struct {
 	DBName       string
 	DBSSLMode    string
 	CookieSecure bool
+	AppOrigin    string
+}
+
+func normalizeOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid APP_ORIGIN: %w", err)
+	}
+
+	scheme := strings.ToLower(u.Scheme)
+
+	if (scheme != "http" && scheme != "https") ||
+		u.Host == "" ||
+		u.User != nil ||
+		(u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" ||
+		u.Fragment != "" ||
+		u.Opaque != "" {
+		return "", fmt.Errorf("invalid APP_ORIGIN: expected an absolute HTTP or HTTPS origin")
+	}
+
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("invalid APP_ORIGIN: hostname is required")
+	}
+
+	port := u.Port()
+	if port != "" {
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return "", fmt.Errorf("invalid APP_ORIGIN: port must be between 1 and 65535")
+		}
+		port = strconv.Itoa(portNumber)
+	}
+
+	if (scheme == "http" && port == "80") ||
+		(scheme == "https" && port == "443") {
+		port = ""
+	}
+
+	authority := host
+	if port != "" {
+		authority = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		authority = "[" + host + "]"
+	}
+
+	return scheme + "://" + authority, nil
 }
 
 func Load() (*Config, error) {
@@ -51,10 +102,15 @@ func Load() (*Config, error) {
 	}
 
 	cookieSecure := os.Getenv("COOKIE_SECURE") == "true"
+	appOrigin, err := normalizeOrigin(os.Getenv("APP_ORIGIN"))
+	if err != nil {
+		return nil, err
+	}
 
 	cfg := &Config{
 		HTTPAddr:     httpAddr,
 		CookieSecure: cookieSecure,
+		AppOrigin:    appOrigin,
 		RedisAddr:    redisAddr,
 		WorkerCount:  workerCount,
 		DBHost:       os.Getenv("DB_HOST"),

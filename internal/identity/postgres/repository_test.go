@@ -433,3 +433,44 @@ func TestMapUserInsertErrorDoesNotMapOtherUniqueConstraints(t *testing.T) {
 		t.Errorf("constraint = %q, want users_pkey", got.ConstraintName)
 	}
 }
+
+func TestDeleteExpiredSessions(t *testing.T) {
+	repository, mock := newTestRepository(t)
+
+	mock.ExpectExec("DELETE FROM user_sessions\\s+WHERE expires_at <= NOW\\(\\)").
+		WillReturnResult(sqlmock.NewResult(0, 3))
+
+	deleted, err := repository.DeleteExpiredSessions(context.Background())
+	if err != nil {
+		t.Fatalf("delete expired sessions: %v", err)
+	}
+
+	if deleted != 3 {
+		t.Errorf("deleted = %d, want 3", deleted)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestDeleteExpiredSessionsReturnsDatabaseError(t *testing.T) {
+	repository, mock := newTestRepository(t)
+	databaseErr := errors.New("database unavailable")
+
+	mock.ExpectExec("DELETE FROM user_sessions\\s+WHERE expires_at <= NOW\\(\\)").
+		WillReturnError(databaseErr)
+
+	deleted, err := repository.DeleteExpiredSessions(context.Background())
+	if !errors.Is(err, databaseErr) {
+		t.Fatalf("error = %v, want wrapped database error", err)
+	}
+
+	if deleted != 0 {
+		t.Errorf("deleted = %d, want 0", deleted)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}

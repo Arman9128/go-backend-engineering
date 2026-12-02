@@ -63,6 +63,8 @@ func run() error {
 	identityRepository := identitypostgres.NewRepository(db)
 	identityService := identity.NewService(identityRepository)
 	identityHandler := httpapi.NewIdentityHandler(identityService, cfg.CookieSecure)
+	identityHandler.SetRateLimitStore(redisClient)
+	identityHandler.SetAllowedOrigin(cfg.AppOrigin)
 
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", identityHandler.Routes())
@@ -88,6 +90,9 @@ func run() error {
 	workerCtx, cancelWorker := context.WithCancel(context.Background())
 	defer cancelWorker()
 
+	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
+	defer cancelCleanup()
+
 	publisher := outbox.NewPublisher(db, redisClient, "tasks:events")
 	taskProcessor := worker.NewTaskProcessor(taskService)
 	taskPool := worker.NewPool(
@@ -103,12 +108,18 @@ func run() error {
 	taskPool.SetIdempotencyStore(idempotencyStore)
 
 	publisherDone := make(chan struct{})
+	cleanupDone := make(chan struct{})
 	workerDone := make(chan error, 1)
 	serverErrors := make(chan error, 1)
 
 	go func() {
 		defer close(publisherDone)
 		runOutboxPublisher(publisherCtx, publisher, 500*time.Millisecond)
+	}()
+
+	go func() {
+		defer close(cleanupDone)
+		runSessionCleanup(cleanupCtx, identityRepository, time.Hour)
 	}()
 
 	go func() {
@@ -177,6 +188,9 @@ func run() error {
 	cancelPublisher()
 	<-publisherDone
 
+	cancelCleanup()
+	<-cleanupDone
+
 	cancelWorker()
 	if !workerFinished {
 		workerErr := <-workerDone
@@ -224,6 +238,38 @@ func runOutboxPublisher(
 		select {
 		case <-ctx.Done():
 			log.Println("Outbox publisher stopped")
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func runSessionCleanup(
+	ctx context.Context,
+	repository identity.SessionCleanupRepository,
+	interval time.Duration,
+) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	log.Println("Expired session cleanup started")
+
+	for {
+		cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		deleted, err := repository.DeleteExpiredSessions(cleanupCtx)
+		cancel()
+
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("Expired session cleanup error: %v", err)
+			}
+		} else if deleted > 0 {
+			log.Printf("Expired sessions deleted: %d", deleted)
+		}
+
+		select {
+		case <-ctx.Done():
+			log.Println("Expired session cleanup stopped")
 			return
 		case <-ticker.C:
 		}

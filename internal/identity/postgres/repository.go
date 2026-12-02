@@ -21,6 +21,7 @@ func NewRepository(db *sql.DB) *Repository {
 }
 
 var _ identity.Repository = (*Repository)(nil)
+var _ identity.SessionCleanupRepository = (*Repository)(nil)
 
 func (r *Repository) CreateUserAndSession(
 	ctx context.Context,
@@ -199,4 +200,21 @@ func mapUserInsertError(err error) error {
 	}
 
 	return fmt.Errorf("create user: %w", err)
+}
+
+func (r *Repository) DeleteExpiredSessions(ctx context.Context) (int64, error) {
+	result, err := r.db.ExecContext(ctx, `
+                DELETE FROM user_sessions
+                WHERE expires_at <= NOW()
+        `)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired user sessions: %w", err)
+	}
+
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("get deleted user sessions count: %w", err)
+	}
+
+	return deleted, nil
 }

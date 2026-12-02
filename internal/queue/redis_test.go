@@ -425,3 +425,54 @@ func TestRedisMoveToDeadLetter(t *testing.T) {
 		t.Errorf("reason = %v, want simulated processing failure", got)
 	}
 }
+
+func TestRedisIncrementWithTTL(t *testing.T) {
+	if os.Getenv("REDIS_INTEGRATION") != "1" {
+		t.Skip("set REDIS_INTEGRATION=1 to run Redis integration test")
+	}
+
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		addr = "localhost:6379"
+	}
+
+	redisClient, err := NewRedisClient(addr)
+	if err != nil {
+		t.Fatalf("connect to Redis: %v", err)
+	}
+	defer redisClient.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	key := "test:rate-limit:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	defer redisClient.client.Del(context.Background(), key)
+
+	window := 5 * time.Second
+
+	firstCount, firstTTL, err := redisClient.IncrementWithTTL(ctx, key, window)
+	if err != nil {
+		t.Fatalf("first increment: %v", err)
+	}
+
+	if firstCount != 1 {
+		t.Fatalf("first count = %d, want 1", firstCount)
+	}
+
+	if firstTTL <= 0 || firstTTL > window {
+		t.Fatalf("first TTL = %v, want a positive duration no greater than %v", firstTTL, window)
+	}
+
+	secondCount, secondTTL, err := redisClient.IncrementWithTTL(ctx, key, window)
+	if err != nil {
+		t.Fatalf("second increment: %v", err)
+	}
+
+	if secondCount != 2 {
+		t.Fatalf("second count = %d, want 2", secondCount)
+	}
+
+	if secondTTL <= 0 || secondTTL > firstTTL {
+		t.Fatalf("second TTL = %v, want a positive duration no greater than first TTL %v", secondTTL, firstTTL)
+	}
+}

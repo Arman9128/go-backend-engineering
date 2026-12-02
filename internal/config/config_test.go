@@ -5,6 +5,7 @@ import "testing"
 func setTestEnv(t *testing.T) {
 	t.Helper()
 
+	t.Setenv("APP_ORIGIN", "http://localhost:8080")
 	t.Setenv("DB_HOST", "localhost")
 	t.Setenv("DB_PORT", "5432")
 	t.Setenv("DB_USER", "task_user")
@@ -169,5 +170,71 @@ func TestLoadZeroWorkerCount(t *testing.T) {
 	_, err := Load()
 	if err == nil {
 		t.Fatal("expected error for zero WORKER_COUNT")
+	}
+}
+
+func TestNormalizeOrigin(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "HTTP origin", input: "http://localhost:8080", want: "http://localhost:8080"},
+		{name: "uppercase scheme and host", input: "HTTP://LOCALHOST:8080", want: "http://localhost:8080"},
+		{name: "trailing slash", input: "https://example.com/", want: "https://example.com"},
+		{name: "default HTTP port", input: "http://example.com:80", want: "http://example.com"},
+		{name: "default HTTPS port", input: "https://example.com:443", want: "https://example.com"},
+		{name: "non-default port", input: "https://example.com:8443", want: "https://example.com:8443"},
+		{name: "default port with leading zeros", input: "http://example.com:080", want: "http://example.com"},
+		{name: "non-default port with leading zeros", input: "https://example.com:08443", want: "https://example.com:8443"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizeOrigin(tt.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("expected %q, got %q", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestNormalizeOriginRejectsInvalidValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "relative URL", input: "/login"},
+		{name: "unsupported scheme", input: "ftp://example.com"},
+		{name: "missing host", input: "https:///"},
+		{name: "credentials", input: "https://user:password@example.com"},
+		{name: "path", input: "https://example.com/app"},
+		{name: "query", input: "https://example.com?x=1"},
+		{name: "fragment", input: "https://example.com#section"},
+		{name: "invalid port", input: "https://example.com:abc"},
+		{name: "zero port", input: "https://example.com:0"},
+		{name: "port above maximum", input: "https://example.com:65536"},
+		{name: "port far above maximum", input: "https://example.com:99999"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := normalizeOrigin(tt.input); err == nil {
+				t.Fatalf("expected error for %q", tt.input)
+			}
+		})
+	}
+}
+
+func TestLoadMissingAppOrigin(t *testing.T) {
+	setTestEnv(t)
+	t.Setenv("APP_ORIGIN", "")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for missing APP_ORIGIN")
 	}
 }

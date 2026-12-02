@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -19,12 +20,24 @@ const (
 	maxNameLength     = 120
 )
 
+var (
+	dummyPasswordHashOnce sync.Once
+	dummyPasswordHash     string
+	dummyPasswordHashErr  error
+)
+
 type Service struct {
 	repository Repository
 	now        func() time.Time
 }
 
 func NewService(repository Repository) *Service {
+	dummyPasswordHashOnce.Do(func() {
+		dummyPasswordHash, dummyPasswordHashErr = HashPassword(
+			"dummy-password-used-only-for-timing-protection",
+		)
+	})
+
 	return &Service{
 		repository: repository,
 		now:        time.Now,
@@ -90,6 +103,20 @@ func (s *Service) Login(
 	user, err := s.repository.GetUserByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
+			if dummyPasswordHashErr != nil {
+				return AuthResult{}, fmt.Errorf(
+					"initialize dummy password hash: %w",
+					dummyPasswordHashErr,
+				)
+			}
+
+			if _, verifyErr := VerifyPassword(password, dummyPasswordHash); verifyErr != nil {
+				return AuthResult{}, fmt.Errorf(
+					"verify dummy login password: %w",
+					verifyErr,
+				)
+			}
+
 			return AuthResult{}, ErrInvalidCredentials
 		}
 

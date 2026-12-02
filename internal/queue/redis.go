@@ -374,3 +374,55 @@ func (r *RedisClient) MoveToDeadLetter(
 
 	return result == 1, nil
 }
+
+func (r *RedisClient) IncrementWithTTL(
+	ctx context.Context,
+	key string,
+	window time.Duration,
+) (int64, time.Duration, error) {
+	if key == "" {
+		return 0, 0, fmt.Errorf("increment Redis counter: key is empty")
+	}
+
+	if window <= 0 {
+		return 0, 0, fmt.Errorf("increment Redis counter: window must be positive")
+	}
+
+	script := redis.NewScript(`
+                local count = redis.call('INCR', KEYS[1])
+
+                if count == 1 then
+                        redis.call('PEXPIRE', KEYS[1], ARGV[1])
+                end
+
+                local ttl = redis.call('PTTL', KEYS[1])
+
+                return {count, ttl}
+        `)
+
+	result, err := script.Run(
+		ctx,
+		r.client,
+		[]string{key},
+		window.Milliseconds(),
+	).Slice()
+	if err != nil {
+		return 0, 0, fmt.Errorf("increment Redis counter %s: %w", key, err)
+	}
+
+	if len(result) != 2 {
+		return 0, 0, fmt.Errorf("increment Redis counter %s: unexpected result", key)
+	}
+
+	count, err := redisMessageInt64(result[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("increment Redis counter %s: parse count: %w", key, err)
+	}
+
+	ttlMilliseconds, err := redisMessageInt64(result[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("increment Redis counter %s: parse TTL: %w", key, err)
+	}
+
+	return count, time.Duration(ttlMilliseconds) * time.Millisecond, nil
+}
