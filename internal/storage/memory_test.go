@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -483,5 +484,182 @@ func TestMemoryStorageSaveForUserContextRejectsInvalidOwner(t *testing.T) {
 
 	if err := storage.SaveForUserContext(ctx, newTask); err == nil {
 		t.Fatal("expected error for zero user ID")
+	}
+}
+
+func TestMemoryStorageListTasks(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+
+	userA := uuid.New()
+	userB := uuid.New()
+	baseTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	tasks := []*task.Task{
+		{
+			UserID:    &userA,
+			Name:      "user-a-old",
+			Status:    task.StatusPending,
+			CreatedAt: baseTime,
+			Tags:      []string{"old"},
+		},
+		{
+			UserID:    &userB,
+			Name:      "user-b-task",
+			Status:    task.StatusPending,
+			CreatedAt: baseTime.Add(time.Hour),
+		},
+		{
+			Name:      "internal-task",
+			Status:    task.StatusPending,
+			CreatedAt: baseTime.Add(2 * time.Hour),
+		},
+		{
+			UserID:    &userA,
+			Name:      "user-a-newer",
+			Status:    task.StatusPending,
+			CreatedAt: baseTime.Add(2 * time.Hour),
+			Tags:      []string{"newer"},
+		},
+		{
+			UserID:    &userA,
+			Name:      "user-a-newest",
+			Status:    task.StatusPending,
+			CreatedAt: baseTime.Add(2 * time.Hour),
+			Tags:      []string{"newest"},
+		},
+	}
+
+	for _, newTask := range tasks {
+		if err := storage.Save(newTask); err != nil {
+			t.Fatalf("save task: %v", err)
+		}
+	}
+
+	t.Run("user listing filters ownership and paginates", func(t *testing.T) {
+		items, total, err := storage.ListForUserContext(ctx, userA, 2, 1)
+		if err != nil {
+			t.Fatalf("list user tasks: %v", err)
+		}
+
+		if total != 3 {
+			t.Fatalf("total = %d, want 3", total)
+		}
+		if len(items) != 2 {
+			t.Fatalf("items length = %d, want 2", len(items))
+		}
+		if items[0].ID != tasks[3].ID || items[1].ID != tasks[0].ID {
+			t.Fatalf("unexpected page IDs: got [%d, %d], want [%d, %d]",
+				items[0].ID, items[1].ID, tasks[3].ID, tasks[0].ID)
+		}
+		for _, item := range items {
+			if item.UserID == nil || *item.UserID != userA {
+				t.Fatalf("returned task %d has incorrect owner", item.ID)
+			}
+		}
+	})
+
+	t.Run("user listing returns empty page beyond total", func(t *testing.T) {
+		items, total, err := storage.ListForUserContext(ctx, userA, 2, 10)
+		if err != nil {
+			t.Fatalf("list user tasks: %v", err)
+		}
+		if total != 3 {
+			t.Fatalf("total = %d, want 3", total)
+		}
+		if len(items) != 0 {
+			t.Fatalf("items length = %d, want 0", len(items))
+		}
+	})
+
+	t.Run("admin listing includes all tasks", func(t *testing.T) {
+		items, total, err := storage.ListForAdminContext(ctx, 10, 0)
+		if err != nil {
+			t.Fatalf("list admin tasks: %v", err)
+		}
+
+		if total != 5 {
+			t.Fatalf("total = %d, want 5", total)
+		}
+		if len(items) != 5 {
+			t.Fatalf("items length = %d, want 5", len(items))
+		}
+
+		expectedIDs := []int64{
+			tasks[4].ID,
+			tasks[3].ID,
+			tasks[2].ID,
+			tasks[1].ID,
+			tasks[0].ID,
+		}
+		for i, item := range items {
+			if item.ID != expectedIDs[i] {
+				t.Errorf("items[%d].ID = %d, want %d", i, item.ID, expectedIDs[i])
+			}
+		}
+	})
+
+	t.Run("returned tasks do not expose internal data", func(t *testing.T) {
+		items, _, err := storage.ListForUserContext(ctx, userA, 10, 0)
+		if err != nil {
+			t.Fatalf("list user tasks: %v", err)
+		}
+
+		items[0].Tags[0] = "modified"
+		*items[0].UserID = userB
+
+		found, err := storage.GetByIDContext(ctx, items[0].ID)
+		if err != nil {
+			t.Fatalf("get original task: %v", err)
+		}
+		if found.Tags[0] == "modified" {
+			t.Fatal("modifying returned tags changed stored task")
+		}
+		if found.UserID == nil || *found.UserID != userA {
+			t.Fatal("modifying returned owner changed stored task")
+		}
+	})
+}
+
+func TestMemoryStorageListTasksRejectsInvalidArguments(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+	userID := uuid.New()
+
+	tests := []struct {
+		name   string
+		userID uuid.UUID
+		limit  int
+		offset int
+	}{
+		{name: "zero user ID", userID: uuid.Nil, limit: 10},
+		{name: "zero limit", userID: userID, limit: 0},
+		{name: "negative limit", userID: userID, limit: -1},
+		{name: "limit above maximum", userID: userID, limit: task.MaxTaskListLimit + 1},
+		{name: "negative offset", userID: userID, limit: 10, offset: -1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := storage.ListForUserContext(ctx, tt.userID, tt.limit, tt.offset)
+			if err == nil {
+				t.Fatal("expected error for invalid arguments")
+			}
+		})
+	}
+}
+
+func TestMemoryStorageListTasksCanceledContext(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	userID := uuid.New()
+
+	if _, _, err := storage.ListForUserContext(ctx, userID, 10, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("user list error = %v, want %v", err, context.Canceled)
+	}
+	if _, _, err := storage.ListForAdminContext(ctx, 10, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("admin list error = %v, want %v", err, context.Canceled)
 	}
 }

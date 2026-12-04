@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,18 +17,26 @@ import (
 
 type mockOwnedTaskService struct {
 	*mockTaskService
-	createdUserID uuid.UUID
-	queriedUserID uuid.UUID
-	updatedUserID uuid.UUID
-	createdName   string
-	createdTags   []string
-	queriedID     int64
-	updatedID     int64
-	updatedStatus string
-	createdTask   *task.Task
-	foundTask     task.Task
-	getErr        error
-	updateErr     error
+	createdUserID  uuid.UUID
+	queriedUserID  uuid.UUID
+	updatedUserID  uuid.UUID
+	createdName    string
+	createdTags    []string
+	queriedID      int64
+	updatedID      int64
+	updatedStatus  string
+	createdTask    *task.Task
+	foundTask      task.Task
+	getErr         error
+	updateErr      error
+	listUserCalls  int
+	listAdminCalls int
+	listUserID     uuid.UUID
+	listLimit      int
+	listOffset     int
+	listItems      []task.Task
+	listTotal      int
+	listErr        error
 }
 
 func newMockOwnedTaskService() *mockOwnedTaskService {
@@ -71,6 +80,28 @@ func (m *mockOwnedTaskService) GetUserTask(
 func (m *mockOwnedTaskService) GetAnyTask(ctx context.Context, id int64) (task.Task, error) {
 	m.queriedID = id
 	return m.foundTask, m.getErr
+}
+
+func (m *mockOwnedTaskService) ListUserTasks(
+	ctx context.Context,
+	userID uuid.UUID,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	m.listUserCalls++
+	m.listUserID = userID
+	m.listLimit = limit
+	m.listOffset = offset
+	return m.listItems, m.listTotal, m.listErr
+}
+
+func (m *mockOwnedTaskService) ListAnyTasks(
+	ctx context.Context,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	m.listAdminCalls++
+	m.listLimit = limit
+	m.listOffset = offset
+	return m.listItems, m.listTotal, m.listErr
 }
 
 func (m *mockOwnedTaskService) UpdateUserTaskStatus(
@@ -380,5 +411,158 @@ func TestProtectedTasksRejectUnknownRole(t *testing.T) {
 	}
 	if service.queriedID != 0 {
 		t.Error("task service must not be called for an unknown role")
+	}
+}
+
+func TestProtectedListTasksUsesOwnerFilterAndPagination(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.listItems = []task.Task{
+		{
+			ID:     125,
+			Name:   "user-task",
+			Status: task.StatusPending,
+		},
+	}
+	service.listTotal = 7
+
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks?limit=5&offset=2", nil)
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.listUserCalls != 1 || service.listAdminCalls != 0 {
+		t.Fatalf("list calls: user=%d admin=%d, want user=1 admin=0",
+			service.listUserCalls, service.listAdminCalls)
+	}
+	if service.listUserID != identityService.user.ID {
+		t.Errorf("list user ID = %s, want %s", service.listUserID, identityService.user.ID)
+	}
+	if service.listLimit != 5 || service.listOffset != 2 {
+		t.Errorf("pagination = limit %d offset %d, want limit 5 offset 2",
+			service.listLimit, service.listOffset)
+	}
+
+	var response struct {
+		Items  []taskResponse `json:"items"`
+		Total  int            `json:"total"`
+		Limit  int            `json:"limit"`
+		Offset int            `json:"offset"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(response.Items) != 1 || response.Items[0].ID != 125 {
+		t.Errorf("response items = %+v, want task 125", response.Items)
+	}
+	if response.Total != 7 || response.Limit != 5 || response.Offset != 2 {
+		t.Errorf("response pagination = total:%d limit:%d offset:%d, want 7, 5, 2",
+			response.Total, response.Limit, response.Offset)
+	}
+}
+
+func TestProtectedAdminCanListAnyTasks(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.listTotal = 12
+
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks", nil)
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.listAdminCalls != 1 || service.listUserCalls != 0 {
+		t.Fatalf("list calls: user=%d admin=%d, want user=0 admin=1",
+			service.listUserCalls, service.listAdminCalls)
+	}
+	if service.listLimit != 20 || service.listOffset != 0 {
+		t.Errorf("default pagination = limit %d offset %d, want 20 and 0",
+			service.listLimit, service.listOffset)
+	}
+}
+
+func TestProtectedListTasksRejectsInvalidPagination(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	testCases := []struct {
+		name  string
+		query string
+	}{
+		{name: "zero limit", query: "?limit=0"},
+		{name: "negative limit", query: "?limit=-1"},
+		{name: "limit above maximum", query: "?limit=101"},
+		{name: "non numeric limit", query: "?limit=abc"},
+		{name: "empty limit", query: "?limit="},
+		{name: "duplicate limit", query: "?limit=10&limit=20"},
+		{name: "negative offset", query: "?offset=-1"},
+		{name: "non numeric offset", query: "?offset=abc"},
+		{name: "empty offset", query: "?offset="},
+		{name: "duplicate offset", query: "?offset=1&offset=2"},
+		{name: "offset overflow", query: "?offset=999999999999999999999999999999"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/tasks"+tc.query, nil)
+			addSessionCookie(request)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+
+	if service.listUserCalls != 0 || service.listAdminCalls != 0 {
+		t.Errorf("task service called for invalid pagination: user=%d admin=%d",
+			service.listUserCalls, service.listAdminCalls)
+	}
+}
+
+func TestProtectedListTasksRequiresAuthentication(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status 401, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if identityService.authenticateCalls != 0 {
+		t.Error("identity service must not authenticate without a session cookie")
+	}
+	if service.listUserCalls != 0 || service.listAdminCalls != 0 {
+		t.Error("task service must not be called without authentication")
+	}
+}
+
+func TestProtectedListTasksPropagatesServiceError(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.listErr = errors.New("database unavailable")
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks", nil)
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d: %s", recorder.Code, recorder.Body.String())
 	}
 }

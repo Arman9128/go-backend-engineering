@@ -1,0 +1,105 @@
+type GoAPIOptions = {
+  method?: string;
+  headers?: HeadersInit;
+  body?: BodyInit | null;
+};
+
+export async function goAPI(
+  path: string,
+  options: GoAPIOptions = {},
+): Promise<Response> {
+  const baseURL = process.env.GO_API_URL;
+
+  if (!baseURL) {
+    return Response.json(
+      { error: "Backend API is not configured" },
+      { status: 500 },
+    );
+  }
+
+  const incomingHeaders = new Headers(options.headers);
+  const headers = new Headers();
+
+  for (const name of ["cookie", "origin", "content-type", "accept"]) {
+    const value = incomingHeaders.get(name);
+
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+
+  try {
+    return await fetch(
+      `${baseURL.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`,
+      {
+        method: options.method ?? "GET",
+        headers,
+        body: options.body,
+        cache: "no-store",
+        redirect: "manual",
+      },
+    );
+  } catch {
+    return Response.json(
+      { error: "Backend API is unavailable" },
+      { status: 502 },
+    );
+  }
+}
+
+export async function proxyGoAPI(
+  request: Request,
+  path: string,
+  method: string = request.method,
+): Promise<Response> {
+  const headers = new Headers();
+
+  for (const name of ["cookie", "origin", "content-type", "accept"]) {
+    const value = request.headers.get(name);
+
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+
+  const body =
+    method === "GET" || method === "HEAD"
+      ? undefined
+      : await request.text();
+
+  const upstream = await goAPI(path, {
+    method,
+    headers,
+    body,
+  });
+
+  const responseHeaders = new Headers();
+  const contentType = upstream.headers.get("content-type");
+
+  if (contentType) {
+    responseHeaders.set("content-type", contentType);
+  }
+
+  const upstreamHeaders = upstream.headers as Headers & {
+    getSetCookie?: () => string[];
+  };
+
+  const setCookies = upstreamHeaders.getSetCookie?.() ?? [];
+  const fallbackCookie = upstream.headers.get("set-cookie");
+
+  for (const cookie of setCookies) {
+    responseHeaders.append("set-cookie", cookie);
+  }
+
+  if (setCookies.length === 0 && fallbackCookie) {
+    responseHeaders.append("set-cookie", fallbackCookie);
+  }
+
+  return new Response(
+    upstream.status === 204 || method === "HEAD" ? null : upstream.body,
+    {
+      status: upstream.status,
+      headers: responseHeaders,
+    },
+  );
+}

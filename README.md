@@ -91,6 +91,7 @@ Planned extensions include:
 - Task assignment, priorities, statuses, and comments.
 - Activity history and project analytics.
 - Background job monitoring dashboard.
+- Real-time task status updates via WebSockets, with client reconnection and REST state reconciliation.
 - Next.js frontend application.
 - Google OAuth integration.
 - Production deployment and infrastructure.

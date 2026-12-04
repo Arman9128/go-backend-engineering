@@ -19,8 +19,17 @@ type OwnedTaskService interface {
 	SubmitUserTask(ctx context.Context, userID uuid.UUID, name string, tags []string) (*task.Task, error)
 	GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (task.Task, error)
 	GetAnyTask(ctx context.Context, id int64) (task.Task, error)
+	ListUserTasks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]task.Task, int, error)
+	ListAnyTasks(ctx context.Context, limit, offset int) ([]task.Task, int, error)
 	UpdateUserTaskStatus(ctx context.Context, userID uuid.UUID, id int64, status string) error
 	UpdateAnyTaskStatus(ctx context.Context, id int64, status string) error
+}
+
+type taskListResponse struct {
+	Items  []taskResponse `json:"items"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
 }
 
 func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler {
@@ -42,6 +51,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 			h.createOwnedTask(w, r, service)
 		})),
 	))
+	mux.Handle("GET /tasks", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.listOwnedTasks(w, r, service)
+	})))
 	mux.Handle("GET /tasks/{id}", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.getOwnedTaskByID(w, r, service)
 	})))
@@ -117,6 +129,89 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 	}
 
 	writeJSON(w, http.StatusCreated, newTaskResponse(createdTask))
+}
+
+func parseTaskListPagination(r *http.Request) (int, int, bool) {
+	parseValue := func(name string, defaultValue, minValue, maxValue int) (int, bool) {
+		values, exists := r.URL.Query()[name]
+		if !exists {
+			return defaultValue, true
+		}
+		if len(values) != 1 || values[0] == "" {
+			return 0, false
+		}
+
+		for _, char := range values[0] {
+			if char < '0' || char > '9' {
+				return 0, false
+			}
+		}
+
+		value, err := strconv.Atoi(values[0])
+		if err != nil || value < minValue || value > maxValue {
+			return 0, false
+		}
+
+		return value, true
+	}
+
+	limit, ok := parseValue("limit", 20, 1, task.MaxTaskListLimit)
+	if !ok {
+		return 0, 0, false
+	}
+
+	offset, ok := parseValue("offset", 0, 0, int(^uint(0)>>1))
+	if !ok {
+		return 0, 0, false
+	}
+
+	return limit, offset, true
+}
+
+func (h *Handler) listOwnedTasks(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	limit, offset, ok := parseTaskListPagination(r)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Error: "invalid pagination parameters",
+		})
+		return
+	}
+
+	var (
+		tasks []task.Task
+		total int
+		err   error
+	)
+
+	if user.Role == identity.RoleAdmin {
+		tasks, total, err = service.ListAnyTasks(r.Context(), limit, offset)
+	} else {
+		tasks, total, err = service.ListUserTasks(r.Context(), user.ID, limit, offset)
+	}
+
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{
+			Error: "failed to list tasks",
+		})
+		return
+	}
+
+	items := make([]taskResponse, 0, len(tasks))
+	for i := range tasks {
+		items = append(items, newTaskResponse(&tasks[i]))
+	}
+
+	writeJSON(w, http.StatusOK, taskListResponse{
+		Items:  items,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
 }
 
 func (h *Handler) getOwnedTaskByID(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {

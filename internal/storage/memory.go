@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 
 	"github.com/google/uuid"
@@ -127,6 +128,83 @@ func (m *MemoryStorage) UpdateStatusForAdminContext(
 		return err
 	}
 	return m.UpdateStatus(id, status)
+}
+
+func (m *MemoryStorage) ListForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if userID == uuid.Nil {
+		return nil, 0, fmt.Errorf("list user tasks: invalid user ID")
+	}
+	return m.listTasks(ctx, &userID, limit, offset)
+}
+
+func (m *MemoryStorage) ListForAdminContext(
+	ctx context.Context,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return m.listTasks(ctx, nil, limit, offset)
+}
+
+func (m *MemoryStorage) listTasks(
+	ctx context.Context,
+	userID *uuid.UUID,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if limit < 1 || limit > task.MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list tasks: invalid pagination")
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	items := make([]task.Task, 0)
+	for _, taskData := range m.tasks {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if userID != nil &&
+			(taskData.UserID == nil || *taskData.UserID != *userID) {
+			continue
+		}
+
+		taskCopy := *taskData
+		if taskData.UserID != nil {
+			ownerID := *taskData.UserID
+			taskCopy.UserID = &ownerID
+		}
+		if taskData.Tags != nil {
+			taskCopy.Tags = append([]string(nil), taskData.Tags...)
+		}
+		items = append(items, taskCopy)
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+
+	total := len(items)
+	if offset >= total {
+		return []task.Task{}, total, nil
+	}
+
+	end := total
+	if limit < total-offset {
+		end = offset + limit
+	}
+
+	return items[offset:end], total, nil
 }
 
 func (m *MemoryStorage) GetByID(id int64) (task.Task, error) {

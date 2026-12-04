@@ -104,6 +104,128 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 	return nil
 }
 
+func (s *PostgresStorage) ListForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if userID == uuid.Nil {
+		return nil, 0, fmt.Errorf("list user tasks: valid user ID is required")
+	}
+
+	return s.listTasksContext(
+		ctx,
+		`SELECT COUNT(*) FROM tasks WHERE user_id = $1`,
+		`
+			SELECT id, user_id, name, status, created_at, tags
+			FROM tasks
+			WHERE user_id = $1
+			ORDER BY created_at DESC, id DESC
+			LIMIT $2 OFFSET $3
+		`,
+		[]any{userID},
+		[]any{userID, limit, offset},
+		limit,
+		offset,
+	)
+}
+
+func (s *PostgresStorage) ListForAdminContext(
+	ctx context.Context,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	return s.listTasksContext(
+		ctx,
+		`SELECT COUNT(*) FROM tasks`,
+		`
+			SELECT id, user_id, name, status, created_at, tags
+			FROM tasks
+			ORDER BY created_at DESC, id DESC
+			LIMIT $1 OFFSET $2
+		`,
+		nil,
+		[]any{limit, offset},
+		limit,
+		offset,
+	)
+}
+
+func (s *PostgresStorage) listTasksContext(
+	ctx context.Context,
+	countQuery, listQuery string,
+	countArgs, listArgs []any,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if limit < 1 || limit > task.MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list tasks: invalid pagination")
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin task list transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var total int
+	if err := tx.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count tasks in PostgreSQL: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list tasks from PostgreSQL: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]task.Task, 0)
+	for rows.Next() {
+		var (
+			foundTask task.Task
+			userID    sql.NullString
+		)
+
+		if err := rows.Scan(
+			&foundTask.ID,
+			&userID,
+			&foundTask.Name,
+			&foundTask.Status,
+			&foundTask.CreatedAt,
+			&foundTask.Tags,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan task from PostgreSQL: %w", err)
+		}
+
+		if userID.Valid {
+			parsedUserID, err := uuid.Parse(userID.String)
+			if err != nil {
+				return nil, 0, fmt.Errorf("parse task owner ID: %w", err)
+			}
+			foundTask.UserID = &parsedUserID
+		}
+
+		items = append(items, foundTask)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate tasks from PostgreSQL: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, fmt.Errorf("close task list rows: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("commit task list transaction: %w", err)
+	}
+
+	return items, total, nil
+}
+
 func (s *PostgresStorage) GetByID(id int64) (task.Task, error) {
 	return s.GetByIDContext(context.Background(), id)
 }

@@ -512,3 +512,159 @@ func TestPostgresStorageTaskOwnership(t *testing.T) {
 		t.Fatalf("admin cannot update internal task: %v", err)
 	}
 }
+
+func TestPostgresStorageListTasks(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	db, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect to PostgreSQL: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+
+	userA := uuid.New()
+	userB := uuid.New()
+
+	for _, user := range []struct {
+		id    uuid.UUID
+		email string
+	}{
+		{id: userA, email: userA.String() + "@list-test.local"},
+		{id: userB, email: userB.String() + "@list-test.local"},
+	} {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO users (id, email, name)
+			VALUES ($1, $2, $3)
+		`, user.id, user.email, "List Test")
+		if err != nil {
+			t.Fatalf("create test user: %v", err)
+		}
+	}
+
+	defer func() {
+		for _, userID := range []uuid.UUID{userA, userB} {
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM users WHERE id = $1", userID,
+			); err != nil {
+				t.Errorf("cleanup test user %s: %v", userID, err)
+			}
+		}
+	}()
+
+	taskA1 := &task.Task{
+		UserID: &userA,
+		Name:   "list-test-user-a-1",
+		Status: task.StatusPending,
+		Tags:   []string{"first"},
+	}
+	taskA2 := &task.Task{
+		UserID: &userA,
+		Name:   "list-test-user-a-2",
+		Status: task.StatusPending,
+		Tags:   []string{"second"},
+	}
+	taskB := &task.Task{
+		UserID: &userB,
+		Name:   "list-test-user-b",
+		Status: task.StatusPending,
+	}
+	internalTask := &task.Task{
+		Name:   "list-test-internal",
+		Status: task.StatusPending,
+	}
+
+	for _, taskData := range []*task.Task{taskA1, taskA2, taskB} {
+		if err := storage.SaveForUserContext(ctx, taskData); err != nil {
+			t.Fatalf("save user task: %v", err)
+		}
+	}
+	if err := storage.Save(internalTask); err != nil {
+		t.Fatalf("save internal task: %v", err)
+	}
+
+	defer func() {
+		for _, taskID := range []int64{taskA1.ID, taskA2.ID, taskB.ID, internalTask.ID} {
+			if _, err := db.ExecContext(ctx, `
+				DELETE FROM outbox_events
+				WHERE aggregate_type = $1 AND aggregate_id = $2
+			`, "task", taskID); err != nil {
+				t.Errorf("cleanup outbox events for task %d: %v", taskID, err)
+			}
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM tasks WHERE id = $1", taskID,
+			); err != nil {
+				t.Errorf("cleanup task %d: %v", taskID, err)
+			}
+		}
+	}()
+
+	userItems, userTotal, err := storage.ListForUserContext(ctx, userA, 100, 0)
+	if err != nil {
+		t.Fatalf("list user tasks: %v", err)
+	}
+	if userTotal != 2 {
+		t.Fatalf("user total = %d, want 2", userTotal)
+	}
+	if len(userItems) != 2 {
+		t.Fatalf("user items length = %d, want 2", len(userItems))
+	}
+	for _, item := range userItems {
+		if item.UserID == nil || *item.UserID != userA {
+			t.Errorf("user list returned task %d with incorrect owner", item.ID)
+		}
+	}
+
+	userPage, pageTotal, err := storage.ListForUserContext(ctx, userA, 1, 1)
+	if err != nil {
+		t.Fatalf("list user task page: %v", err)
+	}
+	if pageTotal != userTotal {
+		t.Fatalf("page total = %d, want %d", pageTotal, userTotal)
+	}
+	if len(userPage) != 1 {
+		t.Fatalf("user page length = %d, want 1", len(userPage))
+	}
+	if userPage[0].ID != userItems[1].ID {
+		t.Fatalf("page task ID = %d, want %d", userPage[0].ID, userItems[1].ID)
+	}
+
+	adminItems, adminTotal, err := storage.ListForAdminContext(ctx, 100, 0)
+	if err != nil {
+		t.Fatalf("list admin tasks: %v", err)
+	}
+	if adminTotal < 4 {
+		t.Fatalf("admin total = %d, want at least 4", adminTotal)
+	}
+
+	wantTaskIDs := map[int64]bool{
+		taskA1.ID:       false,
+		taskA2.ID:       false,
+		taskB.ID:        false,
+		internalTask.ID: false,
+	}
+
+	for _, item := range adminItems {
+		if _, expected := wantTaskIDs[item.ID]; expected {
+			wantTaskIDs[item.ID] = true
+		}
+		if item.ID == internalTask.ID && item.UserID != nil {
+			t.Errorf("internal task owner = %v, want nil", item.UserID)
+		}
+	}
+
+	for taskID, found := range wantTaskIDs {
+		if !found {
+			t.Errorf("admin list does not contain test task %d", taskID)
+		}
+	}
+}

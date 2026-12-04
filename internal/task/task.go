@@ -31,6 +31,13 @@ type OwnedTaskStorage interface {
 	UpdateStatusForAdminContext(ctx context.Context, id int64, status string) error
 }
 
+const MaxTaskListLimit = 100
+
+type TaskListStorage interface {
+	ListForUserContext(ctx context.Context, userID uuid.UUID, limit, offset int) ([]Task, int, error)
+	ListForAdminContext(ctx context.Context, limit, offset int) ([]Task, int, error)
+}
+
 type Service struct {
 	Name    string
 	storage Storage
@@ -140,6 +147,56 @@ func (s *Service) GetAnyTask(ctx context.Context, id int64) (Task, error) {
 		return Task{}, fmt.Errorf("get task %d: %w", id, err)
 	}
 	return foundTask, nil
+}
+
+func (s *Service) ListUserTasks(
+	ctx context.Context,
+	userID uuid.UUID,
+	limit, offset int,
+) ([]Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if userID == uuid.Nil {
+		return nil, 0, fmt.Errorf("list user tasks: invalid user ID")
+	}
+	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list user tasks: invalid pagination")
+	}
+
+	storage, ok := s.storage.(TaskListStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("list user tasks: storage does not support task listing")
+	}
+
+	items, total, err := storage.ListForUserContext(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list user tasks: %w", err)
+	}
+	return items, total, nil
+}
+
+func (s *Service) ListAnyTasks(
+	ctx context.Context,
+	limit, offset int,
+) ([]Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list tasks: invalid pagination")
+	}
+
+	storage, ok := s.storage.(TaskListStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("list tasks: storage does not support task listing")
+	}
+
+	items, total, err := storage.ListForAdminContext(ctx, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list tasks: %w", err)
+	}
+	return items, total, nil
 }
 
 func (s *Service) UpdateUserTaskStatus(

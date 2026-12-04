@@ -374,6 +374,12 @@ type ownedMockStorage struct {
 	ownedContext        context.Context
 	ownedTaskResult     Task
 	ownedStorageErr     error
+	listUserCalls       int
+	listAdminCalls      int
+	listLimit           int
+	listOffset          int
+	listItems           []Task
+	listTotal           int
 }
 
 func newOwnedMockStorage() *ownedMockStorage {
@@ -425,6 +431,27 @@ func (m *ownedMockStorage) UpdateStatusForAdminContext(
 	m.ownedTaskID = id
 	m.ownedStatus = status
 	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) ListForUserContext(
+	ctx context.Context, userID uuid.UUID, limit, offset int,
+) ([]Task, int, error) {
+	m.listUserCalls++
+	m.ownedContext = ctx
+	m.ownedUserID = userID
+	m.listLimit = limit
+	m.listOffset = offset
+	return m.listItems, m.listTotal, m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) ListForAdminContext(
+	ctx context.Context, limit, offset int,
+) ([]Task, int, error) {
+	m.listAdminCalls++
+	m.ownedContext = ctx
+	m.listLimit = limit
+	m.listOffset = offset
+	return m.listItems, m.listTotal, m.ownedStorageErr
 }
 
 func TestSubmitUserTask(t *testing.T) {
@@ -655,4 +682,139 @@ func TestOwnedTaskServiceCanceledContext(t *testing.T) {
 		storage.updateForAdminCalls != 0 {
 		t.Error("storage must not be called with canceled context")
 	}
+}
+
+func TestTaskListService(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	items := []Task{
+		{ID: 10, Name: "first", Status: StatusPending},
+		{ID: 9, Name: "second", Status: StatusCompleted},
+	}
+
+	t.Run("lists user tasks", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		storage.listItems = items
+		storage.listTotal = 25
+		service := NewService("Test API", storage)
+
+		gotItems, total, err := service.ListUserTasks(ctx, userID, 10, 20)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if total != 25 || len(gotItems) != 2 {
+			t.Fatalf("got %d items and total %d, want 2 items and total 25", len(gotItems), total)
+		}
+		if storage.listUserCalls != 1 || storage.listAdminCalls != 0 {
+			t.Fatal("user listing called the wrong storage method")
+		}
+		if storage.ownedUserID != userID || storage.listLimit != 10 || storage.listOffset != 20 {
+			t.Error("user listing passed incorrect pagination or user ID")
+		}
+	})
+
+	t.Run("lists all tasks for admin", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		storage.listItems = items
+		storage.listTotal = 2
+		service := NewService("Test API", storage)
+
+		gotItems, total, err := service.ListAnyTasks(ctx, 50, 0)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if total != 2 || len(gotItems) != 2 {
+			t.Fatalf("got %d items and total %d, want 2 items and total 2", len(gotItems), total)
+		}
+		if storage.listAdminCalls != 1 || storage.listUserCalls != 0 {
+			t.Fatal("admin listing called the wrong storage method")
+		}
+		if storage.listLimit != 50 || storage.listOffset != 0 {
+			t.Error("admin listing passed incorrect pagination")
+		}
+	})
+
+	t.Run("rejects invalid input without storage calls", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+
+		cases := []struct {
+			name   string
+			userID uuid.UUID
+			limit  int
+			offset int
+		}{
+			{name: "zero user ID", userID: uuid.Nil, limit: 10},
+			{name: "zero limit", userID: userID, limit: 0},
+			{name: "negative limit", userID: userID, limit: -1},
+			{name: "limit too large", userID: userID, limit: MaxTaskListLimit + 1},
+			{name: "negative offset", userID: userID, limit: 10, offset: -1},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _, err := service.ListUserTasks(ctx, tc.userID, tc.limit, tc.offset)
+				if err == nil {
+					t.Error("expected validation error")
+				}
+			})
+		}
+
+		if storage.listUserCalls != 0 {
+			t.Error("storage must not be called for invalid input")
+		}
+
+		for _, tc := range []struct {
+			name   string
+			limit  int
+			offset int
+		}{
+			{name: "zero limit", limit: 0},
+			{name: "negative limit", limit: -1},
+			{name: "limit too large", limit: MaxTaskListLimit + 1},
+			{name: "negative offset", limit: 10, offset: -1},
+		} {
+			t.Run("admin "+tc.name, func(t *testing.T) {
+				_, _, err := service.ListAnyTasks(ctx, tc.limit, tc.offset)
+				if err == nil {
+					t.Error("expected validation error")
+				}
+			})
+		}
+
+		if storage.listAdminCalls != 0 {
+			t.Error("admin storage must not be called for invalid input")
+		}
+	})
+
+	t.Run("wraps storage errors", func(t *testing.T) {
+		expectedErr := errors.New("database unavailable")
+		storage := newOwnedMockStorage()
+		storage.ownedStorageErr = expectedErr
+		service := NewService("Test API", storage)
+
+		if _, _, err := service.ListUserTasks(ctx, userID, 10, 0); !errors.Is(err, expectedErr) {
+			t.Errorf("ListUserTasks error = %v, want wrapped storage error", err)
+		}
+		if _, _, err := service.ListAnyTasks(ctx, 10, 0); !errors.Is(err, expectedErr) {
+			t.Errorf("ListAnyTasks error = %v, want wrapped storage error", err)
+		}
+	})
+
+	t.Run("respects canceled context", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		if _, _, err := service.ListUserTasks(canceledCtx, userID, 10, 0); !errors.Is(err, context.Canceled) {
+			t.Errorf("ListUserTasks error = %v, want context.Canceled", err)
+		}
+		if _, _, err := service.ListAnyTasks(canceledCtx, 10, 0); !errors.Is(err, context.Canceled) {
+			t.Errorf("ListAnyTasks error = %v, want context.Canceled", err)
+		}
+		if storage.listUserCalls != 0 || storage.listAdminCalls != 0 {
+			t.Error("storage must not be called with canceled context")
+		}
+	})
 }
