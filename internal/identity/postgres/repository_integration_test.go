@@ -64,8 +64,8 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 4 {
-		t.Fatalf("migration files = %d, want 4", len(migrations))
+	if len(migrations) != 6 {
+		t.Fatalf("migration files = %d, want 6", len(migrations))
 	}
 
 	for _, migration := range migrations {
@@ -84,6 +84,7 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 
 	user := identity.User{
 		ID:           uuid.New(),
+		Role:         identity.RoleUser,
 		Email:        "integration@example.com",
 		Name:         "Integration User",
 		PasswordHash: "integration-password-hash",
@@ -117,6 +118,9 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 		if got.Email != user.Email {
 			t.Fatalf("user email = %q, want %q", got.Email, user.Email)
 		}
+		if got.Role != user.Role {
+			t.Fatalf("user role = %q, want %q", got.Role, user.Role)
+		}
 	})
 
 	t.Run("active session authenticates and updates last seen", func(t *testing.T) {
@@ -137,6 +141,9 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 
 		if got.ID != user.ID {
 			t.Fatalf("authenticated user ID = %s, want %s", got.ID, user.ID)
+		}
+		if got.Role != user.Role {
+			t.Fatalf("authenticated user role = %q, want %q", got.Role, user.Role)
 		}
 
 		var lastSeenAt time.Time

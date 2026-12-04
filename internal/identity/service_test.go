@@ -139,6 +139,10 @@ func TestServiceRegister(t *testing.T) {
 		t.Fatal("user ID must not be empty")
 	}
 
+	if result.User.Role != RoleUser {
+		t.Fatalf("user role = %q, want %q", result.User.Role, RoleUser)
+	}
+
 	if result.User.Email != "user@example.com" {
 		t.Fatalf("email = %q, want user@example.com", result.User.Email)
 	}
@@ -161,6 +165,10 @@ func TestServiceRegister(t *testing.T) {
 
 	if repository.createdUser.ID != result.User.ID {
 		t.Fatal("repository did not receive the registered user")
+	}
+
+	if repository.createdUser.Role != RoleUser {
+		t.Fatalf("repository user role = %q, want %q", repository.createdUser.Role, RoleUser)
 	}
 
 	if repository.createdSession.UserID != result.User.ID {

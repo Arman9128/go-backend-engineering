@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type Storage interface {
@@ -19,6 +21,14 @@ type ContextStorage interface {
 
 type TaskCompletionStorage interface {
 	CompleteTaskContext(ctx context.Context, id int64) error
+}
+
+type OwnedTaskStorage interface {
+	SaveForUserContext(ctx context.Context, taskData *Task) error
+	GetByIDForUserContext(ctx context.Context, userID uuid.UUID, id int64) (Task, error)
+	GetByIDForAdminContext(ctx context.Context, id int64) (Task, error)
+	UpdateStatusForUserContext(ctx context.Context, userID uuid.UUID, id int64, status string) error
+	UpdateStatusForAdminContext(ctx context.Context, id int64, status string) error
 }
 
 type Service struct {
@@ -55,6 +65,128 @@ func (s *Service) SubmitTaskWithTags(taskName string, tags []string) (*Task, err
 	}
 
 	return newTask, nil
+}
+
+func (s *Service) SubmitUserTask(
+	ctx context.Context,
+	userID uuid.UUID,
+	taskName string,
+	tags []string,
+) (*Task, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	taskName = strings.TrimSpace(taskName)
+	if taskName == "" {
+		return nil, fmt.Errorf("task name cannot be empty")
+	}
+	if userID == uuid.Nil {
+		return nil, fmt.Errorf("submit user task: invalid user ID")
+	}
+
+	storage, ok := s.storage.(OwnedTaskStorage)
+	if !ok {
+		return nil, fmt.Errorf("submit user task: storage does not support ownership")
+	}
+
+	userIDCopy := userID
+	newTask := &Task{
+		UserID:    &userIDCopy,
+		Name:      taskName,
+		Status:    StatusPending,
+		CreatedAt: time.Now().UTC(),
+		Tags:      append([]string(nil), tags...),
+	}
+
+	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
+		return nil, fmt.Errorf("submit user task %q: %w", taskName, err)
+	}
+	return newTask, nil
+}
+
+func (s *Service) GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (Task, error) {
+	if err := ctx.Err(); err != nil {
+		return Task{}, err
+	}
+	if userID == uuid.Nil || id <= 0 {
+		return Task{}, fmt.Errorf("get user task: invalid user or task ID")
+	}
+
+	storage, ok := s.storage.(OwnedTaskStorage)
+	if !ok {
+		return Task{}, fmt.Errorf("get user task: storage does not support ownership")
+	}
+	foundTask, err := storage.GetByIDForUserContext(ctx, userID, id)
+	if err != nil {
+		return Task{}, fmt.Errorf("get user task %d: %w", id, err)
+	}
+	return foundTask, nil
+}
+
+func (s *Service) GetAnyTask(ctx context.Context, id int64) (Task, error) {
+	if err := ctx.Err(); err != nil {
+		return Task{}, err
+	}
+	if id <= 0 {
+		return Task{}, fmt.Errorf("get task: invalid ID %d", id)
+	}
+
+	storage, ok := s.storage.(OwnedTaskStorage)
+	if !ok {
+		return Task{}, fmt.Errorf("get task: storage does not support ownership")
+	}
+	foundTask, err := storage.GetByIDForAdminContext(ctx, id)
+	if err != nil {
+		return Task{}, fmt.Errorf("get task %d: %w", id, err)
+	}
+	return foundTask, nil
+}
+
+func (s *Service) UpdateUserTaskStatus(
+	ctx context.Context,
+	userID uuid.UUID,
+	id int64,
+	status string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if userID == uuid.Nil || id <= 0 {
+		return fmt.Errorf("update user task: invalid user or task ID")
+	}
+	if !IsValidStatus(status) {
+		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
+	}
+
+	storage, ok := s.storage.(OwnedTaskStorage)
+	if !ok {
+		return fmt.Errorf("update user task: storage does not support ownership")
+	}
+	if err := storage.UpdateStatusForUserContext(ctx, userID, id, status); err != nil {
+		return fmt.Errorf("update user task %d status: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) UpdateAnyTaskStatus(ctx context.Context, id int64, status string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if id <= 0 {
+		return fmt.Errorf("update task status: invalid ID %d", id)
+	}
+	if !IsValidStatus(status) {
+		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
+	}
+
+	storage, ok := s.storage.(OwnedTaskStorage)
+	if !ok {
+		return fmt.Errorf("update task: storage does not support ownership")
+	}
+	if err := storage.UpdateStatusForAdminContext(ctx, id, status); err != nil {
+		return fmt.Errorf("update task %d status: %w", id, err)
+	}
+	return nil
 }
 
 func (s *Service) GetTaskByID(id int64) (Task, error) {

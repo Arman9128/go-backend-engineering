@@ -68,7 +68,7 @@ func run() error {
 
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", identityHandler.Routes())
-	mux.Handle("/", handler.Routes())
+	mux.Handle("/", handler.ProtectedRoutes(identityHandler))
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

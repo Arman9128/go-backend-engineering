@@ -7,6 +7,11 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	RoleUser  = "user"
+	RoleAdmin = "admin"
+)
+
 var (
 	ErrUserNotFound        = errors.New("user not found")
 	ErrEmailAlreadyUsed    = errors.New("email already registered")
@@ -17,6 +22,7 @@ var (
 
 type User struct {
 	ID              uuid.UUID
+	Role            string
 	Email           string
 	Name            string
 	PasswordHash    string

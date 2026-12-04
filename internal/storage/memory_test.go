@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
@@ -361,5 +363,125 @@ func TestMemoryStorageCompleteTaskContextCanceled(t *testing.T) {
 	err := storage.CompleteTaskContext(ctx, 1)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want %v", err, context.Canceled)
+	}
+}
+
+func TestMemoryStorageTaskOwnership(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+
+	userA := uuid.New()
+	userB := uuid.New()
+
+	userTask := &task.Task{
+		UserID: &userA,
+		Name:   "user-a-task",
+		Status: task.StatusPending,
+	}
+
+	if err := storage.SaveForUserContext(ctx, userTask); err != nil {
+		t.Fatalf("save user task: %v", err)
+	}
+
+	internalTask := &task.Task{
+		Name:   "internal-task",
+		Status: task.StatusPending,
+	}
+
+	if err := storage.Save(internalTask); err != nil {
+		t.Fatalf("save internal task: %v", err)
+	}
+
+	// The owner can read their task.
+	foundTask, err := storage.GetByIDForUserContext(ctx, userA, userTask.ID)
+	if err != nil {
+		t.Fatalf("owner should read their task: %v", err)
+	}
+	if foundTask.UserID == nil || *foundTask.UserID != userA {
+		t.Fatal("returned task has an incorrect owner")
+	}
+
+	// Another user cannot read the task.
+	_, err = storage.GetByIDForUserContext(ctx, userB, userTask.ID)
+	if !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("other user read error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	// A user cannot read an internal task without an owner.
+	_, err = storage.GetByIDForUserContext(ctx, userA, internalTask.ID)
+	if !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("internal task read error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	// An administrator can read both user and internal tasks.
+	if _, err := storage.GetByIDForAdminContext(ctx, userTask.ID); err != nil {
+		t.Fatalf("admin should read user task: %v", err)
+	}
+	if _, err := storage.GetByIDForAdminContext(ctx, internalTask.ID); err != nil {
+		t.Fatalf("admin should read internal task: %v", err)
+	}
+
+	// The owner can update their task.
+	if err := storage.UpdateStatusForUserContext(
+		ctx, userA, userTask.ID, task.StatusProcessing,
+	); err != nil {
+		t.Fatalf("owner should update their task: %v", err)
+	}
+
+	// Another user cannot update the task.
+	err = storage.UpdateStatusForUserContext(
+		ctx, userB, userTask.ID, task.StatusCompleted,
+	)
+	if !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("other user update error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	foundTask, err = storage.GetByIDForAdminContext(ctx, userTask.ID)
+	if err != nil {
+		t.Fatalf("admin read after update: %v", err)
+	}
+	if foundTask.Status != task.StatusProcessing {
+		t.Fatalf("status = %q, want %q", foundTask.Status, task.StatusProcessing)
+	}
+
+	// An administrator can update an internal task.
+	if err := storage.UpdateStatusForAdminContext(
+		ctx, internalTask.ID, task.StatusCompleted,
+	); err != nil {
+		t.Fatalf("admin should update internal task: %v", err)
+	}
+
+	foundTask, err = storage.GetByIDForAdminContext(ctx, internalTask.ID)
+	if err != nil {
+		t.Fatalf("admin read internal task after update: %v", err)
+	}
+	if foundTask.Status != task.StatusCompleted {
+		t.Fatalf("internal task status = %q, want %q",
+			foundTask.Status, task.StatusCompleted)
+	}
+}
+
+func TestMemoryStorageSaveForUserContextRejectsInvalidOwner(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+
+	if err := storage.SaveForUserContext(ctx, nil); err == nil {
+		t.Fatal("expected error for nil task")
+	}
+
+	newTask := &task.Task{
+		Name:   "task-without-owner",
+		Status: task.StatusPending,
+	}
+
+	if err := storage.SaveForUserContext(ctx, newTask); err == nil {
+		t.Fatal("expected error for task without owner")
+	}
+
+	zeroUserID := uuid.Nil
+	newTask.UserID = &zeroUserID
+
+	if err := storage.SaveForUserContext(ctx, newTask); err == nil {
+		t.Fatal("expected error for zero user ID")
 	}
 }

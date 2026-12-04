@@ -66,6 +66,7 @@ func (s *Service) Register(
 
 	user := User{
 		ID:           uuid.New(),
+		Role:         RoleUser,
 		Email:        email,
 		Name:         name,
 		PasswordHash: passwordHash,

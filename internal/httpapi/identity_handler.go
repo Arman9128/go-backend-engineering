@@ -53,6 +53,7 @@ type identityUserResponse struct {
 	ID              string     `json:"id"`
 	Email           string     `json:"email"`
 	Name            string     `json:"name"`
+	Role            string     `json:"role"`
 	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
 }
 
@@ -274,6 +275,7 @@ func newIdentityUserResponse(user identity.User) identityUserResponse {
 		ID:              user.ID.String(),
 		Email:           user.Email,
 		Name:            user.Name,
+		Role:            user.Role,
 		EmailVerifiedAt: user.EmailVerifiedAt,
 	}
 }

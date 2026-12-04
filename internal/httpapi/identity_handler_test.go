@@ -66,6 +66,7 @@ func newMockIdentityService() *mockIdentityService {
 		ID:           uuid.New(),
 		Email:        "user@example.com",
 		Name:         "Test User",
+		Role:         identity.RoleUser,
 		PasswordHash: "sensitive-password-hash",
 	}
 
@@ -171,6 +172,9 @@ func TestIdentityRegister(t *testing.T) {
 	}
 	if response.User.Email != service.user.Email {
 		t.Errorf("unexpected email: %q", response.User.Email)
+	}
+	if response.User.Role != identity.RoleUser {
+		t.Errorf("unexpected user role: %q, want %q", response.User.Role, identity.RoleUser)
 	}
 }
 
@@ -623,5 +627,86 @@ func TestRequireAuthenticationInternalError(t *testing.T) {
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Errorf("expected status 500, got %d", recorder.Code)
+	}
+}
+
+func TestIdentityMutationsRejectInvalidOrigin(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		origin string
+		remove bool
+	}{
+		{name: "register foreign origin", method: http.MethodPost, path: "/auth/register", origin: "https://attacker.example"},
+		{name: "register missing origin", method: http.MethodPost, path: "/auth/register", remove: true},
+		{name: "login foreign origin", method: http.MethodPost, path: "/auth/login", origin: "https://attacker.example"},
+		{name: "login missing origin", method: http.MethodPost, path: "/auth/login", remove: true},
+		{name: "logout foreign origin", method: http.MethodPost, path: "/auth/logout", origin: "https://attacker.example"},
+		{name: "logout missing origin", method: http.MethodPost, path: "/auth/logout", remove: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := newMockIdentityService()
+			handler := newTestIdentityHandler(service, false)
+
+			request := newTestRequest(tt.method, tt.path, nil)
+			if tt.remove {
+				request.Header.Del("Origin")
+			} else {
+				request.Header.Set("Origin", tt.origin)
+			}
+			if tt.path == "/auth/logout" {
+				request.AddCookie(&http.Cookie{
+					Name:  sessionCookieName,
+					Value: "valid-session-token",
+				})
+			}
+
+			recorder := httptest.NewRecorder()
+			handler.Routes().ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusForbidden {
+				t.Fatalf("expected status 403, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if service.registerCalls != 0 || service.loginCalls != 0 || service.logoutCalls != 0 {
+				t.Errorf(
+					"identity service must not be called: register=%d login=%d logout=%d",
+					service.registerCalls,
+					service.loginCalls,
+					service.logoutCalls,
+				)
+			}
+		})
+	}
+}
+
+func TestIdentityMutationsRejectDuplicateOrigin(t *testing.T) {
+	for _, route := range []string{"/auth/register", "/auth/login", "/auth/logout"} {
+		t.Run(route, func(t *testing.T) {
+			service := newMockIdentityService()
+			handler := newTestIdentityHandler(service, false)
+
+			request := newTestRequest(http.MethodPost, route, nil)
+			request.Header.Add("Origin", "https://attacker.example")
+			if route == "/auth/logout" {
+				request.AddCookie(&http.Cookie{
+					Name:  sessionCookieName,
+					Value: "valid-session-token",
+				})
+			}
+
+			recorder := httptest.NewRecorder()
+			handler.Routes().ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusForbidden {
+				t.Fatalf("expected status 403, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if service.registerCalls != 0 || service.loginCalls != 0 || service.logoutCalls != 0 {
+				t.Errorf("identity service was called: register=%d login=%d logout=%d",
+					service.registerCalls, service.loginCalls, service.logoutCalls)
+			}
+		})
 	}
 }

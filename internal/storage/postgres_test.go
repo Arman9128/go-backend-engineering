@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Arman9128/go-backend-engineering/internal/config"
 	"github.com/Arman9128/go-backend-engineering/internal/database"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
@@ -357,5 +359,156 @@ func TestPostgresStorageSaveRollsBackWhenOutboxInsertFails(t *testing.T) {
 
 	if count != 0 {
 		t.Errorf("expected task to be rolled back, found %d records", count)
+	}
+}
+
+func TestPostgresStorageTaskOwnership(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	db, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect to PostgreSQL: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+
+	userA := uuid.New()
+	userB := uuid.New()
+
+	for _, user := range []struct {
+		id    uuid.UUID
+		email string
+	}{
+		{id: userA, email: userA.String() + "@ownership-test.local"},
+		{id: userB, email: userB.String() + "@ownership-test.local"},
+	} {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO users (id, email, name)
+			VALUES ($1, $2, $3)
+		`, user.id, user.email, "Ownership Test")
+		if err != nil {
+			t.Fatalf("create test user: %v", err)
+		}
+	}
+
+	defer func() {
+		for _, userID := range []uuid.UUID{userA, userB} {
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM users WHERE id = $1", userID,
+			); err != nil {
+				t.Errorf("cleanup test user %s: %v", userID, err)
+			}
+		}
+	}()
+
+	taskA := &task.Task{
+		UserID: &userA,
+		Name:   "ownership-test-user-a",
+		Status: task.StatusPending,
+	}
+	taskB := &task.Task{
+		UserID: &userB,
+		Name:   "ownership-test-user-b",
+		Status: task.StatusPending,
+	}
+	internalTask := &task.Task{
+		Name:   "ownership-test-internal",
+		Status: task.StatusPending,
+	}
+
+	for _, taskData := range []*task.Task{taskA, taskB} {
+		if err := storage.SaveForUserContext(ctx, taskData); err != nil {
+			t.Fatalf("save user task: %v", err)
+		}
+	}
+
+	if err := storage.Save(internalTask); err != nil {
+		t.Fatalf("save internal task: %v", err)
+	}
+
+	defer func() {
+		for _, taskID := range []int64{taskA.ID, taskB.ID, internalTask.ID} {
+			if _, err := db.ExecContext(ctx, `
+				DELETE FROM outbox_events
+				WHERE aggregate_type = $1 AND aggregate_id = $2
+			`, "task", taskID); err != nil {
+				t.Errorf("cleanup outbox events for task %d: %v", taskID, err)
+			}
+
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM tasks WHERE id = $1", taskID,
+			); err != nil {
+				t.Errorf("cleanup task %d: %v", taskID, err)
+			}
+		}
+	}()
+
+	// The owner can read their task.
+	foundTask, err := storage.GetByIDForUserContext(ctx, userA, taskA.ID)
+	if err != nil {
+		t.Fatalf("owner cannot read own task: %v", err)
+	}
+	if foundTask.UserID == nil || *foundTask.UserID != userA {
+		t.Fatalf("task owner = %v, want %s", foundTask.UserID, userA)
+	}
+
+	// Another user cannot read the task.
+	_, err = storage.GetByIDForUserContext(ctx, userB, taskA.ID)
+	if !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("foreign task read error = %v, want ErrNotFound", err)
+	}
+
+	// An ordinary user cannot read an internal task without an owner.
+	_, err = storage.GetByIDForUserContext(ctx, userA, internalTask.ID)
+	if !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("internal task read error = %v, want ErrNotFound", err)
+	}
+
+	// An administrator can read tasks regardless of ownership.
+	if _, err := storage.GetByIDForAdminContext(ctx, taskA.ID); err != nil {
+		t.Fatalf("admin cannot read user task: %v", err)
+	}
+	if _, err := storage.GetByIDForAdminContext(ctx, internalTask.ID); err != nil {
+		t.Fatalf("admin cannot read internal task: %v", err)
+	}
+
+	// The owner can update their task.
+	if err := storage.UpdateStatusForUserContext(
+		ctx, userA, taskA.ID, task.StatusProcessing,
+	); err != nil {
+		t.Fatalf("owner cannot update own task: %v", err)
+	}
+
+	// Another user cannot update the task.
+	err = storage.UpdateStatusForUserContext(
+		ctx, userB, taskA.ID, task.StatusFailed,
+	)
+	if !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("foreign task update error = %v, want ErrNotFound", err)
+	}
+
+	// Verify the foreign update did not change the status.
+	foundTask, err = storage.GetByIDForAdminContext(ctx, taskA.ID)
+	if err != nil {
+		t.Fatalf("get task after foreign update: %v", err)
+	}
+	if foundTask.Status != task.StatusProcessing {
+		t.Fatalf("task status = %q, want %q", foundTask.Status, task.StatusProcessing)
+	}
+
+	// An administrator can update any task.
+	if err := storage.UpdateStatusForAdminContext(
+		ctx, internalTask.ID, task.StatusCompleted,
+	); err != nil {
+		t.Fatalf("admin cannot update internal task: %v", err)
 	}
 }

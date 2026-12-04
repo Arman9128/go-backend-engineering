@@ -36,6 +36,7 @@ func testIdentityData() (identity.User, identity.Session) {
 
 	user := identity.User{
 		ID:           uuid.New(),
+		Role:         identity.RoleUser,
 		Email:        "user@example.com",
 		Name:         "Test User",
 		PasswordHash: "test-password-hash",
@@ -63,6 +64,7 @@ func TestCreateUserAndSession(t *testing.T) {
 	mock.ExpectExec("INSERT INTO users").
 		WithArgs(
 			user.ID,
+			user.Role,
 			user.Email,
 			user.Name,
 			user.PasswordHash,
@@ -106,6 +108,7 @@ func TestCreateUserAndSessionRollsBackWhenSessionInsertFails(t *testing.T) {
 	mock.ExpectExec("INSERT INTO users").
 		WithArgs(
 			user.ID,
+			user.Role,
 			user.Email,
 			user.Name,
 			user.PasswordHash,
@@ -150,6 +153,7 @@ func TestCreateUserAndSessionMapsDuplicateEmail(t *testing.T) {
 	mock.ExpectExec("INSERT INTO users").
 		WithArgs(
 			user.ID,
+			user.Role,
 			user.Email,
 			user.Name,
 			user.PasswordHash,
@@ -187,6 +191,7 @@ func TestGetUserByEmail(t *testing.T) {
 		WillReturnRows(
 			sqlmock.NewRows([]string{
 				"id",
+				"role",
 				"email",
 				"name",
 				"password_hash",
@@ -195,6 +200,7 @@ func TestGetUserByEmail(t *testing.T) {
 				"updated_at",
 			}).AddRow(
 				user.ID,
+				user.Role,
 				user.Email,
 				user.Name,
 				user.PasswordHash,
@@ -270,6 +276,7 @@ func TestGetUserBySessionTokenHash(t *testing.T) {
 		WillReturnRows(
 			sqlmock.NewRows([]string{
 				"id",
+				"role",
 				"email",
 				"name",
 				"password_hash",
@@ -278,6 +285,7 @@ func TestGetUserBySessionTokenHash(t *testing.T) {
 				"updated_at",
 			}).AddRow(
 				user.ID,
+				user.Role,
 				user.Email,
 				user.Name,
 				user.PasswordHash,
@@ -375,6 +383,7 @@ func TestCreateUserAndSessionCommitFails(t *testing.T) {
 	mock.ExpectExec("INSERT INTO users").
 		WithArgs(
 			user.ID,
+			user.Role,
 			user.Email,
 			user.Name,
 			user.PasswordHash,

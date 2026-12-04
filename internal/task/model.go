@@ -3,6 +3,8 @@ package task
 import (
 	"errors"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 var (
@@ -13,6 +15,7 @@ var (
 
 type Task struct {
 	ID        int64
+	UserID    *uuid.UUID
 	Name      string
 	Status    string
 	CreatedAt time.Time

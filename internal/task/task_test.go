@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 type mockStorage struct {
@@ -355,5 +357,302 @@ func TestCompleteTaskContextLegacyStorage(t *testing.T) {
 	err := service.CompleteTaskContext(context.Background(), 125)
 	if err == nil {
 		t.Fatal("expected error when storage does not support atomic completion")
+	}
+}
+
+type ownedMockStorage struct {
+	*mockStorage
+	saveForUserCalls    int
+	getForUserCalls     int
+	getForAdminCalls    int
+	updateForUserCalls  int
+	updateForAdminCalls int
+	ownedTask           *Task
+	ownedUserID         uuid.UUID
+	ownedTaskID         int64
+	ownedStatus         string
+	ownedContext        context.Context
+	ownedTaskResult     Task
+	ownedStorageErr     error
+}
+
+func newOwnedMockStorage() *ownedMockStorage {
+	return &ownedMockStorage{mockStorage: &mockStorage{}}
+}
+
+func (m *ownedMockStorage) SaveForUserContext(ctx context.Context, taskData *Task) error {
+	m.saveForUserCalls++
+	m.ownedContext = ctx
+	m.ownedTask = taskData
+	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) GetByIDForUserContext(
+	ctx context.Context, userID uuid.UUID, id int64,
+) (Task, error) {
+	m.getForUserCalls++
+	m.ownedContext = ctx
+	m.ownedUserID = userID
+	m.ownedTaskID = id
+	return m.ownedTaskResult, m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) GetByIDForAdminContext(
+	ctx context.Context, id int64,
+) (Task, error) {
+	m.getForAdminCalls++
+	m.ownedContext = ctx
+	m.ownedTaskID = id
+	return m.ownedTaskResult, m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) UpdateStatusForUserContext(
+	ctx context.Context, userID uuid.UUID, id int64, status string,
+) error {
+	m.updateForUserCalls++
+	m.ownedContext = ctx
+	m.ownedUserID = userID
+	m.ownedTaskID = id
+	m.ownedStatus = status
+	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) UpdateStatusForAdminContext(
+	ctx context.Context, id int64, status string,
+) error {
+	m.updateForAdminCalls++
+	m.ownedContext = ctx
+	m.ownedTaskID = id
+	m.ownedStatus = status
+	return m.ownedStorageErr
+}
+
+func TestSubmitUserTask(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	ctx := context.Background()
+	userID := uuid.New()
+	tags := []string{"email", "notification"}
+
+	createdTask, err := service.SubmitUserTask(ctx, userID, "  send-email  ", tags)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if createdTask == nil {
+		t.Fatal("expected created task")
+	}
+	if createdTask.UserID == nil || *createdTask.UserID != userID {
+		t.Fatal("task has incorrect owner")
+	}
+	if createdTask.Name != "send-email" {
+		t.Errorf("name = %q, want send-email", createdTask.Name)
+	}
+	if createdTask.Status != StatusPending {
+		t.Errorf("status = %q, want %q", createdTask.Status, StatusPending)
+	}
+	if storage.saveForUserCalls != 1 {
+		t.Fatalf("save calls = %d, want 1", storage.saveForUserCalls)
+	}
+	if storage.ownedContext != ctx {
+		t.Error("expected original context to be passed to storage")
+	}
+	if storage.ownedTask != createdTask {
+		t.Error("expected created task to be passed to storage")
+	}
+	if storage.ownedTask.Tags[0] != "email" {
+		t.Errorf("first tag = %q, want email", storage.ownedTask.Tags[0])
+	}
+}
+
+func TestSubmitUserTaskValidation(t *testing.T) {
+	tests := []struct {
+		name     string
+		userID   uuid.UUID
+		taskName string
+	}{
+		{name: "zero user ID", userID: uuid.Nil, taskName: "send-email"},
+		{name: "empty task name", userID: uuid.New(), taskName: "  "},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storage := newOwnedMockStorage()
+			service := NewService("Test API", storage)
+
+			createdTask, err := service.SubmitUserTask(
+				context.Background(), tt.userID, tt.taskName, nil,
+			)
+			if err == nil {
+				t.Fatal("expected validation error")
+			}
+			if createdTask != nil {
+				t.Fatal("expected nil task")
+			}
+			if storage.saveForUserCalls != 0 {
+				t.Fatal("storage must not be called")
+			}
+		})
+	}
+}
+
+func TestOwnedTaskServiceReads(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	ctx := context.Background()
+	userID := uuid.New()
+	expectedTask := Task{ID: 125, Name: "send-email", Status: StatusPending}
+	storage.ownedTaskResult = expectedTask
+
+	foundTask, err := service.GetUserTask(ctx, userID, 125)
+	if err != nil {
+		t.Fatalf("GetUserTask: %v", err)
+	}
+	if foundTask.ID != expectedTask.ID {
+		t.Errorf("task ID = %d, want %d", foundTask.ID, expectedTask.ID)
+	}
+	if storage.getForUserCalls != 1 || storage.ownedUserID != userID {
+		t.Error("user task lookup did not pass the expected user ID")
+	}
+	if storage.ownedTaskID != 125 || storage.ownedContext != ctx {
+		t.Error("user task lookup did not pass the expected ID and context")
+	}
+
+	foundTask, err = service.GetAnyTask(ctx, 125)
+	if err != nil {
+		t.Fatalf("GetAnyTask: %v", err)
+	}
+	if foundTask.ID != expectedTask.ID {
+		t.Errorf("task ID = %d, want %d", foundTask.ID, expectedTask.ID)
+	}
+	if storage.getForAdminCalls != 1 {
+		t.Errorf("admin lookup calls = %d, want 1", storage.getForAdminCalls)
+	}
+	if storage.ownedTaskID != 125 || storage.ownedContext != ctx {
+		t.Error("admin lookup did not pass the expected ID and context")
+	}
+}
+
+func TestOwnedTaskServiceUpdates(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	ctx := context.Background()
+	userID := uuid.New()
+
+	if err := service.UpdateUserTaskStatus(ctx, userID, 125, StatusProcessing); err != nil {
+		t.Fatalf("UpdateUserTaskStatus: %v", err)
+	}
+	if storage.updateForUserCalls != 1 {
+		t.Errorf("user update calls = %d, want 1", storage.updateForUserCalls)
+	}
+	if storage.ownedUserID != userID || storage.ownedTaskID != 125 {
+		t.Error("user update did not pass the expected owner and task ID")
+	}
+	if storage.ownedStatus != StatusProcessing || storage.ownedContext != ctx {
+		t.Error("user update did not pass the expected status and context")
+	}
+
+	if err := service.UpdateAnyTaskStatus(ctx, 126, StatusCompleted); err != nil {
+		t.Fatalf("UpdateAnyTaskStatus: %v", err)
+	}
+	if storage.updateForAdminCalls != 1 {
+		t.Errorf("admin update calls = %d, want 1", storage.updateForAdminCalls)
+	}
+	if storage.ownedTaskID != 126 || storage.ownedStatus != StatusCompleted {
+		t.Error("admin update did not pass the expected task ID and status")
+	}
+}
+
+func TestOwnedTaskServiceStorageErrors(t *testing.T) {
+	expectedErr := errors.New("database unavailable")
+	storage := newOwnedMockStorage()
+	storage.ownedStorageErr = expectedErr
+	service := NewService("Test API", storage)
+	ctx := context.Background()
+	userID := uuid.New()
+
+	_, err := service.SubmitUserTask(ctx, userID, "send-email", nil)
+	if !errors.Is(err, expectedErr) {
+		t.Errorf("SubmitUserTask error = %v, want wrapped storage error", err)
+	}
+
+	_, err = service.GetUserTask(ctx, userID, 125)
+	if !errors.Is(err, expectedErr) {
+		t.Errorf("GetUserTask error = %v, want wrapped storage error", err)
+	}
+
+	_, err = service.GetAnyTask(ctx, 125)
+	if !errors.Is(err, expectedErr) {
+		t.Errorf("GetAnyTask error = %v, want wrapped storage error", err)
+	}
+
+	if err := service.UpdateUserTaskStatus(ctx, userID, 125, StatusProcessing); !errors.Is(err, expectedErr) {
+		t.Errorf("UpdateUserTaskStatus error = %v, want wrapped storage error", err)
+	}
+
+	if err := service.UpdateAnyTaskStatus(ctx, 125, StatusProcessing); !errors.Is(err, expectedErr) {
+		t.Errorf("UpdateAnyTaskStatus error = %v, want wrapped storage error", err)
+	}
+}
+
+func TestOwnedTaskServiceRejectsInvalidInput(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	ctx := context.Background()
+	userID := uuid.New()
+
+	if _, err := service.GetUserTask(ctx, uuid.Nil, 125); err == nil {
+		t.Error("expected error for zero user ID")
+	}
+	if _, err := service.GetUserTask(ctx, userID, 0); err == nil {
+		t.Error("expected error for invalid task ID")
+	}
+	if _, err := service.GetAnyTask(ctx, 0); err == nil {
+		t.Error("expected error for invalid admin task ID")
+	}
+	if err := service.UpdateUserTaskStatus(ctx, userID, 125, "unknown"); !errors.Is(err, ErrInvalidStatus) {
+		t.Errorf("expected ErrInvalidStatus, got %v", err)
+	}
+	if err := service.UpdateAnyTaskStatus(ctx, 0, StatusProcessing); err == nil {
+		t.Error("expected error for invalid admin task ID")
+	}
+	if storage.saveForUserCalls != 0 ||
+		storage.getForUserCalls != 0 ||
+		storage.getForAdminCalls != 0 ||
+		storage.updateForUserCalls != 0 ||
+		storage.updateForAdminCalls != 0 {
+		t.Error("storage must not be called for invalid input")
+	}
+}
+
+func TestOwnedTaskServiceCanceledContext(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	userID := uuid.New()
+
+	if _, err := service.SubmitUserTask(ctx, userID, "send-email", nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("SubmitUserTask error = %v, want context.Canceled", err)
+	}
+	if _, err := service.GetUserTask(ctx, userID, 125); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetUserTask error = %v, want context.Canceled", err)
+	}
+	if _, err := service.GetAnyTask(ctx, 125); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetAnyTask error = %v, want context.Canceled", err)
+	}
+	if err := service.UpdateUserTaskStatus(ctx, userID, 125, StatusProcessing); !errors.Is(err, context.Canceled) {
+		t.Errorf("UpdateUserTaskStatus error = %v, want context.Canceled", err)
+	}
+	if err := service.UpdateAnyTaskStatus(ctx, 125, StatusProcessing); !errors.Is(err, context.Canceled) {
+		t.Errorf("UpdateAnyTaskStatus error = %v, want context.Canceled", err)
+	}
+
+	if storage.saveForUserCalls != 0 ||
+		storage.getForUserCalls != 0 ||
+		storage.getForAdminCalls != 0 ||
+		storage.updateForUserCalls != 0 ||
+		storage.updateForAdminCalls != 0 {
+		t.Error("storage must not be called with canceled context")
 	}
 }

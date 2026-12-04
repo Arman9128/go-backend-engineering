@@ -101,10 +101,23 @@ func Load() (*Config, error) {
 		}
 	}
 
-	cookieSecure := os.Getenv("COOKIE_SECURE") == "true"
+	cookieSecureValue := strings.ToLower(strings.TrimSpace(os.Getenv("COOKIE_SECURE")))
+	cookieSecure := false
+	switch cookieSecureValue {
+	case "":
+	case "false":
+	case "true":
+		cookieSecure = true
+	default:
+		return nil, fmt.Errorf("invalid COOKIE_SECURE: expected true or false")
+	}
+
 	appOrigin, err := normalizeOrigin(os.Getenv("APP_ORIGIN"))
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(appOrigin, "https://") && !cookieSecure {
+		return nil, fmt.Errorf("COOKIE_SECURE must be true when APP_ORIGIN uses HTTPS")
 	}
 
 	cfg := &Config{

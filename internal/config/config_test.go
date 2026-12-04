@@ -6,6 +6,7 @@ func setTestEnv(t *testing.T) {
 	t.Helper()
 
 	t.Setenv("APP_ORIGIN", "http://localhost:8080")
+	t.Setenv("COOKIE_SECURE", "")
 	t.Setenv("DB_HOST", "localhost")
 	t.Setenv("DB_PORT", "5432")
 	t.Setenv("DB_USER", "task_user")
@@ -236,5 +237,45 @@ func TestLoadMissingAppOrigin(t *testing.T) {
 
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for missing APP_ORIGIN")
+	}
+}
+
+func TestLoadCookieSecure(t *testing.T) {
+	tests := []struct {
+		name        string
+		origin      string
+		cookieValue string
+		wantSecure  bool
+		wantError   bool
+	}{
+		{name: "default false", origin: "http://localhost:8080", cookieValue: "", wantSecure: false},
+		{name: "explicit false", origin: "http://localhost:8080", cookieValue: "false", wantSecure: false},
+		{name: "explicit true", origin: "http://localhost:8080", cookieValue: "true", wantSecure: true},
+		{name: "case and whitespace", origin: "http://localhost:8080", cookieValue: " TRUE ", wantSecure: true},
+		{name: "invalid value", origin: "http://localhost:8080", cookieValue: "yes", wantError: true},
+		{name: "HTTPS requires secure cookie", origin: "https://example.com", cookieValue: "false", wantError: true},
+		{name: "HTTPS with secure cookie", origin: "https://example.com", cookieValue: "true", wantSecure: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setTestEnv(t)
+			t.Setenv("APP_ORIGIN", tt.origin)
+			t.Setenv("COOKIE_SECURE", tt.cookieValue)
+
+			cfg, err := Load()
+			if tt.wantError {
+				if err == nil {
+					t.Fatal("expected configuration error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.CookieSecure != tt.wantSecure {
+				t.Errorf("expected CookieSecure=%t, got %t", tt.wantSecure, cfg.CookieSecure)
+			}
+		})
 	}
 }

@@ -36,12 +36,13 @@ func (r *Repository) CreateUserAndSession(
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO users (
-			id, email, name, password_hash,
+			id, role, email, name, password_hash,
 			email_verified_at, created_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 	`,
 		user.ID,
+		user.Role,
 		user.Email,
 		user.Name,
 		user.PasswordHash,
@@ -84,12 +85,13 @@ func (r *Repository) GetUserByEmail(
 
 	err := r.db.QueryRowContext(ctx, `
 		SELECT
-			id, email, name, COALESCE(password_hash, ''),
+			id, role, email, name, COALESCE(password_hash, ''),
 			email_verified_at, created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = LOWER($1)
 	`, email).Scan(
 		&user.ID,
+		&user.Role,
 		&user.Email,
 		&user.Name,
 		&user.PasswordHash,
@@ -147,6 +149,7 @@ func (r *Repository) GetUserBySessionTokenHash(
 			AND sessions.expires_at > NOW()
 		RETURNING
 			users.id,
+			users.role,
 			users.email,
 			users.name,
 			COALESCE(users.password_hash, ''),
@@ -155,6 +158,7 @@ func (r *Repository) GetUserBySessionTokenHash(
 			users.updated_at
 	`, tokenHash).Scan(
 		&user.ID,
+		&user.Role,
 		&user.Email,
 		&user.Name,
 		&user.PasswordHash,
