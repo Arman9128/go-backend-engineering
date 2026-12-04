@@ -344,6 +344,31 @@ func TestProtectedMutationRejectsInvalidOrigin(t *testing.T) {
 	}
 }
 
+func TestProtectedLandingPageIsPublic(t *testing.T) {
+	service := newMockOwnedTaskService()
+	identityService := newMockIdentityService()
+	identityHandler := newTestIdentityHandler(identityService, false)
+	identityHandler.SetAllowedOrigin("http://localhost:3000")
+	handler := NewHandler(service, &mockHealthChecker{}).ProtectedRoutes(identityHandler)
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+	if contentType := recorder.Header().Get("Content-Type"); !strings.Contains(contentType, "text/html") {
+		t.Errorf("content type = %q, want text/html", contentType)
+	}
+	if !strings.Contains(recorder.Body.String(), `href="http://localhost:3000"`) {
+		t.Error("landing page must link to the configured dashboard")
+	}
+	if identityService.authenticateCalls != 0 {
+		t.Error("landing page must not authenticate requests")
+	}
+}
+
 func TestProtectedHealthIsPublic(t *testing.T) {
 	service := newMockOwnedTaskService()
 	health := &mockHealthChecker{}

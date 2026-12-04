@@ -44,6 +44,7 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /{$}", h.landingPage(identityHandler.allowedOrigin))
 	mux.HandleFunc("GET /health", h.health)
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,

@@ -53,8 +53,14 @@ func TestPostgresStorageSaveAndUpdateStatus(t *testing.T) {
 	}
 
 	defer func() {
-		_, err := db.Exec("DELETE FROM tasks WHERE id = $1", taskData.ID)
-		if err != nil {
+		if _, err := db.Exec(
+			"DELETE FROM outbox_events WHERE aggregate_type = $1 AND aggregate_id = $2",
+			"task", taskData.ID,
+		); err != nil {
+			t.Errorf("cleanup outbox event: %v", err)
+		}
+
+		if _, err := db.Exec("DELETE FROM tasks WHERE id = $1", taskData.ID); err != nil {
 			t.Errorf("cleanup task: %v", err)
 		}
 	}()
