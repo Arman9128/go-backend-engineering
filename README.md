@@ -1,8 +1,17 @@
 # Go Backend Engineering
 
-A hands-on learning journey from Go fundamentals to senior-level backend engineering.
+A hands-on engineering journey from Go fundamentals to senior-level backend engineering through the development of a production-oriented distributed task management and processing platform.
 
-This repository documents the practical development of engineering skills through building real-world backend systems, distributed applications, and cloud infrastructure.
+This repository combines structured learning, practical engineering exercises, architectural decisions, and the continuous development of a real-world application.
+
+## Project Goals
+
+The project has two complementary goals:
+
+1. Develop strong Go backend engineering skills through practical implementation.
+2. Build a reliable, extensible task management platform with distributed task processing and real-time collaboration capabilities.
+
+The practical application is the main environment for applying and validating the engineering concepts covered by the learning roadmap.
 
 ## Learning Objectives
 
@@ -21,82 +30,370 @@ This repository documents the practical development of engineering skills throug
 
 ## Technology Stack
 
+### Currently used
+
 - Go
 - PostgreSQL
 - Redis
-- RabbitMQ
 - Docker
+- Docker Compose
+- Next.js
+- React
+- TypeScript
+- WebSockets
+
+### Planned technologies
+
+- RabbitMQ
 - Kubernetes
 - Prometheus
 - Grafana
 - OpenTelemetry
 - GitHub Actions
 
-Technologies are introduced progressively as part of the learning roadmap. Not all technologies are currently implemented.
+Technologies are introduced progressively. Their presence in this list does not imply that they are already implemented.
 
-## Project Roadmap
+## Learning Roadmap
 
-1. Go Fundamentals
-2. Advanced Go and Concurrency
-3. Backend Engineering and REST APIs
-4. Databases and Data Modeling
-5. Testing and Software Architecture
-6. Distributed Systems and Message Queues
-7. Linux and Networking
-8. Docker and Containerization
-9. Kubernetes and Cloud Infrastructure
-10. Observability and Production Reliability
-11. Performance Optimization
-12. Senior-Level System Design
+The roadmap is divided into twelve engineering stages.
 
-## Practical Project
+| # | Stage | Status |
+|---|---|---|
+| 1 | Go Fundamentals | IN PROGRESS |
+| 2 | Advanced Go and Concurrency | IN PROGRESS |
+| 3 | Backend Engineering and REST APIs | IN PROGRESS |
+| 4 | Databases and Data Modeling | IN PROGRESS |
+| 5 | Testing and Software Architecture | IN PROGRESS |
+| 6 | Distributed Systems and Message Queues | IN PROGRESS |
+| 7 | Linux and Networking | IN PROGRESS |
+| 8 | Docker and Containerization | IN PROGRESS |
+| 9 | Kubernetes and Cloud Infrastructure | PLANNED |
+| 10 | Observability and Production Reliability | PLANNED |
+| 11 | Performance Optimization | PLANNED |
+| 12 | Senior-Level System Design | PLANNED |
 
-The final goal is to build a distributed task processing platform using Go.
+A stage is not considered complete merely because a technology has been used once. Completion requires practical implementation, understanding of the underlying concepts, and appropriate validation.
 
-The platform will evolve incrementally from a basic application into a production-oriented backend system with APIs, databases, message queues, independent workers, monitoring, and scalable infrastructure.
+## Practical Project: Task Platform
 
-### Current Implementation
+The practical project is a task management and distributed task processing platform built around Go.
 
-The project already includes a working backend foundation:
+It is evolving from a task processing backend into a collaborative project management application with dynamic workflows, real-time updates, and extensible architecture.
+
+The system combines:
+
+- A Go backend and REST API.
+- PostgreSQL as the primary relational database.
+- Redis Streams for asynchronous event processing.
+- Independent concurrent workers.
+- Authentication and authorization.
+- A Next.js frontend.
+- WebSocket-based real-time communication.
+
+## Current Implementation
+
+The following functionality has already been implemented in the repository.
+
+### Backend and API
 
 - Go HTTP API.
-- PostgreSQL persistence and database migrations.
+- Task creation and task listing.
+- Server-side task pagination with `limit`, `offset`, and `total` response metadata.
+- PostgreSQL persistence.
+- Database migrations.
+- Task ownership and access checks.
+- Authentication and protected API routes.
+
+### Distributed Processing
+
 - Redis Streams and consumer groups.
 - Transactional Outbox Pattern.
 - Configurable concurrent worker pool.
-- Retry handling and Dead Letter Queue.
+- Retry handling.
+- Dead Letter Queue.
 - Idempotent event processing.
 - Processing leases and lease renewal.
 - Atomic task completion.
 - Pending message recovery.
-- Graceful shutdown.
+- Graceful worker and application shutdown.
+
+### Authentication and Security
+
 - Email/password registration and login.
 - Argon2id password hashing.
-- Server-side sessions with hashed tokens.
-- HttpOnly cookie authentication and logout.
-- Authentication middleware for protected routes.
-- Unit, integration, and end-to-end tests.
-- Race detector and static analysis.
+- Server-side sessions.
+- Hashed session tokens.
+- HttpOnly cookie authentication.
+- Logout.
+- Authentication middleware.
+- Protected routes and task ownership checks.
 
-### Future Extensions
+### Real-time Communication
 
-The practical project may be extended beyond its original task processing scope with additional product functionality.
+- WebSocket connections.
+- Authenticated WebSocket clients.
+- Origin validation.
+- Real-time task status notifications.
+- Owner-based event delivery.
+- Slow-client handling.
 
-Planned extensions include:
+### Frontend
 
-- Multi-tenant SaaS architecture with independent organizations.
-- Authorization and permission management.
-- Organization membership, roles, and invitations.
-- Project and issue management.
-- Task assignment, priorities, statuses, and comments.
-- Activity history and project analytics.
-- Background job monitoring dashboard.
-- Real-time task status updates via WebSockets, with client reconnection and REST state reconciliation.
-- Next.js frontend application.
+- Next.js application.
+- Authentication pages.
+- Dashboard.
+- Task listing.
+- Task creation.
+- Live connection status.
+- Real-time task updates.
+- Responsive dashboard interface.
+
+### Testing and Quality
+
+- Unit tests.
+- Integration tests.
+- End-to-end task processing tests.
+- PostgreSQL and Redis integration testing.
+- Go race detector.
+- `go vet` static analysis.
+
+The current implementation is a working foundation. The features listed in the development roadmap below are not considered implemented until they have been developed and tested.
+
+## Product Development Roadmap
+
+This roadmap describes the planned evolution of Task Platform into a collaborative task management application.
+
+### Phase 1 — Task Management
+
+Status: IN PROGRESS
+
+- [ ] Complete task CRUD operations.
+- [ ] Edit task title and supported task fields.
+- [ ] Add and edit task descriptions.
+- [ ] Delete tasks with appropriate authorization.
+- [x] Implement server-side task pagination (`limit`, `offset`, and `total`).
+- [ ] Implement frontend pagination controls and page navigation.
+- [ ] Preserve correct task counts and pagination after modifications.
+- [ ] Add integration and frontend tests.
+
+### Phase 2 — Board Architecture
+
+Status: PLANNED
+
+Introduce the board concept as the foundation for dynamic task workflows.
+
+- [ ] Design the Board data model.
+- [ ] Associate tasks with boards.
+- [ ] Implement board creation and retrieval.
+- [ ] Define board ownership and access rules.
+- [ ] Prepare the architecture for multiple boards.
+- [ ] Ensure the model can be extended to projects and organizations.
+
+### Phase 3 — Dynamic Workflow Management
+
+Status: PLANNED
+
+Workflow statuses must be stored as database records rather than hardcoded Go enums.
+
+Administrators will be able to manage the columns displayed on a board.
+
+- [ ] Create workflow statuses dynamically.
+- [ ] Rename and edit statuses.
+- [ ] Delete statuses safely.
+- [ ] Configure status colors.
+- [ ] Configure the initial status for new tasks.
+- [ ] Reorder workflow columns.
+- [ ] Define behavior when deleting a status that contains tasks.
+- [ ] Validate task status transitions on the backend.
+- [ ] Restrict workflow management to authorized administrators.
+
+Example workflow:
+
+`Backlog → To Do → In Progress → Review → Testing → Done`
+
+The workflow must remain configurable. Adding a new status must not require changing application source code.
+
+### Phase 4 — Kanban Board and Drag & Drop
+
+Status: PLANNED
+
+- [ ] Implement a dynamic Kanban board interface.
+- [ ] Render columns from backend workflow configuration.
+- [ ] Display tasks inside their current status columns.
+- [ ] Move tasks between columns using drag and drop.
+- [ ] Reorder tasks within a column.
+- [ ] Reorder columns using drag and drop.
+- [ ] Persist task positions.
+- [ ] Validate moves and permissions on the backend.
+- [ ] Handle concurrent task movement safely.
+- [ ] Support loading tasks by column with pagination.
+
+### Phase 5 — Real-time Collaboration
+
+Status: IN PROGRESS
+
+Extend the existing WebSocket implementation to synchronize all relevant board and task operations.
+
+Planned event types include:
+
+| Event | Purpose |
+|---|---|
+| `task.created` | A task was created |
+| `task.updated` | A task was edited |
+| `task.deleted` | A task was deleted |
+| `task.moved` | A task changed status or position |
+| `workflow.status.created` | A workflow status was created |
+| `workflow.status.updated` | A workflow status was modified |
+| `workflow.status.deleted` | A workflow status was deleted |
+| `workflow.reordered` | Workflow column order changed |
+
+Requirements:
+
+- [ ] Broadcast task creation, editing, deletion, and movement.
+- [ ] Broadcast workflow changes.
+- [ ] Synchronize connected clients without manual page refresh.
+- [ ] Validate event access and user permissions.
+- [ ] Handle duplicate and out-of-order events.
+- [x] Implement client reconnection with exponential backoff and jitter.
+- [x] Reconcile frontend state with the REST API after reconnection.
+- [ ] Test multiple users modifying the same board.
+- [ ] Preserve consistency between PostgreSQL state and published events.
+
+Architectural requirement: PostgreSQL remains the source of truth. Persistent state changes and their corresponding Outbox events must be committed atomically. WebSockets deliver notifications and updates; they do not replace REST APIs or become the primary data store.
+
+### Phase 6 — Activity History
+
+Status: PLANNED
+
+- [ ] Record task creation and deletion.
+- [ ] Record task field changes.
+- [ ] Record status and position changes.
+- [ ] Record workflow configuration changes.
+- [ ] Associate each activity with the responsible user.
+- [ ] Store timestamps and relevant change details.
+- [ ] Provide an activity history interface.
+- [ ] Define access and retention rules.
+
+### Phase 7 — Extended Project Management
+
+Status: PLANNED
+
+- [ ] Task assignment.
+- [ ] Task priorities.
+- [ ] Comments.
+- [ ] Due dates.
+- [ ] Labels and tags.
+- [ ] Project management.
+- [ ] Project-level task organization.
+- [ ] Project analytics.
+- [ ] Background job monitoring dashboard.
+
+### Phase 8 — Testing and Product Hardening
+
+Status: PLANNED
+
+- [ ] Expand unit test coverage.
+- [ ] Add integration tests for task CRUD.
+- [ ] Test pagination and filtering.
+- [ ] Test dynamic workflow operations.
+- [ ] Test concurrent task movement.
+- [ ] Test WebSocket event delivery.
+- [ ] Test multi-user synchronization.
+- [ ] Test authorization boundaries.
+- [ ] Add end-to-end tests for complete user workflows.
+- [ ] Run race detection and static analysis.
+- [ ] Validate database consistency under failure scenarios.
+
+## Future Engineering Roadmap
+
+After the main product functionality is implemented and validated, development will focus on production engineering.
+
+### Security and Multi-tenancy
+
+- Multi-tenant SaaS architecture.
+- Independent organizations.
+- Organization membership.
+- Role and permission management.
+- Invitations.
+- Project-level access control.
 - Google OAuth integration.
-- Production deployment and infrastructure.
 
-These extensions complement the core Go backend engineering project. They do not replace its original learning objectives or the twelve-stage engineering roadmap.
+### Infrastructure and Deployment
+
+- Production deployment.
+- Docker-based application containerization.
+- Kubernetes.
+- Cloud infrastructure.
+- CI/CD with GitHub Actions.
+- Environment and secrets management.
+- Backup and recovery procedures.
+
+### Observability and Reliability
+
+- Structured logging.
+- Prometheus metrics.
+- Grafana dashboards.
+- OpenTelemetry tracing.
+- Distributed request tracing.
+- Health checks and readiness probes.
+- Alerting.
+- Failure recovery and reliability testing.
+
+### Performance Engineering
+
+- Database query optimization.
+- Index analysis.
+- Profiling with Go tools.
+- CPU and memory benchmarks.
+- Load testing.
+- Worker throughput analysis.
+- Redis performance analysis.
+- API latency optimization.
+- Concurrency and resource utilization analysis.
+
+### Senior-Level System Design
+
+- Scalability and capacity planning.
+- Distributed consistency.
+- Failure isolation.
+- Backpressure and rate limiting.
+- Caching strategies.
+- Database scaling strategies.
+- Event-driven architecture.
+- Trade-off analysis and architectural documentation.
+
+## Engineering Principles
+
+The following principles guide implementation decisions throughout the project.
+
+1. **PostgreSQL is the source of truth.** Persistent application state must be stored and validated in the database.
+2. **Backend authorization is mandatory.** Frontend restrictions are not a substitute for server-side permission checks.
+3. **Transactions protect consistency.** Related database changes must be atomic.
+4. **Outbox protects event publication.** Persistent changes and corresponding events must not become inconsistent.
+5. **Event processing must tolerate retries.** Consumers and event handlers should be idempotent where required.
+6. **WebSockets synchronize clients.** REST APIs remain responsible for querying and modifying persistent state.
+7. **Workflow configuration is data-driven.** Administrators must be able to create and manage statuses without code changes.
+8. **Concurrency must be tested.** Shared state and concurrent operations must be validated with appropriate tests and the race detector.
+9. **Changes must be incremental.** Existing functionality and architectural guarantees must be preserved when adding new capabilities.
+10. **Implementation must be verifiable.** Features are marked as complete only after appropriate tests and validation.
+
+## Progress Tracking
+
+Roadmap items use the following statuses:
+
+- `DONE` — implemented and validated.
+- `IN PROGRESS` — currently being developed or partially implemented.
+- `PLANNED` — not yet implemented.
+
+A planned feature must not be described as implemented. A partially implemented feature must not be marked as complete.
+
+After each development milestone:
+
+1. Update the relevant roadmap status.
+2. Record important architectural decisions.
+3. Add or update tests.
+4. Run the appropriate validation commands.
+5. Update this README to reflect the actual repository state.
 
 ## Learning Philosophy
 
@@ -104,6 +401,6 @@ Every topic is studied through practical implementation.
 
 The repository contains exercises, experiments, project milestones, architectural decisions, and technical documentation.
 
-The goal is not just to learn tools, but to understand how and why production-grade systems are designed and operated.
+The goal is not just to learn tools, but to understand how and why production-grade systems are designed, implemented, tested, and operated.
 
 The practical project serves as an evolving environment for applying engineering concepts, validating architectural decisions, and developing production-oriented backend skills.
