@@ -6,6 +6,7 @@ import Link from "next/link";
 import { goAPI } from "@/lib/server/go-api";
 import CreateTaskForm from "@/components/tasks/create-task-form";
 import TaskLiveView from "@/components/tasks/task-live-view";
+import LogoutButton from "@/components/auth/logout-button";
 
 type UserResponse = {
   id: string;
@@ -133,7 +134,7 @@ async function Dashboard() {
           <div className="sidebar-user">
             <div className="avatar avatar-purple">{userInitials || "U"}</div>
             <div className="user-details"><strong>{user.name}</strong><span>{user.role}</span></div>
-            <span className="user-menu">···</span>
+            <LogoutButton />
           </div>
         </div>
       </aside>
