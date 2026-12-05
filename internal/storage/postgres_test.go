@@ -36,9 +36,10 @@ func TestPostgresStorageSaveAndUpdateStatus(t *testing.T) {
 	storage := NewPostgresStorage(db)
 
 	taskData := &task.Task{
-		Name:   "integration-test-task",
-		Status: task.StatusPending,
-		Tags:   []string{"go", "postgres"},
+		Name:        "integration-test-task",
+		Description: "Integration test description",
+		Status:      task.StatusPending,
+		Tags:        []string{"go", "postgres"},
 	}
 
 	if err := storage.Save(taskData); err != nil {
@@ -67,17 +68,18 @@ func TestPostgresStorageSaveAndUpdateStatus(t *testing.T) {
 	}()
 
 	var (
-		name      string
-		status    string
-		tags      []string
-		createdAt sql.NullTime
+		name        string
+		description string
+		status      string
+		tags        []string
+		createdAt   sql.NullTime
 	)
 
 	err = db.QueryRowContext(
 		context.Background(),
-		`SELECT name, status, tags, created_at FROM tasks WHERE id = $1`,
+		`SELECT name, description, status, tags, created_at FROM tasks WHERE id = $1`,
 		taskData.ID,
-	).Scan(&name, &status, &tags, &createdAt)
+	).Scan(&name, &description, &status, &tags, &createdAt)
 
 	if err != nil {
 		t.Fatalf("query saved task: %v", err)
@@ -85,6 +87,10 @@ func TestPostgresStorageSaveAndUpdateStatus(t *testing.T) {
 
 	if name != taskData.Name {
 		t.Errorf("expected name %q, got %q", taskData.Name, name)
+	}
+
+	if description != taskData.Description {
+		t.Errorf("expected description %q, got %q", taskData.Description, description)
 	}
 
 	if status != task.StatusPending {
@@ -483,9 +489,10 @@ func TestPostgresStorageTaskOwnership(t *testing.T) {
 	}()
 
 	taskA := &task.Task{
-		UserID: &userA,
-		Name:   "ownership-test-user-a",
-		Status: task.StatusPending,
+		UserID:      &userA,
+		Name:        "ownership-test-user-a",
+		Description: "Ownership test description",
+		Status:      task.StatusPending,
 	}
 	taskB := &task.Task{
 		UserID: &userB,
@@ -569,6 +576,9 @@ func TestPostgresStorageTaskOwnership(t *testing.T) {
 	if foundTask.UserID == nil || *foundTask.UserID != userA {
 		t.Fatalf("task owner = %v, want %s", foundTask.UserID, userA)
 	}
+	if foundTask.Description != taskA.Description {
+		t.Fatalf("task description = %q, want %q", foundTask.Description, taskA.Description)
+	}
 
 	// Another user cannot read the task.
 	_, err = storage.GetByIDForUserContext(ctx, userB, taskA.ID)
@@ -583,8 +593,12 @@ func TestPostgresStorageTaskOwnership(t *testing.T) {
 	}
 
 	// An administrator can read tasks regardless of ownership.
-	if _, err := storage.GetByIDForAdminContext(ctx, taskA.ID); err != nil {
+	adminTask, err := storage.GetByIDForAdminContext(ctx, taskA.ID)
+	if err != nil {
 		t.Fatalf("admin cannot read user task: %v", err)
+	}
+	if adminTask.Description != taskA.Description {
+		t.Fatalf("admin task description = %q, want %q", adminTask.Description, taskA.Description)
 	}
 	if _, err := storage.GetByIDForAdminContext(ctx, internalTask.ID); err != nil {
 		t.Fatalf("admin cannot read internal task: %v", err)
@@ -671,16 +685,18 @@ func TestPostgresStorageListTasks(t *testing.T) {
 	}()
 
 	taskA1 := &task.Task{
-		UserID: &userA,
-		Name:   "list-test-user-a-1",
-		Status: task.StatusPending,
-		Tags:   []string{"first"},
+		UserID:      &userA,
+		Name:        "list-test-user-a-1",
+		Description: "First task description",
+		Status:      task.StatusPending,
+		Tags:        []string{"first"},
 	}
 	taskA2 := &task.Task{
-		UserID: &userA,
-		Name:   "list-test-user-a-2",
-		Status: task.StatusPending,
-		Tags:   []string{"second"},
+		UserID:      &userA,
+		Name:        "list-test-user-a-2",
+		Description: "Second task description",
+		Status:      task.StatusPending,
+		Tags:        []string{"second"},
 	}
 	taskB := &task.Task{
 		UserID: &userB,
@@ -731,6 +747,12 @@ func TestPostgresStorageListTasks(t *testing.T) {
 		if item.UserID == nil || *item.UserID != userA {
 			t.Errorf("user list returned task %d with incorrect owner", item.ID)
 		}
+		if item.ID == taskA1.ID && item.Description != taskA1.Description {
+			t.Errorf("task %d description = %q, want %q", item.ID, item.Description, taskA1.Description)
+		}
+		if item.ID == taskA2.ID && item.Description != taskA2.Description {
+			t.Errorf("task %d description = %q, want %q", item.ID, item.Description, taskA2.Description)
+		}
 	}
 
 	userPage, pageTotal, err := storage.ListForUserContext(ctx, userA, 1, 1)
@@ -745,6 +767,9 @@ func TestPostgresStorageListTasks(t *testing.T) {
 	}
 	if userPage[0].ID != userItems[1].ID {
 		t.Fatalf("page task ID = %d, want %d", userPage[0].ID, userItems[1].ID)
+	}
+	if userPage[0].Description != userItems[1].Description {
+		t.Fatalf("page description = %q, want %q", userPage[0].Description, userItems[1].Description)
 	}
 
 	adminItems, adminTotal, err := storage.ListForAdminContext(ctx, 100, 0)
@@ -769,11 +794,420 @@ func TestPostgresStorageListTasks(t *testing.T) {
 		if item.ID == internalTask.ID && item.UserID != nil {
 			t.Errorf("internal task owner = %v, want nil", item.UserID)
 		}
+		if item.ID == taskA1.ID && item.Description != taskA1.Description {
+			t.Errorf("admin list task %d description = %q, want %q", item.ID, item.Description, taskA1.Description)
+		}
+		if item.ID == taskA2.ID && item.Description != taskA2.Description {
+			t.Errorf("admin list task %d description = %q, want %q", item.ID, item.Description, taskA2.Description)
+		}
 	}
 
 	for taskID, found := range wantTaskIDs {
 		if !found {
 			t.Errorf("admin list does not contain test task %d", taskID)
 		}
+	}
+}
+
+func TestPostgresStorageTaskCRUD(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	db, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect to PostgreSQL: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+	userA := uuid.New()
+	userB := uuid.New()
+
+	for _, user := range []uuid.UUID{userA, userB} {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO users (id, email, name)
+			VALUES ($1, $2, $3)
+		`, user, user.String()+"@crud-test.local", "CRUD Test")
+		if err != nil {
+			t.Fatalf("create test user: %v", err)
+		}
+	}
+
+	taskA := &task.Task{
+		UserID:      &userA,
+		Name:        "crud-test-user-task",
+		Description: "original description",
+		Status:      task.StatusPending,
+	}
+	internalTask := &task.Task{
+		Name:   "crud-test-internal-task",
+		Status: task.StatusPending,
+	}
+
+	if err := storage.SaveForUserContext(ctx, taskA); err != nil {
+		t.Fatalf("save user task: %v", err)
+	}
+	if err := storage.Save(internalTask); err != nil {
+		t.Fatalf("save internal task: %v", err)
+	}
+
+	defer func() {
+		for _, id := range []int64{taskA.ID, internalTask.ID} {
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM outbox_events WHERE aggregate_type = $1 AND aggregate_id = $2",
+				"task", id,
+			); err != nil {
+				t.Errorf("cleanup outbox for task %d: %v", id, err)
+			}
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM tasks WHERE id = $1", id,
+			); err != nil {
+				t.Errorf("cleanup task %d: %v", id, err)
+			}
+		}
+		for _, id := range []uuid.UUID{userA, userB} {
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM users WHERE id = $1", id,
+			); err != nil {
+				t.Errorf("cleanup user %s: %v", id, err)
+			}
+		}
+	}()
+
+	if err := storage.UpdateForUserContext(
+		ctx, userA, taskA.ID, "crud-test-updated", "updated description",
+	); err != nil {
+		t.Fatalf("owner update: %v", err)
+	}
+
+	var name, description string
+	if err := db.QueryRowContext(ctx,
+		"SELECT name, description FROM tasks WHERE id = $1", taskA.ID,
+	).Scan(&name, &description); err != nil {
+		t.Fatalf("query updated task: %v", err)
+	}
+	if name != "crud-test-updated" || description != "updated description" {
+		t.Fatalf("updated task = (%q, %q)", name, description)
+	}
+
+	var updatedPayload []byte
+	if err := db.QueryRowContext(ctx, `
+		SELECT payload FROM outbox_events
+		WHERE aggregate_type = 'task' AND aggregate_id = $1
+		  AND event_type = 'task.updated'
+	`, taskA.ID).Scan(&updatedPayload); err != nil {
+		t.Fatalf("query task.updated event: %v", err)
+	}
+
+	var updatedEvent struct {
+		ID          int64     `json:"id"`
+		UserID      uuid.UUID `json:"user_id"`
+		Name        string    `json:"name"`
+		Description string    `json:"description"`
+	}
+	if err := json.Unmarshal(updatedPayload, &updatedEvent); err != nil {
+		t.Fatalf("decode task.updated event: %v", err)
+	}
+	if updatedEvent.ID != taskA.ID || updatedEvent.UserID != userA ||
+		updatedEvent.Name != "crud-test-updated" ||
+		updatedEvent.Description != "updated description" {
+		t.Fatalf("task.updated event = %+v", updatedEvent)
+	}
+
+	if err := storage.UpdateForUserContext(
+		ctx, userB, taskA.ID, "unauthorized", "",
+	); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("foreign update error = %v, want ErrNotFound", err)
+	}
+
+	if err := storage.UpdateForUserContext(
+		ctx, userA, internalTask.ID, "unauthorized", "",
+	); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("internal task update error = %v, want ErrNotFound", err)
+	}
+
+	if err := storage.UpdateForAdminContext(
+		ctx, internalTask.ID, "admin-updated", "admin description",
+	); err != nil {
+		t.Fatalf("admin update internal task: %v", err)
+	}
+
+	if err := storage.UpdateForAdminContext(
+		ctx, 999999999, "missing", "",
+	); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("missing update error = %v, want ErrNotFound", err)
+	}
+
+	if err := storage.UpdateStatus(taskA.ID, task.StatusProcessing); err != nil {
+		t.Fatalf("set task processing: %v", err)
+	}
+	if err := storage.UpdateForUserContext(ctx, userA, taskA.ID, "invalid", ""); !errors.Is(err, task.ErrInvalidTransition) {
+		t.Fatalf("processing task update error = %v, want ErrInvalidTransition", err)
+	}
+	if err := storage.DeleteForUserContext(ctx, userA, taskA.ID); err != nil {
+		t.Fatalf("owner delete processing task: %v", err)
+	}
+
+	if err := storage.DeleteForUserContext(ctx, userB, internalTask.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("foreign delete error = %v, want ErrNotFound", err)
+	}
+	if err := storage.DeleteForUserContext(ctx, userA, 999999999); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("missing delete error = %v, want ErrNotFound", err)
+	}
+
+	if err := storage.DeleteForUserContext(ctx, userA, taskA.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("repeated processing task delete error = %v, want ErrNotFound", err)
+	}
+
+	if err := storage.DeleteForAdminContext(ctx, internalTask.ID); err != nil {
+		t.Fatalf("admin delete internal task: %v", err)
+	}
+
+	var deletedPayload []byte
+	if err := db.QueryRowContext(ctx, `
+		SELECT payload FROM outbox_events
+		WHERE aggregate_type = 'task' AND aggregate_id = $1
+		  AND event_type = 'task.deleted'
+	`, internalTask.ID).Scan(&deletedPayload); err != nil {
+		t.Fatalf("query task.deleted event: %v", err)
+	}
+
+	var deletedEvent struct {
+		ID     int64      `json:"id"`
+		UserID *uuid.UUID `json:"user_id"`
+	}
+	if err := json.Unmarshal(deletedPayload, &deletedEvent); err != nil {
+		t.Fatalf("decode task.deleted event: %v", err)
+	}
+	if deletedEvent.ID != internalTask.ID || deletedEvent.UserID != nil {
+		t.Fatalf("task.deleted event = %+v, want internal task with null user_id", deletedEvent)
+	}
+
+	var remaining int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM tasks WHERE id = $1", internalTask.ID,
+	).Scan(&remaining); err != nil {
+		t.Fatalf("check deleted task: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("deleted task still exists: count = %d", remaining)
+	}
+
+	for _, status := range []string{
+		task.StatusCompleted,
+		task.StatusFailed,
+		task.StatusRejected,
+	} {
+		t.Run("owner deletes "+status, func(t *testing.T) {
+			owned := &task.Task{
+				UserID: &userA,
+				Name:   "crud-owner-delete-" + status,
+				Status: status,
+			}
+			if err := storage.SaveForUserContext(ctx, owned); err != nil {
+				t.Fatalf("save owner task: %v", err)
+			}
+			defer func() {
+				_, _ = db.ExecContext(ctx,
+					"DELETE FROM outbox_events WHERE aggregate_type = 'task' AND aggregate_id = $1",
+					owned.ID,
+				)
+				_, _ = db.ExecContext(ctx, "DELETE FROM tasks WHERE id = $1", owned.ID)
+			}()
+
+			if err := storage.DeleteForUserContext(ctx, userA, owned.ID); err != nil {
+				t.Fatalf("owner delete task with status %s: %v", status, err)
+			}
+			var remaining int
+			if err := db.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM tasks WHERE id = $1", owned.ID,
+			).Scan(&remaining); err != nil {
+				t.Fatalf("check deleted owner task: %v", err)
+			}
+			if remaining != 0 {
+				t.Fatalf("owner-deleted task still exists: count = %d", remaining)
+			}
+		})
+
+		t.Run("admin deletes "+status, func(t *testing.T) {
+			internal := &task.Task{
+				Name:   "crud-admin-delete-" + status,
+				Status: status,
+			}
+			if err := storage.Save(internal); err != nil {
+				t.Fatalf("save internal task: %v", err)
+			}
+			defer func() {
+				_, _ = db.ExecContext(ctx,
+					"DELETE FROM outbox_events WHERE aggregate_type = 'task' AND aggregate_id = $1",
+					internal.ID,
+				)
+				_, _ = db.ExecContext(ctx, "DELETE FROM tasks WHERE id = $1", internal.ID)
+			}()
+
+			if err := storage.DeleteForAdminContext(ctx, internal.ID); err != nil {
+				t.Fatalf("admin delete task with status %s: %v", status, err)
+			}
+			var remaining int
+			if err := db.QueryRowContext(ctx,
+				"SELECT COUNT(*) FROM tasks WHERE id = $1", internal.ID,
+			).Scan(&remaining); err != nil {
+				t.Fatalf("check deleted internal task: %v", err)
+			}
+			if remaining != 0 {
+				t.Fatalf("admin-deleted task still exists: count = %d", remaining)
+			}
+		})
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := storage.UpdateForUserContext(canceledCtx, userA, taskA.ID, "canceled", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled update error = %v, want context.Canceled", err)
+	}
+	if err := storage.DeleteForAdminContext(canceledCtx, taskA.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled delete error = %v, want context.Canceled", err)
+	}
+}
+
+func TestPostgresStorageTaskCRUDRollsBackWhenOutboxInsertFails(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	db, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect to PostgreSQL: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+	userID := uuid.New()
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO users (id, email, name)
+		VALUES ($1, $2, $3)
+	`, userID, userID.String()+"@crud-rollback-test.local", "CRUD Rollback Test")
+	if err != nil {
+		t.Fatalf("create test user: %v", err)
+	}
+
+	defer func() {
+		if _, err := db.ExecContext(ctx, "DELETE FROM users WHERE id = $1", userID); err != nil {
+			t.Errorf("cleanup test user: %v", err)
+		}
+	}()
+
+	updateTask := &task.Task{
+		UserID:      &userID,
+		Name:        "crud-rollback-update",
+		Description: "original description",
+		Status:      task.StatusPending,
+	}
+	deleteTask := &task.Task{
+		UserID:      &userID,
+		Name:        "crud-rollback-delete",
+		Description: "keep this task",
+		Status:      task.StatusPending,
+	}
+
+	if err := storage.SaveForUserContext(ctx, updateTask); err != nil {
+		t.Fatalf("save update test task: %v", err)
+	}
+	if err := storage.SaveForUserContext(ctx, deleteTask); err != nil {
+		t.Fatalf("save delete test task: %v", err)
+	}
+
+	defer func() {
+		for _, id := range []int64{updateTask.ID, deleteTask.ID} {
+			if _, err := db.ExecContext(ctx,
+				"DELETE FROM outbox_events WHERE aggregate_type = 'task' AND aggregate_id = $1", id,
+			); err != nil {
+				t.Errorf("cleanup outbox for task %d: %v", id, err)
+			}
+			if _, err := db.ExecContext(ctx, "DELETE FROM tasks WHERE id = $1", id); err != nil {
+				t.Errorf("cleanup task %d: %v", id, err)
+			}
+		}
+	}()
+
+	_, err = db.ExecContext(ctx, `
+		CREATE OR REPLACE FUNCTION test_fail_task_crud_outbox()
+		RETURNS trigger AS $$
+		BEGIN
+			IF NEW.event_type IN ('task.updated', 'task.deleted') THEN
+				RAISE EXCEPTION 'forced task CRUD outbox failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql
+	`)
+	if err != nil {
+		t.Fatalf("create test trigger function: %v", err)
+	}
+	defer func() {
+		if _, err := db.ExecContext(ctx, "DROP FUNCTION IF EXISTS test_fail_task_crud_outbox()"); err != nil {
+			t.Errorf("drop test trigger function: %v", err)
+		}
+	}()
+
+	_, err = db.ExecContext(ctx, `
+		CREATE TRIGGER test_fail_task_crud_outbox_trigger
+		BEFORE INSERT ON outbox_events
+		FOR EACH ROW
+		EXECUTE FUNCTION test_fail_task_crud_outbox()
+	`)
+	if err != nil {
+		t.Fatalf("create test trigger: %v", err)
+	}
+	defer func() {
+		if _, err := db.ExecContext(ctx, `
+			DROP TRIGGER IF EXISTS test_fail_task_crud_outbox_trigger ON outbox_events
+		`); err != nil {
+			t.Errorf("drop test trigger: %v", err)
+		}
+	}()
+
+	if err := storage.UpdateForUserContext(
+		ctx, userID, updateTask.ID, "should-rollback", "should also rollback",
+	); err == nil {
+		t.Fatal("expected update to fail when outbox insert fails")
+	}
+
+	var name, description string
+	if err := db.QueryRowContext(ctx,
+		"SELECT name, description FROM tasks WHERE id = $1", updateTask.ID,
+	).Scan(&name, &description); err != nil {
+		t.Fatalf("query task after failed update: %v", err)
+	}
+	if name != updateTask.Name || description != updateTask.Description {
+		t.Fatalf("task changed despite failed update: name=%q description=%q", name, description)
+	}
+
+	if err := storage.DeleteForUserContext(ctx, userID, deleteTask.ID); err == nil {
+		t.Fatal("expected delete to fail when outbox insert fails")
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM tasks WHERE id = $1", deleteTask.ID,
+	).Scan(&count); err != nil {
+		t.Fatalf("query task after failed delete: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("task was deleted despite failed outbox insert: count=%d", count)
 	}
 }

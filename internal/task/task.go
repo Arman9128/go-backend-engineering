@@ -38,6 +38,13 @@ type TaskListStorage interface {
 	ListForAdminContext(ctx context.Context, limit, offset int) ([]Task, int, error)
 }
 
+type TaskMutationStorage interface {
+	UpdateForUserContext(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
+	UpdateForAdminContext(ctx context.Context, id int64, name, description string) error
+	DeleteForUserContext(ctx context.Context, userID uuid.UUID, id int64) error
+	DeleteForAdminContext(ctx context.Context, id int64) error
+}
+
 type Service struct {
 	Name    string
 	storage Storage
@@ -55,16 +62,21 @@ func (s *Service) SubmitTask(taskName string) (*Task, error) {
 }
 
 func (s *Service) SubmitTaskWithTags(taskName string, tags []string) (*Task, error) {
+	return s.SubmitTaskWithDetails(taskName, "", tags)
+}
+
+func (s *Service) SubmitTaskWithDetails(taskName, description string, tags []string) (*Task, error) {
 	taskName = strings.TrimSpace(taskName)
 	if taskName == "" {
 		return nil, fmt.Errorf("task name cannot be empty")
 	}
 
 	newTask := &Task{
-		Name:      taskName,
-		Status:    StatusPending,
-		CreatedAt: time.Now().UTC(),
-		Tags:      append([]string(nil), tags...),
+		Name:        taskName,
+		Description: strings.TrimSpace(description),
+		Status:      StatusPending,
+		CreatedAt:   time.Now().UTC(),
+		Tags:        append([]string(nil), tags...),
 	}
 
 	if err := s.storage.Save(newTask); err != nil {
@@ -78,6 +90,16 @@ func (s *Service) SubmitUserTask(
 	ctx context.Context,
 	userID uuid.UUID,
 	taskName string,
+	tags []string,
+) (*Task, error) {
+	return s.SubmitUserTaskWithDetails(ctx, userID, taskName, "", tags)
+}
+
+func (s *Service) SubmitUserTaskWithDetails(
+	ctx context.Context,
+	userID uuid.UUID,
+	taskName string,
+	description string,
 	tags []string,
 ) (*Task, error) {
 	if err := ctx.Err(); err != nil {
@@ -98,11 +120,12 @@ func (s *Service) SubmitUserTask(
 
 	userIDCopy := userID
 	newTask := &Task{
-		UserID:    &userIDCopy,
-		Name:      taskName,
-		Status:    StatusPending,
-		CreatedAt: time.Now().UTC(),
-		Tags:      append([]string(nil), tags...),
+		UserID:      &userIDCopy,
+		Name:        taskName,
+		Description: strings.TrimSpace(description),
+		Status:      StatusPending,
+		CreatedAt:   time.Now().UTC(),
+		Tags:        append([]string(nil), tags...),
 	}
 
 	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
@@ -242,6 +265,97 @@ func (s *Service) UpdateAnyTaskStatus(ctx context.Context, id int64, status stri
 	}
 	if err := storage.UpdateStatusForAdminContext(ctx, id, status); err != nil {
 		return fmt.Errorf("update task %d status: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) UpdateUserTask(
+	ctx context.Context,
+	userID uuid.UUID,
+	id int64,
+	name, description string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if userID == uuid.Nil || id <= 0 {
+		return fmt.Errorf("update user task: invalid user or task ID")
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("update task: task name cannot be empty")
+	}
+
+	storage, ok := s.storage.(TaskMutationStorage)
+	if !ok {
+		return fmt.Errorf("update user task: storage does not support task mutations")
+	}
+	if err := storage.UpdateForUserContext(ctx, userID, id, name, strings.TrimSpace(description)); err != nil {
+		return fmt.Errorf("update user task %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) UpdateAnyTask(
+	ctx context.Context,
+	id int64,
+	name, description string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if id <= 0 {
+		return fmt.Errorf("update task: invalid ID %d", id)
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("update task: task name cannot be empty")
+	}
+
+	storage, ok := s.storage.(TaskMutationStorage)
+	if !ok {
+		return fmt.Errorf("update task: storage does not support task mutations")
+	}
+	if err := storage.UpdateForAdminContext(ctx, id, name, strings.TrimSpace(description)); err != nil {
+		return fmt.Errorf("update task %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) DeleteUserTask(ctx context.Context, userID uuid.UUID, id int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if userID == uuid.Nil || id <= 0 {
+		return fmt.Errorf("delete user task: invalid user or task ID")
+	}
+
+	storage, ok := s.storage.(TaskMutationStorage)
+	if !ok {
+		return fmt.Errorf("delete user task: storage does not support task mutations")
+	}
+	if err := storage.DeleteForUserContext(ctx, userID, id); err != nil {
+		return fmt.Errorf("delete user task %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) DeleteAnyTask(ctx context.Context, id int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if id <= 0 {
+		return fmt.Errorf("delete task: invalid ID %d", id)
+	}
+
+	storage, ok := s.storage.(TaskMutationStorage)
+	if !ok {
+		return fmt.Errorf("delete task: storage does not support task mutations")
+	}
+	if err := storage.DeleteForAdminContext(ctx, id); err != nil {
+		return fmt.Errorf("delete task %d: %w", id, err)
 	}
 	return nil
 }

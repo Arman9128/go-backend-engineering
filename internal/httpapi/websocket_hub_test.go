@@ -146,12 +146,13 @@ func TestWebSocketHubBroadcastsTaskCreatedOnlyToOwner(t *testing.T) {
 	defer hub.Unregister(other)
 
 	payload, err := json.Marshal(taskCreatedPayload{
-		ID:        123,
-		UserID:    &ownerID,
-		Name:      "created-task",
-		Status:    "pending",
-		CreatedAt: time.Date(2026, time.December, 5, 10, 0, 0, 0, time.UTC),
-		Tags:      []string{"integration"},
+		ID:          123,
+		UserID:      &ownerID,
+		Name:        "created-task",
+		Description: "Created task description",
+		Status:      "pending",
+		CreatedAt:   time.Date(2026, time.December, 5, 10, 0, 0, 0, time.UTC),
+		Tags:        []string{"integration"},
 	})
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
@@ -174,7 +175,7 @@ func TestWebSocketHubBroadcastsTaskCreatedOnlyToOwner(t *testing.T) {
 		if err := json.Unmarshal(envelope.Payload, &created); err != nil {
 			t.Fatalf("decode created payload: %v", err)
 		}
-		if created.ID != 123 || created.Name != "created-task" {
+		if created.ID != 123 || created.Name != "created-task" || created.Description != "Created task description" {
 			t.Errorf("unexpected created task: %+v", created)
 		}
 	default:
@@ -288,5 +289,119 @@ func TestWebSocketHubRejectsInvalidUsers(t *testing.T) {
 		if _, err := hub.Register(user); err == nil {
 			t.Errorf("expected registration to fail for user %+v", user)
 		}
+	}
+}
+
+func TestWebSocketHubBroadcastsTaskMutationsOnlyToOwner(t *testing.T) {
+	for _, eventType := range []string{"task.updated", "task.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			hub := NewWebSocketHub()
+			ownerID := uuid.New()
+
+			owner, err := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+			if err != nil {
+				t.Fatalf("register owner: %v", err)
+			}
+			other, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+			if err != nil {
+				t.Fatalf("register other user: %v", err)
+			}
+			defer hub.Unregister(owner)
+			defer hub.Unregister(other)
+
+			var payload []byte
+			if eventType == "task.updated" {
+				payload, err = json.Marshal(taskUpdatedPayload{
+					ID:          42,
+					UserID:      &ownerID,
+					Name:        "updated-task",
+					Description: "Updated description",
+				})
+			} else {
+				payload, err = json.Marshal(taskDeletedPayload{
+					ID:     42,
+					UserID: &ownerID,
+				})
+			}
+			if err != nil {
+				t.Fatalf("marshal payload: %v", err)
+			}
+
+			if err := hub.Broadcast(12, eventType, payload); err != nil {
+				t.Fatalf("broadcast event: %v", err)
+			}
+
+			select {
+			case message := <-owner.Messages():
+				var envelope statusNotificationEnvelope
+				if err := json.Unmarshal(message, &envelope); err != nil {
+					t.Fatalf("decode owner notification: %v", err)
+				}
+				if envelope.EventID != 12 || envelope.EventType != eventType {
+					t.Errorf("unexpected envelope: %+v", envelope)
+				}
+			default:
+				t.Fatal("owner did not receive notification")
+			}
+
+			if len(other.Messages()) != 0 {
+				t.Fatal("another user received an unexpected notification")
+			}
+		})
+	}
+}
+
+func TestWebSocketHubAdminReceivesUnownedTaskMutationEvents(t *testing.T) {
+	for _, eventType := range []string{"task.updated", "task.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			hub := NewWebSocketHub()
+			admin, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleAdmin})
+			if err != nil {
+				t.Fatalf("register admin: %v", err)
+			}
+			defer hub.Unregister(admin)
+
+			var payload []byte
+			if eventType == "task.updated" {
+				payload = []byte(`{"id":99,"user_id":null,"name":"internal-task","description":"Updated"}`)
+			} else {
+				payload = []byte(`{"id":99,"user_id":null}`)
+			}
+
+			if err := hub.Broadcast(13, eventType, payload); err != nil {
+				t.Fatalf("broadcast event: %v", err)
+			}
+
+			select {
+			case <-admin.Messages():
+			default:
+				t.Fatal("admin did not receive unowned task mutation event")
+			}
+		})
+	}
+}
+
+func TestWebSocketHubRejectsInvalidTaskMutationPayloads(t *testing.T) {
+	tests := []struct {
+		name      string
+		eventType string
+		payload   string
+	}{
+		{"updated invalid ID", "task.updated", `{"id":0,"name":"task"}`},
+		{"updated blank name", "task.updated", `{"id":1,"name":" "}`},
+		{"updated nil owner UUID", "task.updated", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000","name":"task"}`},
+		{"updated invalid JSON", "task.updated", `{`},
+		{"deleted invalid ID", "task.deleted", `{"id":0}`},
+		{"deleted nil owner UUID", "task.deleted", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000"}`},
+		{"deleted invalid JSON", "task.deleted", `{`},
+	}
+
+	hub := NewWebSocketHub()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := hub.Broadcast(14, test.eventType, []byte(test.payload)); err == nil {
+				t.Fatal("expected invalid task mutation payload to be rejected")
+			}
+		})
 	}
 }

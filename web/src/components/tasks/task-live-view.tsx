@@ -8,6 +8,7 @@ type TaskStatus = "pending" | "processing" | "completed" | "failed" | "rejected"
 type TaskItem = {
   id: number;
   name: string;
+  description: string;
   status: TaskStatus;
   created_at: string;
   tags: string[];
@@ -39,7 +40,31 @@ type TaskCreatedEvent = {
   };
 };
 
-type TaskEvent = TaskStatusChangedEvent | TaskCreatedEvent;
+type TaskUpdatedEvent = {
+  event_id: number;
+  event_type: "task.updated";
+  payload: {
+    id: number;
+    user_id: string | null;
+    name: string;
+    description: string;
+  };
+};
+
+type TaskDeletedEvent = {
+  event_id: number;
+  event_type: "task.deleted";
+  payload: {
+    id: number;
+    user_id: string | null;
+  };
+};
+
+type TaskEvent =
+  | TaskStatusChangedEvent
+  | TaskCreatedEvent
+  | TaskUpdatedEvent
+  | TaskDeletedEvent;
 
 type ConnectionState = "connecting" | "connected" | "syncing" | "reconnecting";
 
@@ -87,6 +112,7 @@ function isTaskCreatedEvent(value: unknown): value is TaskCreatedEvent {
     (payload.user_id === null || typeof payload.user_id === "string") &&
     typeof payload.name === "string" &&
     payload.name.trim().length > 0 &&
+    typeof payload.description === "string" &&
     validStatuses.includes(payload.status) &&
     typeof payload.created_at === "string" &&
     Number.isFinite(Date.parse(payload.created_at)) &&
@@ -95,8 +121,52 @@ function isTaskCreatedEvent(value: unknown): value is TaskCreatedEvent {
   );
 }
 
+function isTaskUpdatedEvent(value: unknown): value is TaskUpdatedEvent {
+  if (typeof value !== "object" || value === null) return false;
+
+  const event = value as Partial<TaskUpdatedEvent>;
+  const payload = event.payload;
+
+  return (
+    Number.isSafeInteger(event.event_id) &&
+    (event.event_id ?? 0) > 0 &&
+    event.event_type === "task.updated" &&
+    typeof payload === "object" &&
+    payload !== null &&
+    Number.isSafeInteger(payload.id) &&
+    (payload.id ?? 0) > 0 &&
+    (payload.user_id === null || typeof payload.user_id === "string") &&
+    typeof payload.name === "string" &&
+    payload.name.trim().length > 0 &&
+    typeof payload.description === "string"
+  );
+}
+
+function isTaskDeletedEvent(value: unknown): value is TaskDeletedEvent {
+  if (typeof value !== "object" || value === null) return false;
+
+  const event = value as Partial<TaskDeletedEvent>;
+  const payload = event.payload;
+
+  return (
+    Number.isSafeInteger(event.event_id) &&
+    (event.event_id ?? 0) > 0 &&
+    event.event_type === "task.deleted" &&
+    typeof payload === "object" &&
+    payload !== null &&
+    Number.isSafeInteger(payload.id) &&
+    (payload.id ?? 0) > 0 &&
+    (payload.user_id === null || typeof payload.user_id === "string")
+  );
+}
+
 function isTaskEvent(value: unknown): value is TaskEvent {
-  return isTaskCreatedEvent(value) || isTaskStatusChangedEvent(value);
+  return (
+    isTaskCreatedEvent(value) ||
+    isTaskStatusChangedEvent(value) ||
+    isTaskUpdatedEvent(value) ||
+    isTaskDeletedEvent(value)
+  );
 }
 
 function Icon({ name }: { name: "grid" | "clock" | "check" | "alert" }) {
@@ -129,6 +199,124 @@ export default function TaskLiveView({
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
+  const [editingTaskID, setEditingTaskID] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [busyTaskID, setBusyTaskID] = useState<number | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+
+  function startEditing(task: TaskItem) {
+    setEditingTaskID(task.id);
+    setEditName(task.name);
+    setEditDescription(task.description);
+    setMutationError(null);
+  }
+
+  function cancelEditing() {
+    setEditingTaskID(null);
+    setEditName("");
+    setEditDescription("");
+    setMutationError(null);
+  }
+
+  useEffect(() => {
+    if (editingTaskID === null) return;
+
+    const editingTask = tasks.find((task) => task.id === editingTaskID);
+
+    if (!editingTask || editingTask.status !== "pending") {
+      setEditingTaskID(null);
+      setEditName("");
+      setEditDescription("");
+      setMutationError(
+        editingTask
+          ? "Only pending tasks can be edited."
+          : "This task is no longer available.",
+      );
+    }
+  }, [tasks, editingTaskID]);
+
+  async function updateTask(taskID: number) {
+    const name = editName.trim();
+
+    if (!name) {
+      setMutationError("Task name cannot be empty.");
+      return;
+    }
+
+    setBusyTaskID(taskID);
+    setMutationError(null);
+
+    try {
+      const response = await fetch(`/api/tasks/${taskID}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          description: editDescription.trim(),
+        }),
+      });
+
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+
+      if (!response.ok) {
+        setMutationError(
+          response.status === 409
+            ? "Only pending tasks can be edited."
+            : response.status === 404
+              ? "Task not found."
+              : `Unable to update task (${response.status}).`,
+        );
+        return;
+      }
+
+      cancelEditing();
+      window.dispatchEvent(new Event("tasks:refresh"));
+    } catch {
+      setMutationError("Network error. Please try again.");
+    } finally {
+      setBusyTaskID(null);
+    }
+  }
+
+  async function deleteTask(taskID: number) {
+    if (!window.confirm("Are you sure you want to delete this task?")) return;
+
+    setBusyTaskID(taskID);
+    setMutationError(null);
+
+    try {
+      const response = await fetch(`/api/tasks/${taskID}`, {
+        method: "DELETE",
+      });
+
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+
+      if (!response.ok) {
+        setMutationError(
+          response.status === 409
+            ? "Unable to delete task due to a conflict."
+            : response.status === 404
+              ? "Task not found."
+              : `Unable to delete task (${response.status}).`,
+        );
+        return;
+      }
+
+      if (editingTaskID === taskID) cancelEditing();
+      window.dispatchEvent(new Event("tasks:refresh"));
+    } catch {
+      setMutationError("Network error. Please try again.");
+    } finally {
+      setBusyTaskID(null);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -136,15 +324,16 @@ export default function TaskLiveView({
     let reconnectTimer: number | undefined;
     let reconnectAttempts = 0;
     let syncing = false;
+    let refreshAfterSync = false;
     let bufferedEvents: TaskEvent[] = [];
-    let lastEventId = 0;
+    const processedEventIDs = new Set<number>();
     let knownTaskIDs = new Set<number>();
     let syncController: AbortController | null = null;
 
     function applyEvent(event: TaskEvent) {
-      if (event.event_id <= lastEventId) return;
+      if (processedEventIDs.has(event.event_id)) return;
 
-      lastEventId = event.event_id;
+      processedEventIDs.add(event.event_id);
 
       if (event.event_type === "task.created") {
         if (knownTaskIDs.has(event.payload.id)) return;
@@ -152,6 +341,41 @@ export default function TaskLiveView({
         knownTaskIDs.add(event.payload.id);
         setTasks((current) => [event.payload, ...current].slice(0, 20));
         setTotal((current) => current + 1);
+
+        if (syncing) {
+          refreshAfterSync = true;
+        }
+
+        return;
+      }
+
+      if (event.event_type === "task.updated") {
+        setTasks((current) =>
+          current.map((task) =>
+            task.id === event.payload.id
+              ? {
+                  ...task,
+                  name: event.payload.name,
+                  description: event.payload.description,
+                }
+              : task,
+          ),
+        );
+        return;
+      }
+
+      if (event.event_type === "task.deleted") {
+        knownTaskIDs.delete(event.payload.id);
+        setTasks((current) => current.filter((task) => task.id !== event.payload.id));
+
+        if (syncing) {
+          refreshAfterSync = true;
+        } else {
+          syncing = true;
+          bufferedEvents = [];
+          void reconcile();
+        }
+
         return;
       }
 
@@ -191,11 +415,19 @@ export default function TaskLiveView({
         setTotal(data.total);
         knownTaskIDs = new Set(data.items.map((task) => task.id));
 
-        for (const event of bufferedEvents) {
+        const eventsToApply = bufferedEvents;
+        bufferedEvents = [];
+
+        for (const event of eventsToApply) {
           applyEvent(event);
         }
 
-        bufferedEvents = [];
+        if (refreshAfterSync) {
+          refreshAfterSync = false;
+          void reconcile();
+          return;
+        }
+
         syncing = false;
         reconnectAttempts = 0;
         setConnectionState("connected");
@@ -275,6 +507,7 @@ export default function TaskLiveView({
 
         syncController?.abort();
         syncing = false;
+        refreshAfterSync = false;
         bufferedEvents = [];
         setConnectionState("reconnecting");
         scheduleReconnect();
@@ -361,33 +594,121 @@ export default function TaskLiveView({
           {children}
         </div>
 
+        {mutationError && (
+          <p className="task-mutation-error" role="alert">{mutationError}</p>
+        )}
+
         <div className="table-wrap">
           <table>
-            <thead><tr><th>TASK</th><th>TAGS</th><th>STATUS</th><th>CREATED</th></tr></thead>
+            <thead>
+              <tr>
+                <th>TASK</th>
+                <th>TAGS</th>
+                <th>STATUS</th>
+                <th>CREATED</th>
+                <th>ACTIONS</th>
+              </tr>
+            </thead>
             <tbody>
               {tasks.length === 0 ? (
-                <tr><td colSpan={4} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
+                <tr><td colSpan={5} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
               ) : (
-                tasks.map((task) => (
-                  <tr key={task.id}>
-                    <td><div className="task-name">{task.name}<span>#{task.id}</span></div></td>
-                    <td>
-                      <div className="task-tags">
-                        {task.tags.length > 0
-                          ? task.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)
-                          : <span className="muted-text">—</span>}
-                      </div>
-                    </td>
-                    <td>
-                      <span className={`status status-${task.status}`}>
-                        <i />{task.status.charAt(0).toUpperCase() + task.status.slice(1)}
-                      </span>
-                    </td>
-                    <td className="date-cell">
-                      {new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric" }).format(new Date(task.created_at))}
-                    </td>
-                  </tr>
-                ))
+                tasks.map((task) => {
+                  const isEditing = editingTaskID === task.id;
+                  const isBusy = busyTaskID === task.id;
+
+                  return (
+                    <tr key={task.id}>
+                      <td>
+                        {isEditing ? (
+                          <div className="task-edit-form">
+                            <input
+                              aria-label="Task name"
+                              value={editName}
+                              onChange={(event) => setEditName(event.target.value)}
+                              maxLength={200}
+                              disabled={isBusy}
+                            />
+                            <textarea
+                              aria-label="Task description"
+                              value={editDescription}
+                              onChange={(event) => setEditDescription(event.target.value)}
+                              rows={3}
+                              maxLength={5000}
+                              disabled={isBusy}
+                            />
+                          </div>
+                        ) : (
+                          <div className="task-name">
+                            {task.name}
+                            <span>#{task.id}</span>
+                            {task.description && (
+                              <p className="task-description">{task.description}</p>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <div className="task-tags">
+                          {task.tags.length > 0
+                            ? task.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)
+                            : <span className="muted-text">—</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`status status-${task.status}`}>
+                          <i />{task.status.charAt(0).toUpperCase() + task.status.slice(1)}
+                        </span>
+                      </td>
+                      <td className="date-cell">
+                        {new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric" }).format(new Date(task.created_at))}
+                      </td>
+                      <td>
+                        <div className="task-actions">
+                          {isEditing && task.status === "pending" ? (
+                            <>
+                              <button
+                                type="button"
+                                className="task-action-button"
+                                onClick={() => void updateTask(task.id)}
+                                disabled={isBusy}
+                              >
+                                {isBusy ? "Saving…" : "Save"}
+                              </button>
+                              <button
+                                type="button"
+                                className="task-action-button secondary"
+                                onClick={cancelEditing}
+                                disabled={isBusy}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="task-action-button"
+                                onClick={() => startEditing(task)}
+                                disabled={task.status !== "pending" || busyTaskID !== null}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="task-action-button danger"
+                                onClick={() => void deleteTask(task.id)}
+                                disabled={busyTaskID !== null}
+                              >
+                                {isBusy ? "Deleting…" : "Delete"}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -38,11 +39,12 @@ func NewTaskProcessor(taskService TaskService) *TaskProcessor {
 }
 
 type TaskCreatedEvent struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	Tags      []string  `json:"tags"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	Tags        []string  `json:"tags"`
 }
 
 func (p *TaskProcessor) Process(ctx context.Context, message queue.Message) error {
@@ -90,12 +92,16 @@ func (p *TaskProcessor) Process(ctx context.Context, message queue.Message) erro
 		}
 		foundTask, err = p.taskService.GetTaskByID(event.ID)
 	}
+	if errors.Is(err, task.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("get task %d for event %d: %w", event.ID, message.EventID, err)
 	}
 
 	if foundTask.ID != event.ID ||
 		foundTask.Name != event.Name ||
+		foundTask.Description != event.Description ||
 		!foundTask.CreatedAt.Equal(event.CreatedAt) ||
 		!slices.Equal(foundTask.Tags, event.Tags) {
 		return fmt.Errorf("task data does not match event %d", message.EventID)

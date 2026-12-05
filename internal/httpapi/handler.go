@@ -14,7 +14,7 @@ import (
 )
 
 type TaskService interface {
-	SubmitTaskWithTags(name string, tags []string) (*task.Task, error)
+	SubmitTaskWithDetails(name, description string, tags []string) (*task.Task, error)
 	GetTaskByID(id int64) (task.Task, error)
 	UpdateTaskStatus(id int64, status string) error
 }
@@ -41,20 +41,27 @@ func NewHandler(taskService TaskService, db HealthChecker) *Handler {
 }
 
 type createTaskRequest struct {
-	Name string   `json:"name"`
-	Tags []string `json:"tags"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
 }
 
 type updateTaskStatusRequest struct {
 	Status string `json:"status"`
 }
 
+type updateTaskRequest struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
 type taskResponse struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	Tags      []string  `json:"tags"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	Tags        []string  `json:"tags"`
 }
 
 type errorResponse struct {
@@ -122,7 +129,7 @@ func (h *Handler) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	createdTask, err := h.taskService.SubmitTaskWithTags(request.Name, request.Tags)
+	createdTask, err := h.taskService.SubmitTaskWithDetails(request.Name, request.Description, request.Tags)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{
 			Error: "failed to create task",
@@ -227,11 +234,12 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 	}
 
 	return taskResponse{
-		ID:        taskData.ID,
-		Name:      taskData.Name,
-		Status:    taskData.Status,
-		CreatedAt: taskData.CreatedAt,
-		Tags:      tags,
+		ID:          taskData.ID,
+		Name:        taskData.Name,
+		Description: taskData.Description,
+		Status:      taskData.Status,
+		CreatedAt:   taskData.CreatedAt,
+		Tags:        tags,
 	}
 }
 

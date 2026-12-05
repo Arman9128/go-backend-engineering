@@ -362,24 +362,30 @@ func TestCompleteTaskContextLegacyStorage(t *testing.T) {
 
 type ownedMockStorage struct {
 	*mockStorage
-	saveForUserCalls    int
-	getForUserCalls     int
-	getForAdminCalls    int
-	updateForUserCalls  int
-	updateForAdminCalls int
-	ownedTask           *Task
-	ownedUserID         uuid.UUID
-	ownedTaskID         int64
-	ownedStatus         string
-	ownedContext        context.Context
-	ownedTaskResult     Task
-	ownedStorageErr     error
-	listUserCalls       int
-	listAdminCalls      int
-	listLimit           int
-	listOffset          int
-	listItems           []Task
-	listTotal           int
+	saveForUserCalls         int
+	getForUserCalls          int
+	getForAdminCalls         int
+	updateForUserCalls       int
+	updateForAdminCalls      int
+	ownedTask                *Task
+	ownedUserID              uuid.UUID
+	ownedTaskID              int64
+	ownedStatus              string
+	ownedContext             context.Context
+	ownedTaskResult          Task
+	ownedStorageErr          error
+	listUserCalls            int
+	listAdminCalls           int
+	listLimit                int
+	listOffset               int
+	listItems                []Task
+	listTotal                int
+	mutationUpdateUserCalls  int
+	mutationUpdateAdminCalls int
+	mutationDeleteUserCalls  int
+	mutationDeleteAdminCalls int
+	mutationName             string
+	mutationDescription      string
 }
 
 func newOwnedMockStorage() *ownedMockStorage {
@@ -430,6 +436,46 @@ func (m *ownedMockStorage) UpdateStatusForAdminContext(
 	m.ownedContext = ctx
 	m.ownedTaskID = id
 	m.ownedStatus = status
+	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) UpdateForUserContext(
+	ctx context.Context, userID uuid.UUID, id int64, name, description string,
+) error {
+	m.mutationUpdateUserCalls++
+	m.ownedContext = ctx
+	m.ownedUserID = userID
+	m.ownedTaskID = id
+	m.mutationName = name
+	m.mutationDescription = description
+	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) UpdateForAdminContext(
+	ctx context.Context, id int64, name, description string,
+) error {
+	m.mutationUpdateAdminCalls++
+	m.ownedContext = ctx
+	m.ownedTaskID = id
+	m.mutationName = name
+	m.mutationDescription = description
+	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) DeleteForUserContext(
+	ctx context.Context, userID uuid.UUID, id int64,
+) error {
+	m.mutationDeleteUserCalls++
+	m.ownedContext = ctx
+	m.ownedUserID = userID
+	m.ownedTaskID = id
+	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) DeleteForAdminContext(ctx context.Context, id int64) error {
+	m.mutationDeleteAdminCalls++
+	m.ownedContext = ctx
+	m.ownedTaskID = id
 	return m.ownedStorageErr
 }
 
@@ -814,6 +860,153 @@ func TestTaskListService(t *testing.T) {
 			t.Errorf("ListAnyTasks error = %v, want context.Canceled", err)
 		}
 		if storage.listUserCalls != 0 || storage.listAdminCalls != 0 {
+			t.Error("storage must not be called with canceled context")
+		}
+	})
+}
+
+func TestTaskMutationService(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+
+	t.Run("updates user task with normalized fields", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+
+		err := service.UpdateUserTask(ctx, userID, 125, "  send-email  ", "  important task  ")
+		if err != nil {
+			t.Fatalf("UpdateUserTask: %v", err)
+		}
+		if storage.mutationUpdateUserCalls != 1 {
+			t.Fatalf("user update calls = %d, want 1", storage.mutationUpdateUserCalls)
+		}
+		if storage.ownedUserID != userID || storage.ownedTaskID != 125 || storage.ownedContext != ctx {
+			t.Error("user update did not pass the expected owner, task ID and context")
+		}
+		if storage.mutationName != "send-email" || storage.mutationDescription != "important task" {
+			t.Errorf("updated fields = %q, %q", storage.mutationName, storage.mutationDescription)
+		}
+	})
+
+	t.Run("updates any task", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+
+		if err := service.UpdateAnyTask(ctx, 126, "  review  ", "  details  "); err != nil {
+			t.Fatalf("UpdateAnyTask: %v", err)
+		}
+		if storage.mutationUpdateAdminCalls != 1 || storage.ownedTaskID != 126 {
+			t.Error("admin update did not pass the expected task ID")
+		}
+		if storage.mutationName != "review" || storage.mutationDescription != "details" {
+			t.Errorf("updated fields = %q, %q", storage.mutationName, storage.mutationDescription)
+		}
+	})
+
+	t.Run("deletes user task", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+
+		if err := service.DeleteUserTask(ctx, userID, 127); err != nil {
+			t.Fatalf("DeleteUserTask: %v", err)
+		}
+		if storage.mutationDeleteUserCalls != 1 || storage.ownedUserID != userID ||
+			storage.ownedTaskID != 127 || storage.ownedContext != ctx {
+			t.Error("user delete did not pass the expected owner, task ID and context")
+		}
+	})
+
+	t.Run("deletes any task", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+
+		if err := service.DeleteAnyTask(ctx, 128); err != nil {
+			t.Fatalf("DeleteAnyTask: %v", err)
+		}
+		if storage.mutationDeleteAdminCalls != 1 || storage.ownedTaskID != 128 ||
+			storage.ownedContext != ctx {
+			t.Error("admin delete did not pass the expected task ID and context")
+		}
+	})
+
+	t.Run("rejects invalid input without storage calls", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+
+		tests := []struct {
+			name string
+			call func() error
+		}{
+			{"zero user ID", func() error { return service.UpdateUserTask(ctx, uuid.Nil, 1, "name", "") }},
+			{"invalid user task ID", func() error { return service.UpdateUserTask(ctx, userID, 0, "name", "") }},
+			{"empty user task name", func() error { return service.UpdateUserTask(ctx, userID, 1, "  ", "") }},
+			{"invalid admin task ID", func() error { return service.UpdateAnyTask(ctx, 0, "name", "") }},
+			{"empty admin task name", func() error { return service.UpdateAnyTask(ctx, 1, "  ", "") }},
+			{"zero user ID on delete", func() error { return service.DeleteUserTask(ctx, uuid.Nil, 1) }},
+			{"invalid user task ID on delete", func() error { return service.DeleteUserTask(ctx, userID, 0) }},
+			{"invalid admin task ID on delete", func() error { return service.DeleteAnyTask(ctx, 0) }},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := tc.call(); err == nil {
+					t.Fatal("expected validation error")
+				}
+			})
+		}
+
+		if storage.mutationUpdateUserCalls != 0 || storage.mutationUpdateAdminCalls != 0 ||
+			storage.mutationDeleteUserCalls != 0 || storage.mutationDeleteAdminCalls != 0 {
+			t.Error("storage must not be called for invalid input")
+		}
+	})
+
+	t.Run("wraps storage errors", func(t *testing.T) {
+		expectedErr := errors.New("database unavailable")
+		storage := newOwnedMockStorage()
+		storage.ownedStorageErr = expectedErr
+		service := NewService("Test API", storage)
+
+		calls := []struct {
+			name string
+			call func() error
+		}{
+			{"update user", func() error { return service.UpdateUserTask(ctx, userID, 1, "name", "") }},
+			{"update admin", func() error { return service.UpdateAnyTask(ctx, 1, "name", "") }},
+			{"delete user", func() error { return service.DeleteUserTask(ctx, userID, 1) }},
+			{"delete admin", func() error { return service.DeleteAnyTask(ctx, 1) }},
+		}
+
+		for _, tc := range calls {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := tc.call(); !errors.Is(err, expectedErr) {
+					t.Errorf("error = %v, want wrapped storage error", err)
+				}
+			})
+		}
+	})
+
+	t.Run("respects canceled context", func(t *testing.T) {
+		storage := newOwnedMockStorage()
+		service := NewService("Test API", storage)
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		calls := []func() error{
+			func() error { return service.UpdateUserTask(canceledCtx, userID, 1, "name", "") },
+			func() error { return service.UpdateAnyTask(canceledCtx, 1, "name", "") },
+			func() error { return service.DeleteUserTask(canceledCtx, userID, 1) },
+			func() error { return service.DeleteAnyTask(canceledCtx, 1) },
+		}
+
+		for _, call := range calls {
+			if err := call(); !errors.Is(err, context.Canceled) {
+				t.Errorf("error = %v, want context.Canceled", err)
+			}
+		}
+
+		if storage.mutationUpdateUserCalls != 0 || storage.mutationUpdateAdminCalls != 0 ||
+			storage.mutationDeleteUserCalls != 0 || storage.mutationDeleteAdminCalls != 0 {
 			t.Error("storage must not be called with canceled context")
 		}
 	})

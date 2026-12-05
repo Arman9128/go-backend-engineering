@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,26 +18,33 @@ import (
 
 type mockOwnedTaskService struct {
 	*mockTaskService
-	createdUserID  uuid.UUID
-	queriedUserID  uuid.UUID
-	updatedUserID  uuid.UUID
-	createdName    string
-	createdTags    []string
-	queriedID      int64
-	updatedID      int64
-	updatedStatus  string
-	createdTask    *task.Task
-	foundTask      task.Task
-	getErr         error
-	updateErr      error
-	listUserCalls  int
-	listAdminCalls int
-	listUserID     uuid.UUID
-	listLimit      int
-	listOffset     int
-	listItems      []task.Task
-	listTotal      int
-	listErr        error
+	createdUserID            uuid.UUID
+	queriedUserID            uuid.UUID
+	updatedUserID            uuid.UUID
+	createdName              string
+	createdDescription       string
+	createdTags              []string
+	queriedID                int64
+	updatedID                int64
+	updatedStatus            string
+	mutationName             string
+	mutationDescription      string
+	mutationUpdateUserCalls  int
+	mutationUpdateAdminCalls int
+	mutationDeleteUserCalls  int
+	mutationDeleteAdminCalls int
+	createdTask              *task.Task
+	foundTask                task.Task
+	getErr                   error
+	updateErr                error
+	listUserCalls            int
+	listAdminCalls           int
+	listUserID               uuid.UUID
+	listLimit                int
+	listOffset               int
+	listItems                []task.Task
+	listTotal                int
+	listErr                  error
 }
 
 func newMockOwnedTaskService() *mockOwnedTaskService {
@@ -55,14 +63,15 @@ func newMockOwnedTaskService() *mockOwnedTaskService {
 	}
 }
 
-func (m *mockOwnedTaskService) SubmitUserTask(
+func (m *mockOwnedTaskService) SubmitUserTaskWithDetails(
 	ctx context.Context,
 	userID uuid.UUID,
-	name string,
+	name, description string,
 	tags []string,
 ) (*task.Task, error) {
 	m.createdUserID = userID
 	m.createdName = name
+	m.createdDescription = description
 	m.createdTags = append([]string(nil), tags...)
 	return m.createdTask, nil
 }
@@ -126,6 +135,52 @@ func (m *mockOwnedTaskService) UpdateAnyTaskStatus(
 	return m.updateErr
 }
 
+func (m *mockOwnedTaskService) UpdateUserTask(
+	ctx context.Context,
+	userID uuid.UUID,
+	id int64,
+	name, description string,
+) error {
+	m.mutationUpdateUserCalls++
+	m.updatedUserID = userID
+	m.updatedID = id
+	m.mutationName = name
+	m.mutationDescription = description
+	return m.updateErr
+}
+
+func (m *mockOwnedTaskService) UpdateAnyTask(
+	ctx context.Context,
+	id int64,
+	name, description string,
+) error {
+	m.mutationUpdateAdminCalls++
+	m.updatedID = id
+	m.mutationName = name
+	m.mutationDescription = description
+	return m.updateErr
+}
+
+func (m *mockOwnedTaskService) DeleteUserTask(
+	ctx context.Context,
+	userID uuid.UUID,
+	id int64,
+) error {
+	m.mutationDeleteUserCalls++
+	m.updatedUserID = userID
+	m.updatedID = id
+	return m.updateErr
+}
+
+func (m *mockOwnedTaskService) DeleteAnyTask(
+	ctx context.Context,
+	id int64,
+) error {
+	m.mutationDeleteAdminCalls++
+	m.updatedID = id
+	return m.updateErr
+}
+
 func newProtectedTestHandler(
 	t *testing.T,
 	service *mockOwnedTaskService,
@@ -156,7 +211,7 @@ func TestProtectedCreateTaskUsesAuthenticatedUser(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/tasks",
-		strings.NewReader(`{"name":"new-task","tags":["backend"]}`),
+		strings.NewReader(`{"name":"new-task","description":"Protected task description","tags":["backend"]}`),
 	)
 	request.Header.Set("Origin", "http://localhost:8080")
 	addSessionCookie(request)
@@ -172,6 +227,9 @@ func TestProtectedCreateTaskUsesAuthenticatedUser(t *testing.T) {
 	}
 	if service.createdName != "new-task" {
 		t.Errorf("created task name = %q, want %q", service.createdName, "new-task")
+	}
+	if service.createdDescription != "Protected task description" {
+		t.Errorf("created task description = %q, want %q", service.createdDescription, "Protected task description")
 	}
 }
 
@@ -302,6 +360,138 @@ func TestProtectedAdminCanUpdateAnyTask(t *testing.T) {
 	}
 }
 
+func TestProtectedEditTaskUsesOwnerFilterForUser(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodPatch, "/tasks/125", strings.NewReader(
+		`{"name":"  updated-task  ","description":"  updated description  "}`,
+	))
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("expected status 204, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.mutationUpdateUserCalls != 1 || service.mutationUpdateAdminCalls != 0 {
+		t.Fatalf("unexpected update calls: user=%d admin=%d", service.mutationUpdateUserCalls, service.mutationUpdateAdminCalls)
+	}
+	if service.updatedUserID != identityService.user.ID || service.updatedID != 125 {
+		t.Errorf("unexpected update identity: user=%s task=%d", service.updatedUserID, service.updatedID)
+	}
+	if service.mutationName != "  updated-task  " || service.mutationDescription != "  updated description  " {
+		t.Errorf("request fields were changed before service call: name=%q description=%q", service.mutationName, service.mutationDescription)
+	}
+}
+
+func TestProtectedAdminCanEditAnyTask(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
+
+	request := httptest.NewRequest(http.MethodPatch, "/tasks/125", strings.NewReader(
+		`{"name":"updated-task","description":"updated description"}`,
+	))
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("expected status 204, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.mutationUpdateAdminCalls != 1 || service.mutationUpdateUserCalls != 0 {
+		t.Fatalf("unexpected update calls: user=%d admin=%d", service.mutationUpdateUserCalls, service.mutationUpdateAdminCalls)
+	}
+}
+
+func TestProtectedDeleteTaskUsesOwnerFilterForUser(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodDelete, "/tasks/125", nil)
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("expected status 204, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.mutationDeleteUserCalls != 1 || service.mutationDeleteAdminCalls != 0 {
+		t.Fatalf("unexpected delete calls: user=%d admin=%d", service.mutationDeleteUserCalls, service.mutationDeleteAdminCalls)
+	}
+	if service.updatedUserID != identityService.user.ID || service.updatedID != 125 {
+		t.Errorf("unexpected delete identity: user=%s task=%d", service.updatedUserID, service.updatedID)
+	}
+}
+
+func TestProtectedAdminCanDeleteAnyTask(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
+
+	request := httptest.NewRequest(http.MethodDelete, "/tasks/125", nil)
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("expected status 204, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.mutationDeleteAdminCalls != 1 || service.mutationDeleteUserCalls != 0 {
+		t.Fatalf("unexpected delete calls: user=%d admin=%d", service.mutationDeleteUserCalls, service.mutationDeleteAdminCalls)
+	}
+}
+
+func TestProtectedUpdateTaskRejectsInvalidRequests(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"empty body", "/tasks/125", ""},
+		{"null body", "/tasks/125", "null"},
+		{"wrong field type", "/tasks/125", `{"name":123}`},
+		{"unknown field", "/tasks/125", `{"name":"valid","unexpected":true}`},
+		{"multiple JSON values", "/tasks/125", `{"name":"valid"} {"name":"another"}`},
+		{"body too large", "/tasks/125", `{"name":"` + strings.Repeat("a", 1<<20) + `"}`},
+		{"blank name", "/tasks/125", `{"name":"   "}`},
+		{"invalid task ID", "/tasks/not-a-number", `{"name":"valid"}`},
+		{"zero task ID", "/tasks/0", `{"name":"valid"}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			request := httptest.NewRequest(
+				http.MethodPatch,
+				test.path,
+				strings.NewReader(test.body),
+			)
+			request.Header.Set("Origin", "http://localhost:8080")
+			addSessionCookie(request)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if service.mutationUpdateUserCalls != 0 || service.mutationUpdateAdminCalls != 0 {
+				t.Error("task service must not be called for an invalid request")
+			}
+		})
+	}
+}
+
 func TestProtectedTasksRequireAuthentication(t *testing.T) {
 	service := newMockOwnedTaskService()
 	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
@@ -341,6 +531,106 @@ func TestProtectedMutationRejectsInvalidOrigin(t *testing.T) {
 	}
 	if service.createdUserID != uuid.Nil {
 		t.Error("task service must not be called for an invalid origin")
+	}
+}
+
+func TestProtectedTaskCRUDRequiresAuthentication(t *testing.T) {
+	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			var body io.Reader
+			if method == http.MethodPatch {
+				body = strings.NewReader(`{"name":"updated-task"}`)
+			}
+
+			request := httptest.NewRequest(method, "/tasks/125", body)
+			request.Header.Set("Origin", "http://localhost:8080")
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusUnauthorized {
+				t.Fatalf("expected status 401, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if identityService.authenticateCalls != 0 {
+				t.Error("identity service must not be called without a session cookie")
+			}
+			if service.mutationUpdateUserCalls != 0 || service.mutationDeleteUserCalls != 0 {
+				t.Error("task service must not be called without authentication")
+			}
+		})
+	}
+}
+
+func TestProtectedTaskCRUDRejectsInvalidOrigin(t *testing.T) {
+	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			var body io.Reader
+			if method == http.MethodPatch {
+				body = strings.NewReader(`{"name":"updated-task"}`)
+			}
+
+			request := httptest.NewRequest(method, "/tasks/125", body)
+			request.Header.Set("Origin", "https://attacker.example")
+			addSessionCookie(request)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusForbidden {
+				t.Fatalf("expected status 403, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if identityService.authenticateCalls != 0 {
+				t.Error("authentication must not run after origin validation fails")
+			}
+			if service.mutationUpdateUserCalls != 0 || service.mutationDeleteUserCalls != 0 {
+				t.Error("task service must not be called for an invalid origin")
+			}
+		})
+	}
+}
+
+func TestProtectedTaskCRUDMapsServiceErrors(t *testing.T) {
+	tests := []struct {
+		name           string
+		method         string
+		serviceErr     error
+		expectedStatus int
+	}{
+		{"PATCH not found", http.MethodPatch, task.ErrNotFound, http.StatusNotFound},
+		{"PATCH invalid transition", http.MethodPatch, task.ErrInvalidTransition, http.StatusConflict},
+		{"PATCH unexpected error", http.MethodPatch, errors.New("database unavailable"), http.StatusInternalServerError},
+		{"DELETE not found", http.MethodDelete, task.ErrNotFound, http.StatusNotFound},
+		{"DELETE unexpected error", http.MethodDelete, errors.New("database unavailable"), http.StatusInternalServerError},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			service.updateErr = test.serviceErr
+			handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			var body io.Reader
+			if test.method == http.MethodPatch {
+				body = strings.NewReader(`{"name":"updated-task"}`)
+			}
+
+			request := httptest.NewRequest(test.method, "/tasks/125", body)
+			request.Header.Set("Origin", "http://localhost:8080")
+			addSessionCookie(request)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != test.expectedStatus {
+				t.Fatalf("expected status %d, got %d: %s",
+					test.expectedStatus, recorder.Code, recorder.Body.String())
+			}
+		})
 	}
 }
 

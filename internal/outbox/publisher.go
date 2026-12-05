@@ -102,7 +102,7 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 				)
 			}
 		}
-	case "task.status_changed":
+	case "task.status_changed", "task.updated", "task.deleted":
 		if p.notifications == nil {
 			publishErr = errors.New("notification publisher is not configured")
 		} else {

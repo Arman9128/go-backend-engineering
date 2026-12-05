@@ -11,6 +11,7 @@ export default function CreateTaskForm() {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
   const [tags, setTags] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -34,6 +35,7 @@ export default function CreateTaskForm() {
         },
         body: JSON.stringify({
           name: name.trim(),
+          description: description.trim(),
           tags: tags
             .split(",")
             .map((tag) => tag.trim())
@@ -53,6 +55,7 @@ export default function CreateTaskForm() {
       }
 
       setName("");
+      setDescription("");
       setTags("");
       setIsOpen(false);
       window.dispatchEvent(new Event("tasks:refresh"));
@@ -89,6 +92,16 @@ export default function CreateTaskForm() {
               onChange={(event) => setName(event.target.value)}
               placeholder="e.g. send-email"
               autoFocus
+            />
+          </label>
+
+          <label>
+            Description <span className="task-create-hint">(optional)</span>
+            <textarea
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="Describe what this task should do..."
+              rows={3}
             />
           </label>
 

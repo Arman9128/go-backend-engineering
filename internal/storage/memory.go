@@ -130,6 +130,96 @@ func (m *MemoryStorage) UpdateStatusForAdminContext(
 	return m.UpdateStatus(id, status)
 }
 
+func (m *MemoryStorage) UpdateForUserContext(
+        ctx context.Context,
+        userID uuid.UUID,
+        id int64,
+        name, description string,
+) error {
+        if userID == uuid.Nil {
+                return fmt.Errorf("update user task: invalid user ID")
+        }
+        return m.updateTask(ctx, &userID, id, name, description)
+}
+
+func (m *MemoryStorage) UpdateForAdminContext(
+        ctx context.Context,
+        id int64,
+        name, description string,
+) error {
+        return m.updateTask(ctx, nil, id, name, description)
+}
+
+func (m *MemoryStorage) updateTask(
+        ctx context.Context,
+        userID *uuid.UUID,
+        id int64,
+        name, description string,
+) error {
+        if err := ctx.Err(); err != nil {
+                return err
+        }
+
+        m.mu.Lock()
+        defer m.mu.Unlock()
+
+        if err := ctx.Err(); err != nil {
+                return err
+        }
+
+        taskData, exists := m.tasks[id]
+        if !exists || (userID != nil && (taskData.UserID == nil || *taskData.UserID != *userID)) {
+                return fmt.Errorf("update task %d: %w", id, task.ErrNotFound)
+        }
+        if taskData.Status != task.StatusPending {
+                return fmt.Errorf("update task %d: %w", id, task.ErrInvalidTransition)
+        }
+
+        taskData.Name = name
+        taskData.Description = description
+        return nil
+}
+
+func (m *MemoryStorage) DeleteForUserContext(
+        ctx context.Context,
+        userID uuid.UUID,
+        id int64,
+) error {
+        if userID == uuid.Nil {
+                return fmt.Errorf("delete user task: invalid user ID")
+        }
+        return m.deleteTask(ctx, &userID, id)
+}
+
+func (m *MemoryStorage) DeleteForAdminContext(ctx context.Context, id int64) error {
+        return m.deleteTask(ctx, nil, id)
+}
+
+func (m *MemoryStorage) deleteTask(
+        ctx context.Context,
+        userID *uuid.UUID,
+        id int64,
+) error {
+        if err := ctx.Err(); err != nil {
+                return err
+        }
+
+        m.mu.Lock()
+        defer m.mu.Unlock()
+
+        if err := ctx.Err(); err != nil {
+                return err
+        }
+
+        taskData, exists := m.tasks[id]
+        if !exists || (userID != nil && (taskData.UserID == nil || *taskData.UserID != *userID)) {
+                return fmt.Errorf("delete task %d: %w", id, task.ErrNotFound)
+        }
+
+        delete(m.tasks, id)
+        return nil
+}
+
 func (m *MemoryStorage) ListForUserContext(
 	ctx context.Context,
 	userID uuid.UUID,

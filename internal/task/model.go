@@ -14,12 +14,13 @@ var (
 )
 
 type Task struct {
-	ID        int64
-	UserID    *uuid.UUID
-	Name      string
-	Status    string
-	CreatedAt time.Time
-	Tags      []string
+	ID          int64
+	UserID      *uuid.UUID
+	Name        string
+	Description string
+	Status      string
+	CreatedAt   time.Time
+	Tags        []string
 }
 
 const (

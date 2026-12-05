@@ -18,6 +18,7 @@ type UserResponse = {
 type TaskItem = {
   id: number;
   name: string;
+  description: string;
   status: "pending" | "processing" | "completed" | "failed" | "rejected";
   created_at: string;
   tags: string[];

@@ -16,13 +16,17 @@ import (
 )
 
 type OwnedTaskService interface {
-	SubmitUserTask(ctx context.Context, userID uuid.UUID, name string, tags []string) (*task.Task, error)
+	SubmitUserTaskWithDetails(ctx context.Context, userID uuid.UUID, name, description string, tags []string) (*task.Task, error)
 	GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (task.Task, error)
 	GetAnyTask(ctx context.Context, id int64) (task.Task, error)
 	ListUserTasks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]task.Task, int, error)
 	ListAnyTasks(ctx context.Context, limit, offset int) ([]task.Task, int, error)
 	UpdateUserTaskStatus(ctx context.Context, userID uuid.UUID, id int64, status string) error
 	UpdateAnyTaskStatus(ctx context.Context, id int64, status string) error
+	UpdateUserTask(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
+	UpdateAnyTask(ctx context.Context, id int64, name, description string) error
+	DeleteUserTask(ctx context.Context, userID uuid.UUID, id int64) error
+	DeleteAnyTask(ctx context.Context, id int64) error
 }
 
 type taskListResponse struct {
@@ -62,6 +66,18 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h.updateOwnedTaskStatus(w, r, service)
+		})),
+	))
+	mux.Handle("PATCH /tasks/{id}", validateOrigin(
+		identityHandler.allowedOrigin,
+		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.updateOwnedTask(w, r, service)
+		})),
+	))
+	mux.Handle("DELETE /tasks/{id}", validateOrigin(
+		identityHandler.allowedOrigin,
+		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.deleteOwnedTask(w, r, service)
 		})),
 	))
 
@@ -127,7 +143,7 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
-	createdTask, err := service.SubmitUserTask(r.Context(), user.ID, request.Name, request.Tags)
+	createdTask, err := service.SubmitUserTaskWithDetails(r.Context(), user.ID, request.Name, request.Description, request.Tags)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{
 			Error: "failed to create task",
@@ -257,6 +273,92 @@ func (h *Handler) getOwnedTaskByID(w http.ResponseWriter, r *http.Request, servi
 	}
 
 	writeJSON(w, http.StatusOK, newTaskResponse(&foundTask))
+}
+
+func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	var request updateTaskRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
+		return
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+		return
+	}
+
+	if strings.TrimSpace(request.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "task name is required"})
+		return
+	}
+
+	if user.Role == identity.RoleAdmin {
+		err = service.UpdateAnyTask(r.Context(), id, request.Name, request.Description)
+	} else {
+		err = service.UpdateUserTask(r.Context(), user.ID, id, request.Name, request.Description)
+	}
+
+	if err != nil {
+		switch {
+		case errors.Is(err, task.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
+		case errors.Is(err, task.ErrInvalidTransition):
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "only pending tasks can be edited"})
+		default:
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to update task"})
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) deleteOwnedTask(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+		return
+	}
+
+	if user.Role == identity.RoleAdmin {
+		err = service.DeleteAnyTask(r.Context(), id)
+	} else {
+		err = service.DeleteUserTask(r.Context(), user.ID, id)
+	}
+
+	if err != nil {
+		switch {
+		case errors.Is(err, task.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
+		default:
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete task"})
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) updateOwnedTaskStatus(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {

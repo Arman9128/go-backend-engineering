@@ -34,12 +34,25 @@ type taskStatusChangedPayload struct {
 }
 
 type taskCreatedPayload struct {
-	ID        int64      `json:"id"`
-	UserID    *uuid.UUID `json:"user_id"`
-	Name      string     `json:"name"`
-	Status    string     `json:"status"`
-	CreatedAt time.Time  `json:"created_at"`
-	Tags      []string   `json:"tags"`
+	ID          int64      `json:"id"`
+	UserID      *uuid.UUID `json:"user_id"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	Tags        []string   `json:"tags"`
+}
+
+type taskUpdatedPayload struct {
+	ID          int64      `json:"id"`
+	UserID      *uuid.UUID `json:"user_id"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+}
+
+type taskDeletedPayload struct {
+	ID     int64      `json:"id"`
+	UserID *uuid.UUID `json:"user_id"`
 }
 
 type statusNotificationEnvelope struct {
@@ -125,6 +138,29 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast task created notification: incomplete or invalid payload")
 		}
 		userID = created.UserID
+
+	case "task.updated":
+		var updated taskUpdatedPayload
+		if err := json.Unmarshal(payload, &updated); err != nil {
+			return fmt.Errorf("decode task updated notification: %w", err)
+		}
+		if updated.ID <= 0 ||
+			(updated.UserID != nil && *updated.UserID == uuid.Nil) ||
+			strings.TrimSpace(updated.Name) == "" {
+			return fmt.Errorf("broadcast task updated notification: incomplete or invalid payload")
+		}
+		userID = updated.UserID
+
+	case "task.deleted":
+		var deleted taskDeletedPayload
+		if err := json.Unmarshal(payload, &deleted); err != nil {
+			return fmt.Errorf("decode task deleted notification: %w", err)
+		}
+		if deleted.ID <= 0 ||
+			(deleted.UserID != nil && *deleted.UserID == uuid.Nil) {
+			return fmt.Errorf("broadcast task deleted notification: incomplete or invalid payload")
+		}
+		userID = deleted.UserID
 
 	default:
 		return fmt.Errorf("broadcast task notification: unsupported event type %q", eventType)

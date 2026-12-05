@@ -64,8 +64,8 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 6 {
-		t.Fatalf("migration files = %d, want 6", len(migrations))
+	if len(migrations) != 7 {
+		t.Fatalf("migration files = %d, want 7", len(migrations))
 	}
 
 	for _, migration := range migrations {

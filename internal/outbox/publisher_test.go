@@ -361,3 +361,90 @@ func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
 		t.Errorf("unmet SQL expectations: %v", err)
 	}
 }
+
+func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
+	tests := []struct {
+		name      string
+		eventType string
+		payload   string
+	}{
+		{
+			name:      "task updated",
+			eventType: "task.updated",
+			payload:   `{"id":42,"user_id":"user-1","name":"Updated","description":"New description"}`,
+		},
+		{
+			name:      "task deleted",
+			eventType: "task.deleted",
+			payload:   `{"id":42,"user_id":"user-1"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("create sqlmock: %v", err)
+			}
+			defer db.Close()
+
+			redis := &mockEventPublisher{}
+			notifications := &mockNotificationPublisher{}
+			combined := &mockCombinedPublisher{
+				mockEventPublisher:        redis,
+				mockNotificationPublisher: notifications,
+			}
+
+			publisher := NewPublisher(db, combined, "tasks:events")
+
+			payload := []byte(tt.payload)
+
+			mock.ExpectBegin()
+			mock.ExpectQuery("SELECT id, event_type, payload").
+				WillReturnRows(
+					sqlmock.NewRows([]string{"id", "event_type", "payload"}).
+						AddRow(int64(42), tt.eventType, payload),
+				)
+			mock.ExpectExec(regexp.QuoteMeta(`
+				UPDATE outbox_events
+				SET published_at = NOW(),
+				    last_error = NULL
+				WHERE id = $1
+			`)).
+				WithArgs(int64(42)).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectCommit()
+
+			published, err := publisher.PublishNext(context.Background())
+			if err != nil {
+				t.Fatalf("PublishNext returned error: %v", err)
+			}
+			if !published {
+				t.Fatal("expected published to be true")
+			}
+
+			if !notifications.called {
+				t.Fatal("expected notification publisher to be called")
+			}
+			if notifications.channel != "tasks:status" {
+				t.Errorf("channel = %q, want tasks:status", notifications.channel)
+			}
+			if notifications.eventID != 42 {
+				t.Errorf("event ID = %d, want 42", notifications.eventID)
+			}
+			if notifications.eventType != tt.eventType {
+				t.Errorf("event type = %q, want %q", notifications.eventType, tt.eventType)
+			}
+			if string(notifications.payload) != tt.payload {
+				t.Errorf("payload = %s, want %s", notifications.payload, tt.payload)
+			}
+			if redis.called {
+				t.Error("Redis Streams Publish should not be called for task mutation events")
+			}
+
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("unmet SQL expectations: %v", err)
+			}
+		})
+	}
+}

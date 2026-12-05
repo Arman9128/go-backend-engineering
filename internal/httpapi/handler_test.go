@@ -29,18 +29,19 @@ func (m *mockTaskService) GetTaskByID(id int64) (task.Task, error) {
 	return m.foundTask, m.err
 }
 
-func (m *mockTaskService) SubmitTaskWithTags(name string, tags []string) (*task.Task, error) {
+func (m *mockTaskService) SubmitTaskWithDetails(name, description string, tags []string) (*task.Task, error) {
 	m.calls++
 	if m.err != nil {
 		return nil, m.err
 	}
 
 	createdTask := task.Task{
-		ID:        126,
-		Name:      name,
-		Status:    task.StatusPending,
-		CreatedAt: time.Now().UTC(),
-		Tags:      append([]string(nil), tags...),
+		ID:          126,
+		Name:        name,
+		Description: description,
+		Status:      task.StatusPending,
+		CreatedAt:   time.Now().UTC(),
+		Tags:        append([]string(nil), tags...),
 	}
 
 	return &createdTask, nil
@@ -206,6 +207,7 @@ func TestCreateTask(t *testing.T) {
 
 	body := `{
 		"name": "send-email",
+		"description": "Send notification email",
 		"tags": ["email", "notification"]
 	}`
 
@@ -230,6 +232,10 @@ func TestCreateTask(t *testing.T) {
 
 	if response.Name != "send-email" {
 		t.Errorf("expected name send-email, got %q", response.Name)
+	}
+
+	if response.Description != "Send notification email" {
+		t.Errorf("expected description, got %q", response.Description)
 	}
 
 	if response.Status != task.StatusPending {

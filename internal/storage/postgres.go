@@ -58,28 +58,29 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 
 	if userID == nil {
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (name, status, tags)
-			VALUES ($1, $2, $3)
-			RETURNING id, created_at
-		`, taskData.Name, taskData.Status, tags).Scan(&taskID, &createdAt)
-	} else {
-		err = tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (user_id, name, status, tags)
+			INSERT INTO tasks (name, description, status, tags)
 			VALUES ($1, $2, $3, $4)
 			RETURNING id, created_at
-		`, *userID, taskData.Name, taskData.Status, tags).Scan(&taskID, &createdAt)
+		`, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO tasks (user_id, name, description, status, tags)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING id, created_at
+		`, *userID, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
 	}
 	if err != nil {
 		return fmt.Errorf("save task in PostgreSQL: %w", err)
 	}
 
 	payload, err := json.Marshal(map[string]any{
-		"id":         taskID,
-		"user_id":    userID,
-		"name":       taskData.Name,
-		"status":     taskData.Status,
-		"created_at": createdAt,
-		"tags":       tags,
+		"id":          taskID,
+		"user_id":     userID,
+		"name":        taskData.Name,
+		"description": taskData.Description,
+		"status":      taskData.Status,
+		"created_at":  createdAt,
+		"tags":        tags,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal task event: %w", err)
@@ -118,7 +119,7 @@ func (s *PostgresStorage) ListForUserContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE user_id = $1`,
 		`
-			SELECT id, user_id, name, status, created_at, tags
+			SELECT id, user_id, name, description, status, created_at, tags
 			FROM tasks
 			WHERE user_id = $1
 			ORDER BY created_at DESC, id DESC
@@ -139,7 +140,7 @@ func (s *PostgresStorage) ListForAdminContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks`,
 		`
-			SELECT id, user_id, name, status, created_at, tags
+			SELECT id, user_id, name, description, status, created_at, tags
 			FROM tasks
 			ORDER BY created_at DESC, id DESC
 			LIMIT $1 OFFSET $2
@@ -195,6 +196,7 @@ func (s *PostgresStorage) listTasksContext(
 			&foundTask.ID,
 			&userID,
 			&foundTask.Name,
+			&foundTask.Description,
 			&foundTask.Status,
 			&foundTask.CreatedAt,
 			&foundTask.Tags,
@@ -233,7 +235,7 @@ func (s *PostgresStorage) GetByID(id int64) (task.Task, error) {
 
 func (s *PostgresStorage) GetByIDContext(ctx context.Context, id int64) (task.Task, error) {
 	return s.getTaskContext(ctx, `
-		SELECT id, user_id, name, status, created_at, tags
+		SELECT id, user_id, name, description, status, created_at, tags
 		FROM tasks
 		WHERE id = $1
 	`, id)
@@ -245,7 +247,7 @@ func (s *PostgresStorage) GetByIDForUserContext(ctx context.Context, userID uuid
 	}
 
 	return s.getTaskContext(ctx, `
-		SELECT id, user_id, name, status, created_at, tags
+		SELECT id, user_id, name, description, status, created_at, tags
 		FROM tasks
 		WHERE id = $1 AND user_id = $2
 	`, id, userID)
@@ -265,6 +267,7 @@ func (s *PostgresStorage) getTaskContext(ctx context.Context, query string, args
 		&foundTask.ID,
 		&userID,
 		&foundTask.Name,
+		&foundTask.Description,
 		&foundTask.Status,
 		&foundTask.CreatedAt,
 		&foundTask.Tags,
@@ -286,6 +289,173 @@ func (s *PostgresStorage) getTaskContext(ctx context.Context, query string, args
 	}
 
 	return foundTask, nil
+}
+
+func (s *PostgresStorage) UpdateForUserContext(
+        ctx context.Context,
+        userID uuid.UUID,
+        id int64,
+        name, description string,
+) error {
+        if userID == uuid.Nil {
+                return fmt.Errorf("update user task: valid user ID is required")
+        }
+        return s.updateTaskContext(ctx, &userID, id, name, description)
+}
+
+func (s *PostgresStorage) UpdateForAdminContext(
+        ctx context.Context,
+        id int64,
+        name, description string,
+) error {
+        return s.updateTaskContext(ctx, nil, id, name, description)
+}
+
+func (s *PostgresStorage) updateTaskContext(
+        ctx context.Context,
+        userID *uuid.UUID,
+        id int64,
+        name, description string,
+) error {
+        if err := ctx.Err(); err != nil {
+                return err
+        }
+
+        tx, err := s.db.BeginTx(ctx, nil)
+        if err != nil {
+                return fmt.Errorf("begin task update transaction: %w", err)
+        }
+        defer tx.Rollback()
+
+        var currentStatus string
+        var ownerID sql.NullString
+        err = tx.QueryRowContext(ctx, `
+                SELECT status, user_id
+                FROM tasks
+                WHERE id = $1
+                FOR UPDATE
+        `, id).Scan(&currentStatus, &ownerID)
+        if errors.Is(err, sql.ErrNoRows) || (err == nil && userID != nil &&
+                (!ownerID.Valid || ownerID.String != userID.String())) {
+                return fmt.Errorf("update task %d: %w", id, task.ErrNotFound)
+        }
+        if err != nil {
+                return fmt.Errorf("lock task %d for update: %w", id, err)
+        }
+        if currentStatus != task.StatusPending {
+                return fmt.Errorf("update task %d: %w", id, task.ErrInvalidTransition)
+        }
+
+        _, err = tx.ExecContext(ctx, `
+                UPDATE tasks
+                SET name = $1, description = $2
+                WHERE id = $3
+        `, name, description, id)
+        if err != nil {
+                return fmt.Errorf("update task %d: %w", id, err)
+        }
+
+        var owner any
+        if ownerID.Valid {
+                owner = ownerID.String
+        }
+        payload, err := json.Marshal(map[string]any{
+                "id":          id,
+                "user_id":     owner,
+                "name":        name,
+                "description": description,
+        })
+        if err != nil {
+                return fmt.Errorf("marshal task updated event: %w", err)
+        }
+        _, err = tx.ExecContext(ctx, `
+                INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
+                VALUES ($1, $2, $3, $4)
+        `, "task", id, "task.updated", string(payload))
+        if err != nil {
+                return fmt.Errorf("save task updated event: %w", err)
+        }
+
+        if err := tx.Commit(); err != nil {
+                return fmt.Errorf("commit task update: %w", err)
+        }
+        return nil
+}
+
+func (s *PostgresStorage) DeleteForUserContext(
+        ctx context.Context,
+        userID uuid.UUID,
+        id int64,
+) error {
+        if userID == uuid.Nil {
+                return fmt.Errorf("delete user task: valid user ID is required")
+        }
+        return s.deleteTaskContext(ctx, &userID, id)
+}
+
+func (s *PostgresStorage) DeleteForAdminContext(ctx context.Context, id int64) error {
+        return s.deleteTaskContext(ctx, nil, id)
+}
+
+func (s *PostgresStorage) deleteTaskContext(
+        ctx context.Context,
+        userID *uuid.UUID,
+        id int64,
+) error {
+        if err := ctx.Err(); err != nil {
+                return err
+        }
+
+        tx, err := s.db.BeginTx(ctx, nil)
+        if err != nil {
+                return fmt.Errorf("begin task deletion transaction: %w", err)
+        }
+        defer tx.Rollback()
+
+        var currentStatus string
+        var ownerID sql.NullString
+        err = tx.QueryRowContext(ctx, `
+                SELECT status, user_id
+                FROM tasks
+                WHERE id = $1
+                FOR UPDATE
+        `, id).Scan(&currentStatus, &ownerID)
+        if errors.Is(err, sql.ErrNoRows) || (err == nil && userID != nil &&
+                (!ownerID.Valid || ownerID.String != userID.String())) {
+                return fmt.Errorf("delete task %d: %w", id, task.ErrNotFound)
+        }
+        if err != nil {
+                return fmt.Errorf("lock task %d for deletion: %w", id, err)
+        }
+
+        var owner any
+        if ownerID.Valid {
+                owner = ownerID.String
+        }
+        payload, err := json.Marshal(map[string]any{
+                "id":      id,
+                "user_id": owner,
+        })
+        if err != nil {
+                return fmt.Errorf("marshal task deleted event: %w", err)
+        }
+        _, err = tx.ExecContext(ctx, `
+                INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
+                VALUES ($1, $2, $3, $4)
+        `, "task", id, "task.deleted", string(payload))
+        if err != nil {
+                return fmt.Errorf("save task deleted event: %w", err)
+        }
+
+        _, err = tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, id)
+        if err != nil {
+                return fmt.Errorf("delete task %d: %w", id, err)
+        }
+
+        if err := tx.Commit(); err != nil {
+                return fmt.Errorf("commit task deletion: %w", err)
+        }
+        return nil
 }
 
 func (s *PostgresStorage) CompleteTaskContext(ctx context.Context, id int64) error {

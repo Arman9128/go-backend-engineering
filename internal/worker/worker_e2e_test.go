@@ -97,8 +97,8 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 6 {
-		t.Fatalf("migration files = %d, want 6", len(migrations))
+	if len(migrations) != 7 {
+		t.Fatalf("migration files = %d, want 7", len(migrations))
 	}
 
 	for _, migration := range migrations {
@@ -147,6 +147,7 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 
 	requestBody := []byte(`{
 		"name": "end-to-end integration task",
+		"description": "Verify description across the complete processing pipeline",
 		"tags": ["integration", "worker", "postgres"]
 	}`)
 
@@ -172,10 +173,11 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	}
 
 	var created struct {
-		ID     int64    `json:"id"`
-		Name   string   `json:"name"`
-		Status string   `json:"status"`
-		Tags   []string `json:"tags"`
+		ID          int64    `json:"id"`
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		Status      string   `json:"status"`
+		Tags        []string `json:"tags"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&created); err != nil {
 		t.Fatalf("decode create task response: %v", err)
@@ -186,6 +188,9 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	}
 	if created.Status != task.StatusPending {
 		t.Fatalf("initial task status = %q, want pending", created.Status)
+	}
+	if created.Description != "Verify description across the complete processing pipeline" {
+		t.Fatalf("created task description = %q, want description from request", created.Description)
 	}
 
 	var eventID int64
@@ -292,10 +297,11 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	}
 
 	var fetched struct {
-		ID     int64    `json:"id"`
-		Name   string   `json:"name"`
-		Status string   `json:"status"`
-		Tags   []string `json:"tags"`
+		ID          int64    `json:"id"`
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		Status      string   `json:"status"`
+		Tags        []string `json:"tags"`
 	}
 	if err := json.NewDecoder(getResponse.Body).Decode(&fetched); err != nil {
 		t.Fatalf("decode GET task response: %v", err)
@@ -305,6 +311,9 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	}
 	if fetched.ID != created.ID || fetched.Name != created.Name {
 		t.Fatalf("GET task identity does not match created task")
+	}
+	if fetched.Description != created.Description {
+		t.Fatalf("GET task description = %q, want %q", fetched.Description, created.Description)
 	}
 
 	if _, err := redisClient.Publish(

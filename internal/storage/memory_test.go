@@ -663,3 +663,150 @@ func TestMemoryStorageListTasksCanceledContext(t *testing.T) {
 		t.Fatalf("admin list error = %v, want %v", err, context.Canceled)
 	}
 }
+
+func TestMemoryStorageTaskCRUD(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+	userA := uuid.New()
+	userB := uuid.New()
+
+	ownedTask := &task.Task{
+		UserID:      &userA,
+		Name:        "original",
+		Description: "original description",
+		Status:      task.StatusPending,
+	}
+	if err := storage.SaveForUserContext(ctx, ownedTask); err != nil {
+		t.Fatalf("save owned task: %v", err)
+	}
+
+	internalTask := &task.Task{
+		Name:   "internal",
+		Status: task.StatusPending,
+	}
+	if err := storage.Save(internalTask); err != nil {
+		t.Fatalf("save internal task: %v", err)
+	}
+
+	if err := storage.UpdateForUserContext(
+		ctx, userA, ownedTask.ID, "updated", "updated description",
+	); err != nil {
+		t.Fatalf("owner update: %v", err)
+	}
+
+	found, err := storage.GetByID(ownedTask.ID)
+	if err != nil {
+		t.Fatalf("get updated task: %v", err)
+	}
+	if found.Name != "updated" || found.Description != "updated description" {
+		t.Fatalf("updated task = %+v", found)
+	}
+
+	if err := storage.UpdateForUserContext(
+		ctx, userB, ownedTask.ID, "unauthorized", "",
+	); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("other user update error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	if err := storage.UpdateForUserContext(
+		ctx, userA, internalTask.ID, "unauthorized", "",
+	); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("internal task update error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	if err := storage.UpdateForAdminContext(
+		ctx, internalTask.ID, "admin updated", "admin description",
+	); err != nil {
+		t.Fatalf("admin update internal task: %v", err)
+	}
+
+	if err := storage.UpdateForAdminContext(
+		ctx, 999999, "missing", "",
+	); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("missing update error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	if err := storage.UpdateStatus(internalTask.ID, task.StatusProcessing); err != nil {
+		t.Fatalf("change task status: %v", err)
+	}
+	if err := storage.UpdateForAdminContext(
+		ctx, internalTask.ID, "invalid", "",
+	); !errors.Is(err, task.ErrInvalidTransition) {
+		t.Fatalf("non-pending update error = %v, want %v",
+			err, task.ErrInvalidTransition)
+	}
+
+	if err := storage.DeleteForUserContext(ctx, userB, ownedTask.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("other user delete error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	if err := storage.DeleteForUserContext(ctx, userA, ownedTask.ID); err != nil {
+		t.Fatalf("owner delete: %v", err)
+	}
+	if _, err := storage.GetByID(ownedTask.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("get deleted task error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	if err := storage.DeleteForAdminContext(ctx, internalTask.ID); err != nil {
+		t.Fatalf("admin delete processing task: %v", err)
+	}
+	if _, err := storage.GetByID(internalTask.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("get deleted processing task error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	pendingTask := &task.Task{Name: "admin-delete", Status: task.StatusPending}
+	if err := storage.Save(pendingTask); err != nil {
+		t.Fatalf("save admin task: %v", err)
+	}
+	if err := storage.DeleteForAdminContext(ctx, pendingTask.ID); err != nil {
+		t.Fatalf("admin delete: %v", err)
+	}
+	if _, err := storage.GetByID(pendingTask.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("get admin-deleted task error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	for _, status := range []string{
+		task.StatusCompleted,
+		task.StatusFailed,
+		task.StatusRejected,
+	} {
+		t.Run("owner deletes "+string(status), func(t *testing.T) {
+			owned := &task.Task{UserID: &userA, Name: "owner delete", Status: status}
+			if err := storage.SaveForUserContext(ctx, owned); err != nil {
+				t.Fatalf("save owner task: %v", err)
+			}
+			if err := storage.DeleteForUserContext(ctx, userA, owned.ID); err != nil {
+				t.Fatalf("owner delete task with status %s: %v", status, err)
+			}
+			if _, err := storage.GetByID(owned.ID); !errors.Is(err, task.ErrNotFound) {
+				t.Fatalf("get deleted owner task error = %v, want %v", err, task.ErrNotFound)
+			}
+		})
+
+		t.Run("admin deletes "+string(status), func(t *testing.T) {
+			internal := &task.Task{Name: "admin delete", Status: status}
+			if err := storage.Save(internal); err != nil {
+				t.Fatalf("save internal task: %v", err)
+			}
+			if err := storage.DeleteForAdminContext(ctx, internal.ID); err != nil {
+				t.Fatalf("admin delete task with status %s: %v", status, err)
+			}
+			if _, err := storage.GetByID(internal.ID); !errors.Is(err, task.ErrNotFound) {
+				t.Fatalf("get deleted internal task error = %v, want %v", err, task.ErrNotFound)
+			}
+		})
+	}
+
+	if err := storage.DeleteForAdminContext(ctx, 999999); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("missing delete error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := storage.UpdateForAdminContext(canceledCtx, pendingTask.ID, "cancelled", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled update error = %v, want %v", err, context.Canceled)
+	}
+	if err := storage.DeleteForAdminContext(canceledCtx, pendingTask.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled delete error = %v, want %v", err, context.Canceled)
+	}
+}

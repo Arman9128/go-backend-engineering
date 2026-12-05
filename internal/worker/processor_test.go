@@ -52,19 +52,21 @@ func TestTaskProcessorPassesContextToTaskService(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 	event := TaskCreatedEvent{
-		ID:        10,
-		Name:      "test-task",
-		Status:    task.StatusPending,
-		CreatedAt: createdAt,
+		ID:          10,
+		Name:        "test-task",
+		Description: "Test description",
+		Status:      task.StatusPending,
+		CreatedAt:   createdAt,
 	}
 
 	service := &contextAwareMockTaskService{
 		mockTaskService: mockTaskService{
 			task: task.Task{
-				ID:        event.ID,
-				Name:      event.Name,
-				Status:    event.Status,
-				CreatedAt: event.CreatedAt,
+				ID:          event.ID,
+				Name:        event.Name,
+				Description: event.Description,
+				Status:      event.Status,
+				CreatedAt:   event.CreatedAt,
 			},
 		},
 	}
@@ -117,11 +119,12 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 	event := TaskCreatedEvent{
-		ID:        10,
-		Name:      "test-task",
-		Status:    task.StatusPending,
-		CreatedAt: createdAt,
-		Tags:      []string{"go", "redis"},
+		ID:          10,
+		Name:        "test-task",
+		Description: "Test description",
+		Status:      task.StatusPending,
+		CreatedAt:   createdAt,
+		Tags:        []string{"go", "redis"},
 	}
 
 	payload, err := json.Marshal(event)
@@ -131,11 +134,12 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 
 	service := &mockTaskService{
 		task: task.Task{
-			ID:        event.ID,
-			Name:      event.Name,
-			Status:    task.StatusPending,
-			CreatedAt: event.CreatedAt,
-			Tags:      event.Tags,
+			ID:          event.ID,
+			Name:        event.Name,
+			Description: event.Description,
+			Status:      task.StatusPending,
+			CreatedAt:   event.CreatedAt,
+			Tags:        event.Tags,
 		},
 	}
 
@@ -217,10 +221,11 @@ func TestTaskProcessorProcessTaskServiceError(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 	payload, err := json.Marshal(TaskCreatedEvent{
-		ID:        10,
-		Name:      "test-task",
-		Status:    task.StatusPending,
-		CreatedAt: createdAt,
+		ID:          10,
+		Name:        "test-task",
+		Description: "Test description",
+		Status:      task.StatusPending,
+		CreatedAt:   createdAt,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -280,10 +285,11 @@ func TestTaskProcessorProcessCompletionError(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 	event := TaskCreatedEvent{
-		ID:        10,
-		Name:      "test-task",
-		Status:    task.StatusPending,
-		CreatedAt: createdAt,
+		ID:          10,
+		Name:        "test-task",
+		Description: "Test description",
+		Status:      task.StatusPending,
+		CreatedAt:   createdAt,
 	}
 
 	payload, err := json.Marshal(event)
@@ -294,10 +300,11 @@ func TestTaskProcessorProcessCompletionError(t *testing.T) {
 	completionErr := errors.New("completion failed")
 	service := &mockTaskService{
 		task: task.Task{
-			ID:        event.ID,
-			Name:      event.Name,
-			Status:    task.StatusPending,
-			CreatedAt: event.CreatedAt,
+			ID:          event.ID,
+			Name:        event.Name,
+			Description: event.Description,
+			Status:      task.StatusPending,
+			CreatedAt:   event.CreatedAt,
 		},
 		completionErr: completionErr,
 	}
@@ -339,10 +346,11 @@ func TestTaskProcessorProcessWithoutCompletionSupport(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
 	event := TaskCreatedEvent{
-		ID:        10,
-		Name:      "test-task",
-		Status:    task.StatusPending,
-		CreatedAt: createdAt,
+		ID:          10,
+		Name:        "test-task",
+		Description: "Test description",
+		Status:      task.StatusPending,
+		CreatedAt:   createdAt,
 	}
 
 	payload, err := json.Marshal(event)
@@ -352,10 +360,11 @@ func TestTaskProcessorProcessWithoutCompletionSupport(t *testing.T) {
 
 	service := &legacyTaskService{
 		task: task.Task{
-			ID:        event.ID,
-			Name:      event.Name,
-			Status:    event.Status,
-			CreatedAt: event.CreatedAt,
+			ID:          event.ID,
+			Name:        event.Name,
+			Description: event.Description,
+			Status:      event.Status,
+			CreatedAt:   event.CreatedAt,
 		},
 	}
 
@@ -418,6 +427,44 @@ func TestTaskProcessorProcessInvalidInitialStatus(t *testing.T) {
 
 	if service.calls != 0 {
 		t.Fatalf("GetTaskByID() calls = %d, want 0", service.calls)
+	}
+
+	if service.completionCalls != 0 {
+		t.Fatalf("CompleteTaskContext() calls = %d, want 0", service.completionCalls)
+	}
+}
+
+func TestTaskProcessorTreatsDeletedTaskAsSuccessfullyProcessed(t *testing.T) {
+	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+
+	payload, err := json.Marshal(TaskCreatedEvent{
+		ID:          10,
+		Name:        "deleted-task",
+		Description: "Task deleted before processing",
+		Status:      task.StatusPending,
+		CreatedAt:   createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := &mockTaskService{
+		err: task.ErrNotFound,
+	}
+	processor := NewTaskProcessor(service)
+
+	message := queue.Message{
+		EventID:   1,
+		EventType: "task.created",
+		Payload:   payload,
+	}
+
+	if err := processor.Process(context.Background(), message); err != nil {
+		t.Fatalf("Process() error = %v, want nil for deleted task", err)
+	}
+
+	if service.calls != 1 {
+		t.Fatalf("GetTaskByID() calls = %d, want 1", service.calls)
 	}
 
 	if service.completionCalls != 0 {
