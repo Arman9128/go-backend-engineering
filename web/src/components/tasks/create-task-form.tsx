@@ -55,7 +55,7 @@ export default function CreateTaskForm() {
       setName("");
       setTags("");
       setIsOpen(false);
-      router.refresh();
+      window.dispatchEvent(new Event("tasks:refresh"));
     } catch {
       setError("Unable to connect. Please try again.");
     } finally {

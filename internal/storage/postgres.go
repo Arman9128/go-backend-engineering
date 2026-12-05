@@ -75,6 +75,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 
 	payload, err := json.Marshal(map[string]any{
 		"id":         taskID,
+		"user_id":    userID,
 		"name":       taskData.Name,
 		"status":     taskData.Status,
 		"created_at": createdAt,
@@ -298,13 +299,16 @@ func (s *PostgresStorage) CompleteTaskContext(ctx context.Context, id int64) err
 	}
 	defer tx.Rollback()
 
-	var currentStatus string
+	var (
+		currentStatus string
+		userID        sql.NullString
+	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT status
+		SELECT status, user_id
 		FROM tasks
 		WHERE id = $1
 		FOR UPDATE
-	`, id).Scan(&currentStatus)
+	`, id).Scan(&currentStatus, &userID)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("complete task %d: %w", id, task.ErrNotFound)
@@ -336,6 +340,31 @@ func (s *PostgresStorage) CompleteTaskContext(ctx context.Context, id int64) err
 	`, task.StatusCompleted, id)
 	if err != nil {
 		return fmt.Errorf("complete task %d in PostgreSQL: %w", id, err)
+	}
+
+	var ownerID any
+	if userID.Valid {
+		ownerID = userID.String
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"id":         id,
+		"user_id":    ownerID,
+		"old_status": currentStatus,
+		"new_status": task.StatusCompleted,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal task status event: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO outbox_events (
+			aggregate_type, aggregate_id, event_type, payload
+		)
+		VALUES ($1, $2, $3, $4)
+	`, "task", id, "task.status_changed", string(payload))
+	if err != nil {
+		return fmt.Errorf("save task status event in outbox: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

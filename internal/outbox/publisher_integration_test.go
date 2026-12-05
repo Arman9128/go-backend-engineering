@@ -110,6 +110,14 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 	defer redisReader.Close()
 	defer redisReader.Del(context.Background(), stream)
 
+	channel := "tasks:status"
+	pubsub := redisReader.Subscribe(ctx, channel)
+	defer pubsub.Close()
+
+	if _, err := pubsub.Receive(ctx); err != nil {
+		t.Fatalf("subscribe to Redis status channel: %v", err)
+	}
+
 	publisher := NewPublisher(testDB, redisPublisher, stream)
 
 	processed, err := publisher.PublishNext(ctx)
@@ -171,6 +179,119 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 
 	if !bytes.Equal(gotPayload.Bytes(), wantPayload.Bytes()) {
 		t.Errorf("Redis payload = %s, want %s", gotPayload.String(), wantPayload.String())
+	}
+
+	// Verify task.created is routed to Redis Pub/Sub.
+	createdMessage, err := pubsub.ReceiveMessage(ctx)
+	if err != nil {
+		t.Fatalf("receive task.created notification: %v", err)
+	}
+	if createdMessage.Channel != channel {
+		t.Errorf("created notification channel = %q, want %q", createdMessage.Channel, channel)
+	}
+
+	var createdEnvelope struct {
+		EventID   int64           `json:"event_id"`
+		EventType string          `json:"event_type"`
+		Payload   json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(createdMessage.Payload), &createdEnvelope); err != nil {
+		t.Fatalf("unmarshal task.created notification: %v", err)
+	}
+	if createdEnvelope.EventID != eventID {
+		t.Errorf("created notification event_id = %d, want %d", createdEnvelope.EventID, eventID)
+	}
+	if createdEnvelope.EventType != "task.created" {
+		t.Errorf("created notification event_type = %q, want task.created", createdEnvelope.EventType)
+	}
+
+	var createdPayload map[string]any
+	if err := json.Unmarshal(createdEnvelope.Payload, &createdPayload); err != nil {
+		t.Fatalf("unmarshal task.created notification payload: %v", err)
+	}
+	if createdPayload["id"] != float64(123) {
+		t.Errorf("created notification task ID = %v, want 123", createdPayload["id"])
+	}
+	if createdPayload["name"] != "outbox-integration-test" {
+		t.Errorf("created notification task name = %v, want outbox-integration-test", createdPayload["name"])
+	}
+
+	statusPayload := []byte(`{"id":123,"user_id":"user-1","old_status":"pending","new_status":"completed"}`)
+
+	var statusEventID int64
+	err = testDB.QueryRowContext(ctx, `
+		INSERT INTO outbox_events (
+			aggregate_type,
+			aggregate_id,
+			event_type,
+			payload
+		)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id
+	`, "task", 123, "task.status_changed", statusPayload).Scan(&statusEventID)
+	if err != nil {
+		t.Fatalf("insert status_changed outbox event: %v", err)
+	}
+
+	processed, err = publisher.PublishNext(ctx)
+	if err != nil {
+		t.Fatalf("publish status_changed event: %v", err)
+	}
+	if !processed {
+		t.Fatal("expected status_changed event to be processed")
+	}
+
+	message, err := pubsub.ReceiveMessage(ctx)
+	if err != nil {
+		t.Fatalf("receive status notification: %v", err)
+	}
+
+	if message.Channel != channel {
+		t.Errorf("notification channel = %q, want %q", message.Channel, channel)
+	}
+
+	var envelope struct {
+		EventID   int64           `json:"event_id"`
+		EventType string          `json:"event_type"`
+		Payload   json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(message.Payload), &envelope); err != nil {
+		t.Fatalf("unmarshal status notification: %v", err)
+	}
+
+	if envelope.EventID != statusEventID {
+		t.Errorf("notification event_id = %d, want %d", envelope.EventID, statusEventID)
+	}
+	if envelope.EventType != "task.status_changed" {
+		t.Errorf("notification event_type = %q, want task.status_changed", envelope.EventType)
+	}
+
+	var gotStatusPayload map[string]any
+	if err := json.Unmarshal(envelope.Payload, &gotStatusPayload); err != nil {
+		t.Fatalf("unmarshal status notification payload: %v", err)
+	}
+	if gotStatusPayload["new_status"] != "completed" {
+		t.Errorf("notification new_status = %v, want completed", gotStatusPayload["new_status"])
+	}
+
+	err = testDB.QueryRowContext(ctx, `
+		SELECT published_at
+		FROM outbox_events
+		WHERE id = $1
+	`, statusEventID).Scan(&publishedAt)
+	if err != nil {
+		t.Fatalf("read status_changed published_at: %v", err)
+	}
+	if !publishedAt.Valid {
+		t.Error("expected status_changed published_at to be set")
+	}
+
+	entries, err = redisReader.XRange(ctx, stream, "-", "+").Result()
+	if err != nil {
+		t.Fatalf("verify Redis Stream after status notification: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("Redis Stream entries after status notification = %d, want 1", len(entries))
 	}
 
 	t.Logf("Successfully published outbox event %d to Redis Stream %s", eventID, stream)

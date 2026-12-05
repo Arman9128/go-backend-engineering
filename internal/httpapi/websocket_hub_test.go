@@ -1,0 +1,292 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Arman9128/go-backend-engineering/internal/identity"
+)
+
+func TestWebSocketHubBroadcastsOnlyToTaskOwner(t *testing.T) {
+	hub := NewWebSocketHub()
+	ownerID := uuid.New()
+
+	owner, err := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+	if err != nil {
+		t.Fatalf("register owner: %v", err)
+	}
+	other, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	if err != nil {
+		t.Fatalf("register other user: %v", err)
+	}
+	defer hub.Unregister(owner)
+	defer hub.Unregister(other)
+
+	payload, err := json.Marshal(taskStatusChangedPayload{
+		ID:        42,
+		UserID:    &ownerID,
+		OldStatus: "pending",
+		NewStatus: "completed",
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := hub.Broadcast(7, "task.status_changed", payload); err != nil {
+		t.Fatalf("broadcast event: %v", err)
+	}
+
+	select {
+	case message := <-owner.Messages():
+		var envelope statusNotificationEnvelope
+		if err := json.Unmarshal(message, &envelope); err != nil {
+			t.Fatalf("decode owner notification: %v", err)
+		}
+		if envelope.EventID != 7 || envelope.EventType != "task.status_changed" {
+			t.Errorf("unexpected envelope: %+v", envelope)
+		}
+	case <-other.Messages():
+		t.Fatal("notification was delivered to another user")
+	default:
+		t.Fatal("owner did not receive notification")
+	}
+
+	if len(other.Messages()) != 0 {
+		t.Fatal("another user received an unexpected notification")
+	}
+}
+
+func TestWebSocketHubAdminReceivesUnownedTaskEvent(t *testing.T) {
+	hub := NewWebSocketHub()
+
+	admin, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleAdmin})
+	if err != nil {
+		t.Fatalf("register admin: %v", err)
+	}
+	defer hub.Unregister(admin)
+
+	payload := []byte(`{
+		"id": 99,
+		"user_id": null,
+		"old_status": "pending",
+		"new_status": "completed"
+	}`)
+
+	if err := hub.Broadcast(8, "task.status_changed", payload); err != nil {
+		t.Fatalf("broadcast event: %v", err)
+	}
+
+	select {
+	case <-admin.Messages():
+	default:
+		t.Fatal("admin did not receive unowned task event")
+	}
+}
+
+func TestWebSocketHubRejectsInvalidNotifications(t *testing.T) {
+	hub := NewWebSocketHub()
+
+	tests := []struct {
+		name      string
+		eventID   int64
+		eventType string
+		payload   []byte
+	}{
+		{
+			name:      "invalid event ID",
+			eventID:   0,
+			eventType: "task.status_changed",
+			payload:   []byte(`{"id":1,"old_status":"pending","new_status":"completed"}`),
+		},
+		{
+			name:      "unsupported event type",
+			eventID:   1,
+			eventType: "task.created",
+			payload:   []byte(`{}`),
+		},
+		{
+			name:      "invalid JSON",
+			eventID:   1,
+			eventType: "task.status_changed",
+			payload:   []byte(`{`),
+		},
+		{
+			name:      "incomplete payload",
+			eventID:   1,
+			eventType: "task.status_changed",
+			payload:   []byte(`{"id":1}`),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := hub.Broadcast(test.eventID, test.eventType, test.payload); err == nil {
+				t.Fatal("expected notification to be rejected")
+			}
+		})
+	}
+}
+
+func TestWebSocketHubBroadcastsTaskCreatedOnlyToOwner(t *testing.T) {
+	hub := NewWebSocketHub()
+	ownerID := uuid.New()
+
+	owner, err := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+	if err != nil {
+		t.Fatalf("register owner: %v", err)
+	}
+	other, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	if err != nil {
+		t.Fatalf("register other user: %v", err)
+	}
+	defer hub.Unregister(owner)
+	defer hub.Unregister(other)
+
+	payload, err := json.Marshal(taskCreatedPayload{
+		ID:        123,
+		UserID:    &ownerID,
+		Name:      "created-task",
+		Status:    "pending",
+		CreatedAt: time.Date(2026, time.December, 5, 10, 0, 0, 0, time.UTC),
+		Tags:      []string{"integration"},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := hub.Broadcast(9, "task.created", payload); err != nil {
+		t.Fatalf("broadcast event: %v", err)
+	}
+
+	select {
+	case message := <-owner.Messages():
+		var envelope statusNotificationEnvelope
+		if err := json.Unmarshal(message, &envelope); err != nil {
+			t.Fatalf("decode owner notification: %v", err)
+		}
+		if envelope.EventID != 9 || envelope.EventType != "task.created" {
+			t.Errorf("unexpected envelope: %+v", envelope)
+		}
+		var created taskCreatedPayload
+		if err := json.Unmarshal(envelope.Payload, &created); err != nil {
+			t.Fatalf("decode created payload: %v", err)
+		}
+		if created.ID != 123 || created.Name != "created-task" {
+			t.Errorf("unexpected created task: %+v", created)
+		}
+	default:
+		t.Fatal("owner did not receive task.created notification")
+	}
+
+	if len(other.Messages()) != 0 {
+		t.Fatal("another user received task.created notification")
+	}
+}
+
+func TestWebSocketHubAdminReceivesUnownedCreatedTaskEvent(t *testing.T) {
+	hub := NewWebSocketHub()
+
+	admin, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleAdmin})
+	if err != nil {
+		t.Fatalf("register admin: %v", err)
+	}
+	defer hub.Unregister(admin)
+
+	payload := []byte(`{
+                "id": 99,
+                "user_id": null,
+                "name": "internal-task",
+                "status": "pending",
+                "created_at": "2026-12-05T10:00:00Z",
+                "tags": []
+        }`)
+
+	if err := hub.Broadcast(10, "task.created", payload); err != nil {
+		t.Fatalf("broadcast event: %v", err)
+	}
+
+	select {
+	case <-admin.Messages():
+	default:
+		t.Fatal("admin did not receive unowned task.created event")
+	}
+}
+
+func TestWebSocketHubRejectsInvalidCreatedTaskPayloads(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+	}{
+		{"invalid ID", `{"id":0,"name":"task","status":"pending","created_at":"2026-12-05T10:00:00Z","tags":[]}`},
+		{"missing name", `{"id":1,"name":" ","status":"pending","created_at":"2026-12-05T10:00:00Z","tags":[]}`},
+		{"invalid status", `{"id":1,"name":"task","status":"unknown","created_at":"2026-12-05T10:00:00Z","tags":[]}`},
+		{"missing created_at", `{"id":1,"name":"task","status":"pending","tags":[]}`},
+		{"null tags", `{"id":1,"name":"task","status":"pending","created_at":"2026-12-05T10:00:00Z","tags":null}`},
+		{"nil owner UUID", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000","name":"task","status":"pending","created_at":"2026-12-05T10:00:00Z","tags":[]}`},
+	}
+
+	hub := NewWebSocketHub()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := hub.Broadcast(11, "task.created", []byte(test.payload)); err == nil {
+				t.Fatal("expected invalid task.created payload to be rejected")
+			}
+		})
+	}
+}
+
+func TestWebSocketHubDisconnectsSlowClient(t *testing.T) {
+	hub := NewWebSocketHub()
+	client, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	if err != nil {
+		t.Fatalf("register client: %v", err)
+	}
+
+	payload := []byte(`{
+		"id": 10,
+		"user_id": "` + client.userID.String() + `",
+		"old_status": "pending",
+		"new_status": "completed"
+	}`)
+
+	for i := 1; i <= statusClientBufferSize+1; i++ {
+		if err := hub.Broadcast(int64(i), "task.status_changed", payload); err != nil {
+			t.Fatalf("broadcast event %d: %v", i, err)
+		}
+	}
+
+	if len(hub.clients) != 0 {
+		t.Fatalf("connected clients = %d, want 0", len(hub.clients))
+	}
+
+	if len(client.Messages()) != statusClientBufferSize {
+		t.Fatalf("queued messages = %d, want %d", len(client.Messages()), statusClientBufferSize)
+	}
+
+	for range client.Messages() {
+	}
+
+	if _, open := <-client.Messages(); open {
+		t.Fatal("slow client's message channel must be closed")
+	}
+
+	hub.Unregister(client)
+}
+
+func TestWebSocketHubRejectsInvalidUsers(t *testing.T) {
+	hub := NewWebSocketHub()
+
+	tests := []identity.User{
+		{Role: identity.RoleUser},
+		{ID: uuid.New(), Role: "unknown"},
+	}
+
+	for _, user := range tests {
+		if _, err := hub.Register(user); err == nil {
+			t.Errorf("expected registration to fail for user %+v", user)
+		}
+	}
+}

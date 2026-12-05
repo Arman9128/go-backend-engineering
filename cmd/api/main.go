@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,6 +23,8 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/storage"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 	"github.com/Arman9128/go-backend-engineering/internal/worker"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -56,9 +59,21 @@ func run() error {
 
 	log.Println("Redis connection established")
 
+	statusPubSub, err := redisClient.SubscribeNotifications(context.Background(), "tasks:status")
+	if err != nil {
+		return fmt.Errorf("subscribe to task status notifications: %w", err)
+	}
+	defer func() {
+		if err := statusPubSub.Close(); err != nil {
+			log.Printf("close status notification subscription: %v", err)
+		}
+	}()
+
 	taskStorage := storage.NewPostgresStorage(db)
 	taskService := task.NewService("Task Platform API", taskStorage)
 	handler := httpapi.NewHandler(taskService, db)
+	statusHub := httpapi.NewWebSocketHub()
+	handler.SetWebSocketHub(statusHub)
 
 	identityRepository := identitypostgres.NewRepository(db)
 	identityService := identity.NewService(identityRepository)
@@ -109,8 +124,17 @@ func run() error {
 
 	publisherDone := make(chan struct{})
 	cleanupDone := make(chan struct{})
+	statusDone := make(chan struct{})
 	workerDone := make(chan error, 1)
 	serverErrors := make(chan error, 1)
+
+	statusCtx, cancelStatus := context.WithCancel(context.Background())
+	defer cancelStatus()
+
+	go func() {
+		defer close(statusDone)
+		runStatusNotifications(statusCtx, statusPubSub, statusHub)
+	}()
 
 	go func() {
 		defer close(publisherDone)
@@ -204,9 +228,55 @@ func run() error {
 		}
 	}
 
+	cancelStatus()
+	<-statusDone
+
 	log.Println("Application shutdown complete")
 
 	return runErr
+}
+
+type statusNotificationEnvelope struct {
+	EventID   int64           `json:"event_id"`
+	EventType string          `json:"event_type"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type statusNotificationSource interface {
+	Channel(...redis.ChannelOption) <-chan *redis.Message
+}
+
+func runStatusNotifications(
+	ctx context.Context,
+	pubsub statusNotificationSource,
+	hub *httpapi.WebSocketHub,
+) {
+	log.Println("Task status notification subscriber started")
+	defer log.Println("Task status notification subscriber stopped")
+
+	messages := pubsub.Channel()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case message, open := <-messages:
+			if !open {
+				log.Println("Task status notification channel closed")
+				return
+			}
+
+			var event statusNotificationEnvelope
+			if err := json.Unmarshal([]byte(message.Payload), &event); err != nil {
+				log.Printf("decode task status notification: %v", err)
+				continue
+			}
+
+			if err := hub.Broadcast(event.EventID, event.EventType, event.Payload); err != nil {
+				log.Printf("broadcast task status notification: %v", err)
+			}
+		}
+	}
 }
 
 func runOutboxPublisher(

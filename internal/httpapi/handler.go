@@ -26,6 +26,11 @@ type HealthChecker interface {
 type Handler struct {
 	taskService TaskService
 	db          HealthChecker
+	statusHub   *WebSocketHub
+}
+
+func (h *Handler) SetWebSocketHub(hub *WebSocketHub) {
+	h.statusHub = hub
 }
 
 func NewHandler(taskService TaskService, db HealthChecker) *Handler {

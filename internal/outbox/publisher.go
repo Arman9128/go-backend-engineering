@@ -17,10 +17,21 @@ type EventPublisher interface {
 	) (string, error)
 }
 
+type NotificationPublisher interface {
+	PublishNotification(
+		ctx context.Context,
+		channel string,
+		eventID int64,
+		eventType string,
+		payload []byte,
+	) error
+}
+
 type Publisher struct {
-	db     *sql.DB
-	redis  EventPublisher
-	stream string
+	db            *sql.DB
+	redis         EventPublisher
+	notifications NotificationPublisher
+	stream        string
 }
 
 func NewPublisher(
@@ -28,10 +39,13 @@ func NewPublisher(
 	redis EventPublisher,
 	stream string,
 ) *Publisher {
+	notifications, _ := redis.(NotificationPublisher)
+
 	return &Publisher{
-		db:     db,
-		redis:  redis,
-		stream: stream,
+		db:            db,
+		redis:         redis,
+		notifications: notifications,
+		stream:        stream,
 	}
 }
 
@@ -64,13 +78,45 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("select outbox event: %w", err)
 	}
 
-	_, publishErr := p.redis.Publish(
-		ctx,
-		p.stream,
-		eventID,
-		eventType,
-		payload,
-	)
+	var publishErr error
+
+	switch eventType {
+	case "task.created":
+		_, publishErr = p.redis.Publish(
+			ctx,
+			p.stream,
+			eventID,
+			eventType,
+			payload,
+		)
+		if publishErr == nil {
+			if p.notifications == nil {
+				publishErr = errors.New("notification publisher is not configured")
+			} else {
+				publishErr = p.notifications.PublishNotification(
+					ctx,
+					"tasks:status",
+					eventID,
+					eventType,
+					payload,
+				)
+			}
+		}
+	case "task.status_changed":
+		if p.notifications == nil {
+			publishErr = errors.New("notification publisher is not configured")
+		} else {
+			publishErr = p.notifications.PublishNotification(
+				ctx,
+				"tasks:status",
+				eventID,
+				eventType,
+				payload,
+			)
+		}
+	default:
+		publishErr = fmt.Errorf("unsupported outbox event type %q", eventType)
+	}
 
 	if publishErr != nil {
 		_, err = tx.ExecContext(ctx, `

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -165,6 +166,59 @@ func TestPostgresStorageCompleteTaskContext(t *testing.T) {
 		t.Fatalf("complete pending task: %v", err)
 	}
 
+	var eventCount int
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM outbox_events
+		WHERE aggregate_type = $1 AND aggregate_id = $2 AND event_type = $3
+	`, "task", taskData.ID, "task.status_changed").Scan(&eventCount)
+	if err != nil {
+		t.Fatalf("count task status events: %v", err)
+	}
+	if eventCount != 1 {
+		t.Fatalf("task status event count = %d, want 1", eventCount)
+	}
+
+	var payload []byte
+	err = db.QueryRowContext(ctx, `
+		SELECT payload
+		FROM outbox_events
+		WHERE aggregate_type = $1 AND aggregate_id = $2 AND event_type = $3
+	`, "task", taskData.ID, "task.status_changed").Scan(&payload)
+	if err != nil {
+		t.Fatalf("get task status event payload: %v", err)
+	}
+
+	var event map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &event); err != nil {
+		t.Fatalf("decode task status event payload: %v", err)
+	}
+
+	var eventID int64
+	if err := json.Unmarshal(event["id"], &eventID); err != nil {
+		t.Fatalf("decode event task ID: %v", err)
+	}
+	if eventID != taskData.ID {
+		t.Errorf("event task ID = %d, want %d", eventID, taskData.ID)
+	}
+	if string(event["user_id"]) != "null" {
+		t.Errorf("event user_id = %s, want null", event["user_id"])
+	}
+
+	var oldStatus, newStatus string
+	if err := json.Unmarshal(event["old_status"], &oldStatus); err != nil {
+		t.Fatalf("decode event old_status: %v", err)
+	}
+	if err := json.Unmarshal(event["new_status"], &newStatus); err != nil {
+		t.Fatalf("decode event new_status: %v", err)
+	}
+	if oldStatus != task.StatusPending {
+		t.Errorf("event old_status = %q, want %q", oldStatus, task.StatusPending)
+	}
+	if newStatus != task.StatusCompleted {
+		t.Errorf("event new_status = %q, want %q", newStatus, task.StatusCompleted)
+	}
+
 	foundTask, err := storage.GetByIDContext(ctx, taskData.ID)
 	if err != nil {
 		t.Fatalf("get completed task: %v", err)
@@ -175,6 +229,18 @@ func TestPostgresStorageCompleteTaskContext(t *testing.T) {
 
 	if err := storage.CompleteTaskContext(ctx, taskData.ID); err != nil {
 		t.Fatalf("complete already completed task: %v", err)
+	}
+
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM outbox_events
+		WHERE aggregate_type = $1 AND aggregate_id = $2 AND event_type = $3
+	`, "task", taskData.ID, "task.status_changed").Scan(&eventCount)
+	if err != nil {
+		t.Fatalf("count task status events after duplicate completion: %v", err)
+	}
+	if eventCount != 1 {
+		t.Errorf("task status event count after duplicate completion = %d, want 1", eventCount)
 	}
 
 	if err := storage.UpdateStatus(taskData.ID, task.StatusProcessing); err != nil {
@@ -457,6 +523,43 @@ func TestPostgresStorageTaskOwnership(t *testing.T) {
 			}
 		}
 	}()
+
+	// Verify task.created events contain the correct owner.
+	for _, expected := range []struct {
+		taskID int64
+		userID *uuid.UUID
+	}{
+		{taskA.ID, &userA},
+		{taskB.ID, &userB},
+		{internalTask.ID, nil},
+	} {
+		var payload []byte
+		err := db.QueryRowContext(ctx, `
+			SELECT payload FROM outbox_events
+			WHERE aggregate_type = $1 AND aggregate_id = $2 AND event_type = $3
+		`, "task", expected.taskID, "task.created").Scan(&payload)
+		if err != nil {
+			t.Fatalf("query task.created event for task %d: %v", expected.taskID, err)
+		}
+
+		var event map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &event); err != nil {
+			t.Fatalf("unmarshal task.created payload: %v", err)
+		}
+
+		var got *uuid.UUID
+		if string(event["user_id"]) != "null" {
+			var value uuid.UUID
+			if err := json.Unmarshal(event["user_id"], &value); err != nil {
+				t.Fatalf("unmarshal user_id for task %d: %v", expected.taskID, err)
+			}
+			got = &value
+		}
+
+		if !reflect.DeepEqual(got, expected.userID) {
+			t.Errorf("task.created user_id for task %d = %v, want %v", expected.taskID, got, expected.userID)
+		}
+	}
 
 	// The owner can read their task.
 	foundTask, err := storage.GetByIDForUserContext(ctx, userA, taskA.ID)

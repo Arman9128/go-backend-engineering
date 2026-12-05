@@ -65,6 +65,12 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 		})),
 	))
 
+	if h.statusHub != nil {
+		mux.Handle("GET /ws", validateOrigin(
+			identityHandler.allowedOrigin,
+			identityHandler.RequireAuthentication(http.HandlerFunc(h.statusWebSocket)),
+		))
+	}
 	return mux
 }
 

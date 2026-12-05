@@ -383,6 +383,16 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("pending messages = %d, want 0", len(pending))
 	}
 
+	// Publish the status notification created by the first task completion.
+	// The outbox publisher processes events in creation order.
+	notificationPublished, err := publisher.PublishNext(ctx)
+	if err != nil {
+		t.Fatalf("publish task status notification: %v", err)
+	}
+	if !notificationPublished {
+		t.Fatal("task status notification was not published")
+	}
+
 	// Verify recovery after the business operation succeeds but
 	// idempotency completion temporarily fails.
 	recoveryTask, err := taskService.SubmitTaskWithTags(

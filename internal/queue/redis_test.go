@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strconv"
 	"testing"
@@ -474,5 +475,87 @@ func TestRedisIncrementWithTTL(t *testing.T) {
 
 	if secondTTL <= 0 || secondTTL > firstTTL {
 		t.Fatalf("second TTL = %v, want a positive duration no greater than first TTL %v", secondTTL, firstTTL)
+	}
+}
+
+func TestRedisPublishNotification(t *testing.T) {
+	if os.Getenv("REDIS_INTEGRATION") != "1" {
+		t.Skip("set REDIS_INTEGRATION=1 to run Redis integration test")
+	}
+
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		addr = "localhost:6379"
+	}
+
+	redisClient, err := NewRedisClient(addr)
+	if err != nil {
+		t.Fatalf("connect to Redis: %v", err)
+	}
+	defer redisClient.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+	channel := "test:status:notifications:" + suffix
+
+	pubsub := redisClient.client.Subscribe(ctx, channel)
+	defer pubsub.Close()
+
+	if _, err := pubsub.Receive(ctx); err != nil {
+		t.Fatalf("subscribe to Redis channel: %v", err)
+	}
+
+	eventID := int64(time.Now().UnixNano())
+	eventType := "task.status_changed"
+	payload := []byte(`{"id":123,"old_status":"pending","new_status":"completed"}`)
+
+	if err := redisClient.PublishNotification(
+		ctx,
+		channel,
+		eventID,
+		eventType,
+		payload,
+	); err != nil {
+		t.Fatalf("publish notification: %v", err)
+	}
+
+	message, err := pubsub.ReceiveMessage(ctx)
+	if err != nil {
+		t.Fatalf("receive notification: %v", err)
+	}
+
+	if message.Channel != channel {
+		t.Errorf("channel = %q, want %q", message.Channel, channel)
+	}
+
+	var envelope notificationEnvelope
+	if err := json.Unmarshal([]byte(message.Payload), &envelope); err != nil {
+		t.Fatalf("unmarshal notification envelope: %v", err)
+	}
+
+	if envelope.EventID != eventID {
+		t.Errorf("event ID = %d, want %d", envelope.EventID, eventID)
+	}
+
+	if envelope.EventType != eventType {
+		t.Errorf("event type = %q, want %q", envelope.EventType, eventType)
+	}
+
+	var gotPayload map[string]any
+	if err := json.Unmarshal(envelope.Payload, &gotPayload); err != nil {
+		t.Fatalf("unmarshal notification payload: %v", err)
+	}
+
+	var wantPayload map[string]any
+	if err := json.Unmarshal(payload, &wantPayload); err != nil {
+		t.Fatalf("unmarshal expected payload: %v", err)
+	}
+
+	if gotPayload["id"] != wantPayload["id"] ||
+		gotPayload["old_status"] != wantPayload["old_status"] ||
+		gotPayload["new_status"] != wantPayload["new_status"] {
+		t.Errorf("payload = %v, want %v", gotPayload, wantPayload)
 	}
 }

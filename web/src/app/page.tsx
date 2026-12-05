@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { goAPI } from "@/lib/server/go-api";
 import CreateTaskForm from "@/components/tasks/create-task-form";
+import TaskLiveView from "@/components/tasks/task-live-view";
 
 type UserResponse = {
   id: string;
@@ -91,36 +92,13 @@ async function Dashboard() {
   const taskData = (await tasksResponse.json()) as TaskListResponse;
   const tasks = taskData.items;
 
-  const stats = [
-    {
-      label: "Total tasks",
-      value: String(taskData.total),
-      note: "in your workspace",
-      icon: "grid",
-      color: "blue",
-    },
-    {
-      label: "In progress",
-      value: String(tasks.filter((task) => task.status === "processing").length),
-      note: `of latest ${tasks.length} tasks`,
-      icon: "clock",
-      color: "orange",
-    },
-    {
-      label: "Completed",
-      value: String(tasks.filter((task) => task.status === "completed").length),
-      note: `of latest ${tasks.length} tasks`,
-      icon: "check",
-      color: "green",
-    },
-    {
-      label: "Failed tasks",
-      value: String(tasks.filter((task) => task.status === "failed").length),
-      note: `of latest ${tasks.length} tasks`,
-      icon: "alert",
-      color: "red",
-    },
-  ];
+  const apiBaseUrl = process.env.GO_API_URL;
+  if (!apiBaseUrl) {
+    throw new Error("Backend API URL is not configured");
+  }
+
+  const websocketUrl = new URL("/ws", apiBaseUrl);
+  websocketUrl.protocol = websocketUrl.protocol === "https:" ? "wss:" : "ws:";
 
   await connection();
 
@@ -177,56 +155,13 @@ async function Dashboard() {
             </div>
           </section>
 
-          <section className="stats-grid" aria-label="Task statistics">
-            {stats.map((stat) => (
-              <article className="stat-card" key={stat.label}>
-                <div className="stat-top">
-                  <span className="stat-label">{stat.label}</span>
-                  <span className={`stat-icon ${stat.color}`}><Icon name={stat.icon} /></span>
-                </div>
-                <div className="stat-value">{stat.value}</div>
-                <div className="stat-footer"><span>{stat.note}</span></div>
-              </article>
-            ))}
-          </section>
-
-          <section className="panel tasks-panel" id="tasks">
-            <div className="panel-heading tasks-heading">
-              <div><h2>Recent tasks</h2><p>Latest {tasks.length} of {taskData.total} tasks</p></div>
-              <CreateTaskForm />
-            </div>
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>TASK</th><th>TAGS</th><th>STATUS</th><th>CREATED</th></tr></thead>
-                <tbody>
-                  {tasks.length === 0 ? (
-                    <tr><td colSpan={4} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
-                  ) : (
-                    tasks.map((task) => (
-                      <tr key={task.id}>
-                        <td><div className="task-name">{task.name}<span>#{task.id}</span></div></td>
-                        <td>
-                          <div className="task-tags">
-                            {task.tags.length > 0
-                              ? task.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)
-                              : <span className="muted-text">—</span>}
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`status status-${task.status}`}>
-                            <i />{task.status.charAt(0).toUpperCase() + task.status.slice(1)}
-                          </span>
-                        </td>
-                        <td className="date-cell">
-                          {new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric" }).format(new Date(task.created_at))}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <TaskLiveView
+            initialTasks={tasks}
+            initialTotal={taskData.total}
+            wsUrl={websocketUrl.toString()}
+          >
+            <CreateTaskForm />
+          </TaskLiveView>
 
           <footer className="footer"><span>© 2026 Task Platform</span><span><i /> All systems operational</span></footer>
         </div>

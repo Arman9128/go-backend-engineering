@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -72,6 +73,71 @@ func (r *RedisClient) Publish(
 	}
 
 	return entryID, nil
+}
+
+type notificationEnvelope struct {
+	EventID   int64           `json:"event_id"`
+	EventType string          `json:"event_type"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func (r *RedisClient) PublishNotification(
+	ctx context.Context,
+	channel string,
+	eventID int64,
+	eventType string,
+	payload []byte,
+) error {
+	if channel == "" {
+		return fmt.Errorf("publish Redis notification: channel is empty")
+	}
+	if eventID <= 0 {
+		return fmt.Errorf("publish Redis notification: invalid event ID")
+	}
+	if eventType == "" {
+		return fmt.Errorf("publish Redis notification: event type is empty")
+	}
+	if len(payload) == 0 || !json.Valid(payload) {
+		return fmt.Errorf("publish Redis notification: payload must be valid JSON")
+	}
+
+	message, err := json.Marshal(notificationEnvelope{
+		EventID:   eventID,
+		EventType: eventType,
+		Payload:   json.RawMessage(payload),
+	})
+	if err != nil {
+		return fmt.Errorf("marshal Redis notification: %w", err)
+	}
+
+	if err := r.client.Publish(ctx, channel, message).Err(); err != nil {
+		return fmt.Errorf("publish notification to Redis Pub/Sub: %w", err)
+	}
+
+	return nil
+}
+
+func (r *RedisClient) SubscribeNotifications(
+	ctx context.Context,
+	channel string,
+) (*redis.PubSub, error) {
+	if strings.TrimSpace(channel) == "" {
+		return nil, fmt.Errorf("subscribe to Redis notifications: channel is empty")
+	}
+
+	pubsub := r.client.Subscribe(ctx, channel)
+	if _, err := pubsub.Receive(ctx); err != nil {
+		if closeErr := pubsub.Close(); closeErr != nil {
+			return nil, fmt.Errorf(
+				"subscribe to Redis notifications: %w (close subscription: %v)",
+				err,
+				closeErr,
+			)
+		}
+		return nil, fmt.Errorf("subscribe to Redis notifications: %w", err)
+	}
+
+	return pubsub, nil
 }
 
 func (r *RedisClient) Close() error {

@@ -1,0 +1,161 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Arman9128/go-backend-engineering/internal/identity"
+	"github.com/Arman9128/go-backend-engineering/internal/task"
+)
+
+const statusClientBufferSize = 16
+
+type WebSocketHub struct {
+	mu      sync.Mutex
+	clients map[*WebSocketClient]struct{}
+}
+
+type WebSocketClient struct {
+	userID uuid.UUID
+	role   string
+	send   chan []byte
+}
+
+type taskStatusChangedPayload struct {
+	ID        int64      `json:"id"`
+	UserID    *uuid.UUID `json:"user_id"`
+	OldStatus string     `json:"old_status"`
+	NewStatus string     `json:"new_status"`
+}
+
+type taskCreatedPayload struct {
+	ID        int64      `json:"id"`
+	UserID    *uuid.UUID `json:"user_id"`
+	Name      string     `json:"name"`
+	Status    string     `json:"status"`
+	CreatedAt time.Time  `json:"created_at"`
+	Tags      []string   `json:"tags"`
+}
+
+type statusNotificationEnvelope struct {
+	EventID   int64           `json:"event_id"`
+	EventType string          `json:"event_type"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func NewWebSocketHub() *WebSocketHub {
+	return &WebSocketHub{
+		clients: make(map[*WebSocketClient]struct{}),
+	}
+}
+
+func (h *WebSocketHub) Register(user identity.User) (*WebSocketClient, error) {
+	if user.ID == uuid.Nil {
+		return nil, fmt.Errorf("register WebSocket client: valid user ID is required")
+	}
+	if user.Role != identity.RoleUser && user.Role != identity.RoleAdmin {
+		return nil, fmt.Errorf("register WebSocket client: unsupported role %q", user.Role)
+	}
+
+	client := &WebSocketClient{
+		userID: user.ID,
+		role:   user.Role,
+		send:   make(chan []byte, statusClientBufferSize),
+	}
+
+	h.mu.Lock()
+	h.clients[client] = struct{}{}
+	h.mu.Unlock()
+
+	return client, nil
+}
+
+func (h *WebSocketHub) Unregister(client *WebSocketClient) {
+	if client == nil {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if _, exists := h.clients[client]; exists {
+		delete(h.clients, client)
+		close(client.send)
+	}
+}
+
+func (c *WebSocketClient) Messages() <-chan []byte {
+	return c.send
+}
+
+func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte) error {
+	if eventID <= 0 {
+		return fmt.Errorf("broadcast task notification: event ID must be positive")
+	}
+
+	var userID *uuid.UUID
+
+	switch eventType {
+	case "task.status_changed":
+		var status taskStatusChangedPayload
+		if err := json.Unmarshal(payload, &status); err != nil {
+			return fmt.Errorf("decode task status notification: %w", err)
+		}
+		if status.ID <= 0 || status.OldStatus == "" || status.NewStatus == "" {
+			return fmt.Errorf("broadcast status notification: incomplete task status payload")
+		}
+		userID = status.UserID
+
+	case "task.created":
+		var created taskCreatedPayload
+		if err := json.Unmarshal(payload, &created); err != nil {
+			return fmt.Errorf("decode task created notification: %w", err)
+		}
+		if created.ID <= 0 ||
+			(created.UserID != nil && *created.UserID == uuid.Nil) ||
+			strings.TrimSpace(created.Name) == "" ||
+			!task.IsValidStatus(created.Status) ||
+			created.CreatedAt.IsZero() ||
+			created.Tags == nil {
+			return fmt.Errorf("broadcast task created notification: incomplete or invalid payload")
+		}
+		userID = created.UserID
+
+	default:
+		return fmt.Errorf("broadcast task notification: unsupported event type %q", eventType)
+	}
+
+	message, err := json.Marshal(statusNotificationEnvelope{
+		EventID:   eventID,
+		EventType: eventType,
+		Payload:   json.RawMessage(payload),
+	})
+	if err != nil {
+		return fmt.Errorf("encode task notification: %w", err)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for client := range h.clients {
+		if client.role != identity.RoleAdmin {
+			if userID == nil || *userID != client.userID {
+				continue
+			}
+		}
+
+		select {
+		case client.send <- message:
+		default:
+			delete(h.clients, client)
+			close(client.send)
+		}
+	}
+
+	return nil
+}

@@ -43,8 +43,13 @@ func TestPublisherPublishNextSuccess(t *testing.T) {
 	redis := &mockEventPublisher{
 		entryID: "1234567890-0",
 	}
+	notifications := &mockNotificationPublisher{}
+	combined := &mockCombinedPublisher{
+		mockEventPublisher:        redis,
+		mockNotificationPublisher: notifications,
+	}
 
-	publisher := NewPublisher(db, redis, "tasks:events")
+	publisher := NewPublisher(db, combined, "tasks:events")
 
 	mock.ExpectBegin()
 
@@ -88,6 +93,26 @@ func TestPublisherPublishNextSuccess(t *testing.T) {
 
 	if string(redis.payload) != `{"id":42}` {
 		t.Errorf("payload = %s, want %s", redis.payload, `{"id":42}`)
+	}
+
+	if !notifications.called {
+		t.Fatal("expected notification publisher to be called")
+	}
+
+	if notifications.channel != "tasks:status" {
+		t.Errorf("notification channel = %q, want tasks:status", notifications.channel)
+	}
+
+	if notifications.eventID != 42 {
+		t.Errorf("notification event ID = %d, want 42", notifications.eventID)
+	}
+
+	if notifications.eventType != "task.created" {
+		t.Errorf("notification event type = %q, want task.created", notifications.eventType)
+	}
+
+	if string(notifications.payload) != `{"id":42}` {
+		t.Errorf("notification payload = %s, want %s", notifications.payload, `{"id":42}`)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -170,6 +195,166 @@ func TestPublisherPublishNextNoEvents(t *testing.T) {
 
 	if redis.called {
 		t.Fatal("Redis Publish should not be called when there are no events")
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}
+
+type mockNotificationPublisher struct {
+	channel   string
+	eventID   int64
+	eventType string
+	payload   []byte
+	called    bool
+	err       error
+}
+
+func (m *mockNotificationPublisher) PublishNotification(
+	ctx context.Context,
+	channel string,
+	eventID int64,
+	eventType string,
+	payload []byte,
+) error {
+	m.called = true
+	m.channel = channel
+	m.eventID = eventID
+	m.eventType = eventType
+	m.payload = payload
+
+	return m.err
+}
+
+type mockCombinedPublisher struct {
+	*mockEventPublisher
+	*mockNotificationPublisher
+}
+
+func TestPublisherPublishNextNotificationError(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	notificationErr := errors.New("Pub/Sub unavailable")
+	redis := &mockEventPublisher{
+		entryID: "1234567890-0",
+	}
+	notifications := &mockNotificationPublisher{
+		err: notificationErr,
+	}
+	combined := &mockCombinedPublisher{
+		mockEventPublisher:        redis,
+		mockNotificationPublisher: notifications,
+	}
+
+	publisher := NewPublisher(db, combined, "tasks:events")
+
+	payload := []byte(`{"id":42,"user_id":"user-1","name":"Example","status":"pending"}`)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id, event_type, payload").
+		WillReturnRows(
+			sqlmock.NewRows([]string{"id", "event_type", "payload"}).
+				AddRow(int64(42), "task.created", payload),
+		)
+	mock.ExpectExec("UPDATE outbox_events").
+		WithArgs(int64(42), notificationErr.Error()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	published, err := publisher.PublishNext(context.Background())
+	if err == nil {
+		t.Fatal("expected notification publish error")
+	}
+	if !errors.Is(err, notificationErr) {
+		t.Errorf("error = %v, want wrapped %v", err, notificationErr)
+	}
+	if !published {
+		t.Fatal("expected published to be true because an event was processed")
+	}
+	if !redis.called {
+		t.Fatal("expected Redis Stream Publish to be called")
+	}
+	if !notifications.called {
+		t.Fatal("expected notification publisher to be called")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	redis := &mockEventPublisher{}
+	notifications := &mockNotificationPublisher{}
+	combined := &mockCombinedPublisher{
+		mockEventPublisher:        redis,
+		mockNotificationPublisher: notifications,
+	}
+
+	publisher := NewPublisher(db, combined, "tasks:events")
+
+	payload := []byte(`{"id":42,"user_id":"user-1","old_status":"pending","new_status":"completed"}`)
+
+	mock.ExpectBegin()
+
+	mock.ExpectQuery("SELECT id, event_type, payload").
+		WillReturnRows(
+			sqlmock.NewRows([]string{"id", "event_type", "payload"}).
+				AddRow(int64(42), "task.status_changed", payload),
+		)
+
+	mock.ExpectExec(regexp.QuoteMeta(`
+                UPDATE outbox_events
+                SET published_at = NOW(),
+                    last_error = NULL
+                WHERE id = $1
+        `)).
+		WithArgs(int64(42)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectCommit()
+
+	published, err := publisher.PublishNext(context.Background())
+	if err != nil {
+		t.Fatalf("PublishNext returned error: %v", err)
+	}
+
+	if !published {
+		t.Fatal("expected published to be true")
+	}
+
+	if !notifications.called {
+		t.Fatal("expected notification publisher to be called")
+	}
+
+	if notifications.channel != "tasks:status" {
+		t.Errorf("channel = %q, want tasks:status", notifications.channel)
+	}
+
+	if notifications.eventID != 42 {
+		t.Errorf("event ID = %d, want 42", notifications.eventID)
+	}
+
+	if notifications.eventType != "task.status_changed" {
+		t.Errorf("event type = %q, want task.status_changed", notifications.eventType)
+	}
+
+	if string(notifications.payload) != string(payload) {
+		t.Errorf("payload = %s, want %s", notifications.payload, payload)
+	}
+
+	if redis.called {
+		t.Error("Redis Streams Publish should not be called for task.status_changed")
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
