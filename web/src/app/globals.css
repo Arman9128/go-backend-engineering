@@ -1599,3 +1599,84 @@ h1 span {
     padding: 14px 16px;
   }
 }
+
+
+/* Task activity history */
+.task-activity-row > td {
+  height: auto;
+  padding: 0 20px 16px;
+  background: #fafbfd;
+  white-space: normal;
+}
+
+.task-activity-panel {
+  padding: 16px 18px;
+  border: 1px solid #edf0f5;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.task-activity-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: #3c485a;
+  font-size: 11px;
+}
+
+.task-activity-heading span {
+  color: #929daf;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.task-activity-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-activity-item {
+  padding: 11px 0;
+  border-top: 1px solid #f0f2f6;
+}
+
+.task-activity-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  color: #929daf;
+  font-size: 10px;
+}
+
+.task-activity-meta strong {
+  color: #5965d9;
+  font-weight: 650;
+}
+
+.task-activity-item p {
+  margin: 6px 0 0;
+  color: #69768a;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .task-activity-row > td {
+    padding: 0 14px 14px;
+  }
+
+  .task-activity-panel {
+    padding: 13px;
+  }
+
+  .task-activity-meta {
+    gap: 6px 10px;
+  }
+}

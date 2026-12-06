@@ -172,6 +172,27 @@ func TestPostgresStorageCompleteTaskContext(t *testing.T) {
 		t.Fatalf("complete pending task: %v", err)
 	}
 
+	activities, activityTotal, err := storage.ListActivityForAdminContext(ctx, taskData.ID, 20, 0)
+	if err != nil {
+		t.Fatalf("list task completion activity: %v", err)
+	}
+	if activityTotal != 2 || len(activities) != 2 {
+		t.Fatalf("task activity count = %d, items = %d, want 2", activityTotal, len(activities))
+	}
+	if activities[0].Action != task.ActivityStatusChanged {
+		t.Fatalf("latest activity action = %q, want %q", activities[0].Action, task.ActivityStatusChanged)
+	}
+	if activities[0].ActorID != nil {
+		t.Fatalf("system activity actor ID = %v, want nil", activities[0].ActorID)
+	}
+	if activities[0].Details["old_status"] != task.StatusPending ||
+		activities[0].Details["new_status"] != task.StatusCompleted {
+		t.Fatalf("completion activity details = %+v", activities[0].Details)
+	}
+	if activities[1].Action != task.ActivityCreated {
+		t.Fatalf("creation activity action = %q, want %q", activities[1].Action, task.ActivityCreated)
+	}
+
 	var eventCount int
 	err = db.QueryRowContext(ctx, `
 		SELECT COUNT(*)
@@ -438,6 +459,18 @@ func TestPostgresStorageSaveRollsBackWhenOutboxInsertFails(t *testing.T) {
 	if count != 0 {
 		t.Errorf("expected task to be rolled back, found %d records", count)
 	}
+
+	var activityCount int
+	if err := db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM task_activity
+		WHERE task_id = $1
+	`, taskData.ID).Scan(&activityCount); err != nil {
+		t.Fatalf("query task activity after rollback: %v", err)
+	}
+	if activityCount != 0 {
+		t.Errorf("expected task activity to be rolled back, found %d records", activityCount)
+	}
 }
 
 func TestPostgresStorageTaskOwnership(t *testing.T) {
@@ -633,6 +666,31 @@ func TestPostgresStorageTaskOwnership(t *testing.T) {
 		ctx, internalTask.ID, task.StatusCompleted,
 	); err != nil {
 		t.Fatalf("admin cannot update internal task: %v", err)
+	}
+
+	// Activity records the administrator as the actor, not the task owner.
+	if err := storage.UpdateStatusForAdminActorContext(
+		ctx, userB, taskA.ID, task.StatusFailed,
+	); err != nil {
+		t.Fatalf("admin cannot update another user's task with actor: %v", err)
+	}
+
+	activities, total, err := storage.ListActivityForAdminContext(ctx, taskA.ID, 20, 0)
+	if err != nil {
+		t.Fatalf("list admin-updated task activity: %v", err)
+	}
+	if total != 3 || len(activities) != 3 {
+		t.Fatalf("task activity count = %d, items = %d, want 3", total, len(activities))
+	}
+	if activities[0].Action != task.ActivityStatusChanged {
+		t.Fatalf("admin activity action = %q, want %q", activities[0].Action, task.ActivityStatusChanged)
+	}
+	if activities[0].ActorID == nil || *activities[0].ActorID != userB {
+		t.Fatalf("admin activity actor ID = %v, want %s", activities[0].ActorID, userB)
+	}
+	if activities[0].Details["old_status"] != task.StatusProcessing ||
+		activities[0].Details["new_status"] != task.StatusFailed {
+		t.Fatalf("admin status activity details = %+v", activities[0].Details)
 	}
 }
 
@@ -921,6 +979,35 @@ func TestPostgresStorageTaskCRUD(t *testing.T) {
 		t.Fatalf("task.updated event = %+v", updatedEvent)
 	}
 
+	activities, total, err := storage.ListActivityForUserContext(ctx, userA, taskA.ID, 20, 0)
+	if err != nil {
+		t.Fatalf("list owner task activity: %v", err)
+	}
+	if total != 2 || len(activities) != 2 {
+		t.Fatalf("owner task activity count = %d, items = %d; want 2", total, len(activities))
+	}
+	if activities[0].Action != task.ActivityUpdated ||
+		activities[0].ActorID == nil || *activities[0].ActorID != userA {
+		t.Fatalf("task update activity = %+v", activities[0])
+	}
+	nameChanges, ok := activities[0].Details["name"].(map[string]any)
+	if !ok || nameChanges["old"] != "crud-test-user-task" ||
+		nameChanges["new"] != "crud-test-updated" {
+		t.Fatalf("task update activity name details = %+v", activities[0].Details["name"])
+	}
+	if activities[1].Action != task.ActivityCreated ||
+		activities[1].ActorID == nil || *activities[1].ActorID != userA {
+		t.Fatalf("task creation activity = %+v", activities[1])
+	}
+
+	foreignActivities, foreignTotal, err := storage.ListActivityForUserContext(ctx, userB, taskA.ID, 20, 0)
+	if err != nil {
+		t.Fatalf("list foreign task activity: %v", err)
+	}
+	if foreignTotal != 0 || len(foreignActivities) != 0 {
+		t.Fatalf("foreign task activity = %d items, want none", foreignTotal)
+	}
+
 	if err := storage.UpdateForUserContext(
 		ctx, userB, taskA.ID, "unauthorized", "",
 	); !errors.Is(err, task.ErrNotFound) {
@@ -933,8 +1020,8 @@ func TestPostgresStorageTaskCRUD(t *testing.T) {
 		t.Fatalf("internal task update error = %v, want ErrNotFound", err)
 	}
 
-	if err := storage.UpdateForAdminContext(
-		ctx, internalTask.ID, "admin-updated", "admin description",
+	if err := storage.UpdateForAdminActorContext(
+		ctx, userB, internalTask.ID, "admin-updated", "admin description",
 	); err != nil {
 		t.Fatalf("admin update internal task: %v", err)
 	}
@@ -966,8 +1053,29 @@ func TestPostgresStorageTaskCRUD(t *testing.T) {
 		t.Fatalf("repeated processing task delete error = %v, want ErrNotFound", err)
 	}
 
-	if err := storage.DeleteForAdminContext(ctx, internalTask.ID); err != nil {
+	if err := storage.DeleteForAdminActorContext(ctx, userB, internalTask.ID); err != nil {
 		t.Fatalf("admin delete internal task: %v", err)
+	}
+
+	adminActivities, adminTotal, err := storage.ListActivityForAdminContext(
+		ctx, internalTask.ID, 20, 0,
+	)
+	if err != nil {
+		t.Fatalf("list deleted task activity: %v", err)
+	}
+	if adminTotal != 3 || len(adminActivities) != 3 {
+		t.Fatalf("deleted task activity count = %d, items = %d; want 3", adminTotal, len(adminActivities))
+	}
+	if adminActivities[0].Action != task.ActivityDeleted ||
+		adminActivities[0].ActorID == nil || *adminActivities[0].ActorID != userB {
+		t.Fatalf("admin delete activity = %+v", adminActivities[0])
+	}
+	if adminActivities[1].Action != task.ActivityUpdated ||
+		adminActivities[1].ActorID == nil || *adminActivities[1].ActorID != userB {
+		t.Fatalf("admin update activity = %+v", adminActivities[1])
+	}
+	if adminActivities[2].Action != task.ActivityCreated {
+		t.Fatalf("task creation activity = %+v", adminActivities[2])
 	}
 
 	var deletedPayload []byte
@@ -1209,5 +1317,18 @@ func TestPostgresStorageTaskCRUDRollsBackWhenOutboxInsertFails(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("task was deleted despite failed outbox insert: count=%d", count)
+	}
+
+	for _, id := range []int64{updateTask.ID, deleteTask.ID} {
+		activities, total, err := storage.ListActivityForAdminContext(ctx, id, 20, 0)
+		if err != nil {
+			t.Fatalf("list activity after failed CRUD operation for task %d: %v", id, err)
+		}
+		if total != 1 || len(activities) != 1 {
+			t.Fatalf("activity count after failed CRUD operation for task %d = %d, items = %d, want 1", id, total, len(activities))
+		}
+		if activities[0].Action != task.ActivityCreated {
+			t.Fatalf("activity after failed CRUD operation for task %d = %q, want %q", id, activities[0].Action, task.ActivityCreated)
+		}
 	}
 }

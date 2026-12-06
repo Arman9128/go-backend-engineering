@@ -810,3 +810,164 @@ func TestMemoryStorageTaskCRUD(t *testing.T) {
 		t.Fatalf("canceled delete error = %v, want %v", err, context.Canceled)
 	}
 }
+
+func TestMemoryStorageTaskActivityLifecycle(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+	ownerID := uuid.New()
+	adminID := uuid.New()
+
+	newTask := &task.Task{
+		UserID:      &ownerID,
+		Name:        "original",
+		Description: "original description",
+		Status:      task.StatusPending,
+		Tags:        []string{"backend"},
+	}
+	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
+		t.Fatalf("save task: %v", err)
+	}
+
+	if err := storage.UpdateForAdminActorContext(
+		ctx, adminID, newTask.ID, "updated", "updated description",
+	); err != nil {
+		t.Fatalf("admin update: %v", err)
+	}
+
+	if err := storage.UpdateStatusForAdminActorContext(
+		ctx, adminID, newTask.ID, task.StatusProcessing,
+	); err != nil {
+		t.Fatalf("admin status update: %v", err)
+	}
+
+	if err := storage.DeleteForAdminActorContext(ctx, adminID, newTask.ID); err != nil {
+		t.Fatalf("admin delete: %v", err)
+	}
+
+	userActivities, userTotal, err := storage.ListActivityForUserContext(
+		ctx, ownerID, newTask.ID, 10, 0,
+	)
+	if err != nil {
+		t.Fatalf("list user activity after deletion: %v", err)
+	}
+	if userTotal != 0 || len(userActivities) != 0 {
+		t.Fatalf("user activity after deletion = %d items, total %d; want empty", len(userActivities), userTotal)
+	}
+
+	activities, total, err := storage.ListActivityForAdminContext(ctx, newTask.ID, 10, 0)
+	if err != nil {
+		t.Fatalf("list admin activity: %v", err)
+	}
+	if total != 4 || len(activities) != 4 {
+		t.Fatalf("activity count = %d, len = %d, want 4", total, len(activities))
+	}
+
+	expectedActions := []string{
+		task.ActivityDeleted,
+		task.ActivityStatusChanged,
+		task.ActivityUpdated,
+		task.ActivityCreated,
+	}
+	for i, expected := range expectedActions {
+		if activities[i].Action != expected {
+			t.Errorf("activities[%d].Action = %q, want %q", i, activities[i].Action, expected)
+		}
+	}
+
+	if activities[0].ActorID == nil || *activities[0].ActorID != adminID {
+		t.Fatal("delete activity has incorrect actor")
+	}
+	if activities[1].ActorID == nil || *activities[1].ActorID != adminID {
+		t.Fatal("status activity has incorrect actor")
+	}
+	if activities[2].ActorID == nil || *activities[2].ActorID != adminID {
+		t.Fatal("update activity has incorrect actor")
+	}
+	if activities[3].ActorID == nil || *activities[3].ActorID != ownerID {
+		t.Fatal("create activity has incorrect actor")
+	}
+
+	nameDetails, ok := activities[2].Details["name"].(map[string]any)
+	if !ok {
+		t.Fatalf("update name details have type %T, want map[string]any", activities[2].Details["name"])
+	}
+	if nameDetails["old"] != "original" || nameDetails["new"] != "updated" {
+		t.Errorf("update name details = %v, want old=original and new=updated", nameDetails)
+	}
+
+	if activities[1].Details["old_status"] != task.StatusPending ||
+		activities[1].Details["new_status"] != task.StatusProcessing {
+		t.Errorf("status details = %v", activities[1].Details)
+	}
+
+	if activities[0].Details["name"] != "updated" ||
+		activities[0].Details["description"] != "updated description" {
+		t.Errorf("delete details = %v", activities[0].Details)
+	}
+
+	page, pageTotal, err := storage.ListActivityForAdminContext(ctx, newTask.ID, 2, 1)
+	if err != nil {
+		t.Fatalf("list activity page: %v", err)
+	}
+	if pageTotal != 4 || len(page) != 2 {
+		t.Fatalf("page total = %d, len = %d, want 4 and 2", pageTotal, len(page))
+	}
+	if page[0].Action != task.ActivityStatusChanged || page[1].Action != task.ActivityUpdated {
+		t.Fatalf("unexpected activity page: %q, %q", page[0].Action, page[1].Action)
+	}
+
+	nameDetails["old"] = "tampered"
+	tags, ok := activities[3].Details["tags"].([]string)
+	if !ok || len(tags) == 0 {
+		t.Fatalf("created activity tags have unexpected type or are empty: %T", activities[3].Details["tags"])
+	}
+	tags[0] = "tampered"
+
+	freshActivities, _, err := storage.ListActivityForAdminContext(ctx, newTask.ID, 10, 0)
+	if err != nil {
+		t.Fatalf("re-read activity after mutation: %v", err)
+	}
+	freshNameDetails := freshActivities[2].Details["name"].(map[string]any)
+	if freshNameDetails["old"] != "original" {
+		t.Errorf("stored nested name detail changed after mutation: %v", freshNameDetails["old"])
+	}
+	freshTags := freshActivities[3].Details["tags"].([]string)
+	if freshTags[0] != "backend" {
+		t.Errorf("stored activity tags changed after mutation: %v", freshTags)
+	}
+}
+
+func TestMemoryStorageCompleteTaskActivityHasNoActor(t *testing.T) {
+	storage := NewMemoryStorage()
+	newTask := &task.Task{
+		Name:   "worker-task",
+		Status: task.StatusPending,
+	}
+	if err := storage.Save(newTask); err != nil {
+		t.Fatalf("save task: %v", err)
+	}
+
+	if err := storage.CompleteTaskContext(context.Background(), newTask.ID); err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+
+	activities, total, err := storage.ListActivityForAdminContext(
+		context.Background(), newTask.ID, 10, 0,
+	)
+	if err != nil {
+		t.Fatalf("list activity: %v", err)
+	}
+	if total != 2 || len(activities) != 2 {
+		t.Fatalf("activity count = %d, len = %d, want 2", total, len(activities))
+	}
+	if activities[0].Action != task.ActivityStatusChanged {
+		t.Fatalf("latest action = %q, want %q", activities[0].Action, task.ActivityStatusChanged)
+	}
+	if activities[0].ActorID != nil {
+		t.Fatalf("worker activity actor = %v, want nil", activities[0].ActorID)
+	}
+	if activities[0].Details["old_status"] != task.StatusPending ||
+		activities[0].Details["new_status"] != task.StatusCompleted {
+		t.Errorf("worker activity details = %v", activities[0].Details)
+	}
+}

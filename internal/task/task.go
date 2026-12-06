@@ -45,6 +45,72 @@ type TaskMutationStorage interface {
 	DeleteForAdminContext(ctx context.Context, id int64) error
 }
 
+type TaskActivityStorage interface {
+	ListActivityForUserContext(ctx context.Context, userID uuid.UUID, taskID int64, limit, offset int) ([]Activity, int, error)
+	ListActivityForAdminContext(ctx context.Context, taskID int64, limit, offset int) ([]Activity, int, error)
+}
+
+func (s *Service) ListUserTaskActivity(
+	ctx context.Context,
+	userID uuid.UUID,
+	taskID int64,
+	limit, offset int,
+) ([]Activity, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if userID == uuid.Nil || taskID <= 0 {
+		return nil, 0, fmt.Errorf("list user task activity: invalid user or task ID")
+	}
+	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list user task activity: invalid pagination")
+	}
+
+	storage, ok := s.storage.(TaskActivityStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("list user task activity: storage does not support activity listing")
+	}
+
+	items, total, err := storage.ListActivityForUserContext(ctx, userID, taskID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list activity for task %d: %w", taskID, err)
+	}
+	return items, total, nil
+}
+
+func (s *Service) ListAnyTaskActivity(
+	ctx context.Context,
+	taskID int64,
+	limit, offset int,
+) ([]Activity, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if taskID <= 0 {
+		return nil, 0, fmt.Errorf("list task activity: invalid task ID")
+	}
+	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list task activity: invalid pagination")
+	}
+
+	storage, ok := s.storage.(TaskActivityStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("list task activity: storage does not support activity listing")
+	}
+
+	items, total, err := storage.ListActivityForAdminContext(ctx, taskID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list activity for task %d: %w", taskID, err)
+	}
+	return items, total, nil
+}
+
+type TaskActorMutationStorage interface {
+	UpdateStatusForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64, status string) error
+	UpdateForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64, name, description string) error
+	DeleteForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64) error
+}
+
 type Service struct {
 	Name    string
 	storage Storage
@@ -355,6 +421,82 @@ func (s *Service) DeleteAnyTask(ctx context.Context, id int64) error {
 		return fmt.Errorf("delete task: storage does not support task mutations")
 	}
 	if err := storage.DeleteForAdminContext(ctx, id); err != nil {
+		return fmt.Errorf("delete task %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) UpdateAnyTaskStatusByActor(
+	ctx context.Context,
+	actorID uuid.UUID,
+	id int64,
+	status string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if actorID == uuid.Nil || id <= 0 {
+		return fmt.Errorf("update task status: invalid actor or task ID")
+	}
+	if !IsValidStatus(status) {
+		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
+	}
+
+	storage, ok := s.storage.(TaskActorMutationStorage)
+	if !ok {
+		return fmt.Errorf("update task status: storage does not support actor-aware mutations")
+	}
+	if err := storage.UpdateStatusForAdminActorContext(ctx, actorID, id, status); err != nil {
+		return fmt.Errorf("update task %d status: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) UpdateAnyTaskByActor(
+	ctx context.Context,
+	actorID uuid.UUID,
+	id int64,
+	name, description string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if actorID == uuid.Nil || id <= 0 {
+		return fmt.Errorf("update task: invalid actor or task ID")
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("update task: task name cannot be empty")
+	}
+
+	storage, ok := s.storage.(TaskActorMutationStorage)
+	if !ok {
+		return fmt.Errorf("update task: storage does not support actor-aware mutations")
+	}
+	if err := storage.UpdateForAdminActorContext(ctx, actorID, id, name, strings.TrimSpace(description)); err != nil {
+		return fmt.Errorf("update task %d: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Service) DeleteAnyTaskByActor(
+	ctx context.Context,
+	actorID uuid.UUID,
+	id int64,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if actorID == uuid.Nil || id <= 0 {
+		return fmt.Errorf("delete task: invalid actor or task ID")
+	}
+
+	storage, ok := s.storage.(TaskActorMutationStorage)
+	if !ok {
+		return fmt.Errorf("delete task: storage does not support actor-aware mutations")
+	}
+	if err := storage.DeleteForAdminActorContext(ctx, actorID, id); err != nil {
 		return fmt.Errorf("delete task %d: %w", id, err)
 	}
 	return nil

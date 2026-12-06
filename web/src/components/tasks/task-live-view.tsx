@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 
 type TaskStatus = "pending" | "processing" | "completed" | "failed" | "rejected";
@@ -20,6 +20,62 @@ type TaskListResponse = {
   limit: number;
   offset: number;
 };
+
+type TaskActivity = {
+  id: number;
+  task_id: number;
+  actor_id: string | null;
+  action: "created" | "updated" | "status_changed" | "deleted";
+  details: Record<string, unknown>;
+  created_at: string;
+};
+
+type TaskActivityListResponse = {
+  items: TaskActivity[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+const ACTIVITY_PAGE_SIZE = 10;
+
+function activityDescription(activity: TaskActivity): string {
+  const details = activity.details;
+  const value = (key: string): string =>
+    typeof details[key] === "string" ? details[key] as string : "";
+
+  switch (activity.action) {
+    case "created":
+      return `Created task "${value("name")}".`;
+    case "updated": {
+      const changes: string[] = [];
+
+      for (const field of ["name", "description"]) {
+        const change = details[field];
+
+        if (typeof change !== "object" || change === null) continue;
+
+        const values = change as Record<string, unknown>;
+        const oldValue = typeof values.old === "string" ? values.old : "";
+        const newValue = typeof values.new === "string" ? values.new : "";
+
+        if (oldValue !== newValue) {
+          changes.push(
+            field === "name"
+              ? `Name: "${oldValue}" → "${newValue}"`
+              : "Description updated",
+          );
+        }
+      }
+
+      return changes.length > 0 ? changes.join(" · ") : "Task updated.";
+    }
+    case "status_changed":
+      return `Status changed: ${value("old_status")} → ${value("new_status")}.`;
+    case "deleted":
+      return `Deleted task "${value("name")}".`;
+  }
+}
 
 type TaskStatusChangedEvent = {
   event_id: number;
@@ -208,6 +264,52 @@ export default function TaskLiveView({
   const [editDescription, setEditDescription] = useState("");
   const [busyTaskID, setBusyTaskID] = useState<number | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const [activityTaskID, setActivityTaskID] = useState<number | null>(null);
+  const [activityItems, setActivityItems] = useState<TaskActivity[]>([]);
+  const [activityTotal, setActivityTotal] = useState(0);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+
+  async function loadTaskActivity(taskID: number) {
+    setActivityTaskID(taskID);
+    setActivityItems([]);
+    setActivityTotal(0);
+    setActivityError(null);
+    setActivityLoading(true);
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${taskID}/activity?limit=${ACTIVITY_PAGE_SIZE}&offset=0`,
+        { cache: "no-store" },
+      );
+
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+
+      if (!response.ok) {
+        setActivityError(`Unable to load activity (${response.status}).`);
+        return;
+      }
+
+      const data = (await response.json()) as TaskActivityListResponse;
+      setActivityItems(data.items);
+      setActivityTotal(data.total);
+    } catch {
+      setActivityError("Network error. Please try again.");
+    } finally {
+      setActivityLoading(false);
+    }
+  }
+
+  function closeTaskActivity() {
+    setActivityTaskID(null);
+    setActivityItems([]);
+    setActivityTotal(0);
+    setActivityError(null);
+    setActivityLoading(false);
+  }
 
   function changePage(nextPage: number) {
     const totalPages = Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE));
@@ -648,7 +750,8 @@ export default function TaskLiveView({
                   const isBusy = busyTaskID === task.id;
 
                   return (
-                    <tr key={task.id}>
+                    <Fragment key={task.id}>
+                    <tr>
                       <td>
                         {isEditing ? (
                           <div className="task-edit-form">
@@ -695,6 +798,20 @@ export default function TaskLiveView({
                       </td>
                       <td>
                         <div className="task-actions">
+                          <button
+                            type="button"
+                            className="task-action-button secondary"
+                            onClick={() =>
+                              activityTaskID === task.id
+                                ? closeTaskActivity()
+                                : void loadTaskActivity(task.id)
+                            }
+                            aria-expanded={activityTaskID === task.id}
+                            aria-controls={`task-activity-${task.id}`}
+                            disabled={activityLoading && activityTaskID === task.id}
+                          >
+                            {activityTaskID === task.id ? "Hide activity" : "Activity"}
+                          </button>
                           {isEditing && task.status === "pending" ? (
                             <>
                               <button
@@ -737,6 +854,60 @@ export default function TaskLiveView({
                         </div>
                       </td>
                     </tr>
+                    {activityTaskID === task.id && (
+                      <tr key={`${task.id}-activity`} className="task-activity-row">
+                        <td colSpan={5}>
+                          <div
+                            id={`task-activity-${task.id}`}
+                            className="task-activity-panel"
+                          >
+                            <div className="task-activity-heading">
+                              <strong>Activity history</strong>
+                              <span>{activityTotal} events</span>
+                            </div>
+
+                            {activityLoading ? (
+                              <p className="muted-text">Loading activity…</p>
+                            ) : activityError ? (
+                              <p className="task-mutation-error">{activityError}</p>
+                            ) : activityItems.length === 0 ? (
+                              <p className="muted-text">No activity recorded yet.</p>
+                            ) : (
+                              <ul className="task-activity-list">
+                                {activityItems.map((activity) => (
+                                  <li key={activity.id} className="task-activity-item">
+                                    <div className="task-activity-meta">
+                                      <strong>
+                                        {activity.action === "created" ? "Created" :
+                                          activity.action === "updated" ? "Updated" :
+                                          activity.action === "status_changed" ? "Status changed" :
+                                          "Deleted"}
+                                      </strong>
+                                      <span>
+                                        {activity.actor_id
+                                          ? `User · ${activity.actor_id.slice(0, 8)}`
+                                          : "System"}
+                                      </span>
+                                      <time dateTime={activity.created_at}>
+                                        {new Intl.DateTimeFormat("en-US", {
+                                          month: "short",
+                                          day: "2-digit",
+                                          year: "numeric",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        }).format(new Date(activity.created_at))}
+                                      </time>
+                                    </div>
+                                    <p>{activityDescription(activity)}</p>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })
               )}

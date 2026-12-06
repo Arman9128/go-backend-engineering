@@ -36,6 +36,18 @@ type taskListResponse struct {
 	Offset int            `json:"offset"`
 }
 
+type taskActivityService interface {
+	ListUserTaskActivity(ctx context.Context, userID uuid.UUID, taskID int64, limit, offset int) ([]task.Activity, int, error)
+	ListAnyTaskActivity(ctx context.Context, taskID int64, limit, offset int) ([]task.Activity, int, error)
+}
+
+type taskActivityListResponse struct {
+	Items  []task.Activity `json:"items"`
+	Total  int             `json:"total"`
+	Limit  int             `json:"limit"`
+	Offset int             `json:"offset"`
+}
+
 func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler {
 	service, ok := h.taskService.(OwnedTaskService)
 	if !ok || identityHandler == nil {
@@ -61,6 +73,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	})))
 	mux.Handle("GET /tasks/{id}", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.getOwnedTaskByID(w, r, service)
+	})))
+	mux.Handle("GET /tasks/{id}/activity", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.listOwnedTaskActivity(w, r, service)
 	})))
 	mux.Handle("PATCH /tasks/{id}/status", validateOrigin(
 		identityHandler.allowedOrigin,
@@ -237,6 +252,63 @@ func (h *Handler) listOwnedTasks(w http.ResponseWriter, r *http.Request, service
 	})
 }
 
+func (h *Handler) listOwnedTaskActivity(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+		return
+	}
+
+	limit, offset, ok := parseTaskListPagination(r)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid pagination parameters"})
+		return
+	}
+
+	activityService, ok := service.(taskActivityService)
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "task activity service temporarily unavailable"})
+		return
+	}
+
+	var (
+		items []task.Activity
+		total int
+	)
+
+	if user.Role == identity.RoleAdmin {
+		items, total, err = activityService.ListAnyTaskActivity(r.Context(), id, limit, offset)
+	} else {
+		items, total, err = activityService.ListUserTaskActivity(r.Context(), user.ID, id, limit, offset)
+	}
+
+	if err != nil {
+		if errors.Is(err, task.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
+			return
+		}
+
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list task activity"})
+		return
+	}
+
+	if items == nil {
+		items = make([]task.Activity, 0)
+	}
+
+	writeJSON(w, http.StatusOK, taskActivityListResponse{
+		Items:  items,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
+}
+
 func (h *Handler) getOwnedTaskByID(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
 	user, ok := authenticatedTaskUser(w, r)
 	if !ok {
@@ -310,7 +382,13 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 	}
 
 	if user.Role == identity.RoleAdmin {
-		err = service.UpdateAnyTask(r.Context(), id, request.Name, request.Description)
+		if actorService, ok := service.(interface {
+			UpdateAnyTaskByActor(context.Context, uuid.UUID, int64, string, string) error
+		}); ok {
+			err = actorService.UpdateAnyTaskByActor(r.Context(), user.ID, id, request.Name, request.Description)
+		} else {
+			err = service.UpdateAnyTask(r.Context(), id, request.Name, request.Description)
+		}
 	} else {
 		err = service.UpdateUserTask(r.Context(), user.ID, id, request.Name, request.Description)
 	}
@@ -343,7 +421,13 @@ func (h *Handler) deleteOwnedTask(w http.ResponseWriter, r *http.Request, servic
 	}
 
 	if user.Role == identity.RoleAdmin {
-		err = service.DeleteAnyTask(r.Context(), id)
+		if actorService, ok := service.(interface {
+			DeleteAnyTaskByActor(context.Context, uuid.UUID, int64) error
+		}); ok {
+			err = actorService.DeleteAnyTaskByActor(r.Context(), user.ID, id)
+		} else {
+			err = service.DeleteAnyTask(r.Context(), id)
+		}
 	} else {
 		err = service.DeleteUserTask(r.Context(), user.ID, id)
 	}
@@ -404,7 +488,13 @@ func (h *Handler) updateOwnedTaskStatus(w http.ResponseWriter, r *http.Request, 
 	}
 
 	if user.Role == identity.RoleAdmin {
-		err = service.UpdateAnyTaskStatus(r.Context(), id, request.Status)
+		if actorService, ok := service.(interface {
+			UpdateAnyTaskStatusByActor(context.Context, uuid.UUID, int64, string) error
+		}); ok {
+			err = actorService.UpdateAnyTaskStatusByActor(r.Context(), user.ID, id, request.Status)
+		} else {
+			err = service.UpdateAnyTaskStatus(r.Context(), id, request.Status)
+		}
 	} else {
 		err = service.UpdateUserTaskStatus(r.Context(), user.ID, id, request.Status)
 	}

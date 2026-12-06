@@ -23,6 +23,22 @@ type Task struct {
 	Tags        []string
 }
 
+type Activity struct {
+	ID        int64          `json:"id"`
+	TaskID    int64          `json:"task_id"`
+	ActorID   *uuid.UUID     `json:"actor_id"`
+	Action    string         `json:"action"`
+	Details   map[string]any `json:"details"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+const (
+	ActivityCreated       = "created"
+	ActivityUpdated       = "updated"
+	ActivityStatusChanged = "status_changed"
+	ActivityDeleted       = "deleted"
+)
+
 const (
 	StatusPending    = "pending"
 	StatusProcessing = "processing"

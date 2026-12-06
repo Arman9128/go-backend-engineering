@@ -45,6 +45,15 @@ type mockOwnedTaskService struct {
 	listItems                []task.Task
 	listTotal                int
 	listErr                  error
+	activityUserCalls        int
+	activityAdminCalls       int
+	activityUserID           uuid.UUID
+	activityTaskID           int64
+	activityLimit            int
+	activityOffset           int
+	activityItems            []task.Activity
+	activityTotal            int
+	activityErr              error
 }
 
 func newMockOwnedTaskService() *mockOwnedTaskService {
@@ -179,6 +188,32 @@ func (m *mockOwnedTaskService) DeleteAnyTask(
 	m.mutationDeleteAdminCalls++
 	m.updatedID = id
 	return m.updateErr
+}
+
+func (m *mockOwnedTaskService) ListUserTaskActivity(
+	ctx context.Context,
+	userID uuid.UUID,
+	taskID int64,
+	limit, offset int,
+) ([]task.Activity, int, error) {
+	m.activityUserCalls++
+	m.activityUserID = userID
+	m.activityTaskID = taskID
+	m.activityLimit = limit
+	m.activityOffset = offset
+	return m.activityItems, m.activityTotal, m.activityErr
+}
+
+func (m *mockOwnedTaskService) ListAnyTaskActivity(
+	ctx context.Context,
+	taskID int64,
+	limit, offset int,
+) ([]task.Activity, int, error) {
+	m.activityAdminCalls++
+	m.activityTaskID = taskID
+	m.activityLimit = limit
+	m.activityOffset = offset
+	return m.activityItems, m.activityTotal, m.activityErr
 }
 
 func newProtectedTestHandler(
@@ -879,5 +914,183 @@ func TestProtectedListTasksPropagatesServiceError(t *testing.T) {
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("expected status 500, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestProtectedListTaskActivityUsesOwnerFilterAndPagination(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.activityItems = []task.Activity{
+		{
+			ID:      9,
+			TaskID:  125,
+			Action:  task.ActivityUpdated,
+			Details: map[string]any{"name": "updated-task"},
+		},
+	}
+	service.activityTotal = 4
+
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks/125/activity?limit=5&offset=2", nil)
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.activityUserCalls != 1 || service.activityAdminCalls != 0 {
+		t.Fatalf("activity calls: user=%d admin=%d, want user=1 admin=0",
+			service.activityUserCalls, service.activityAdminCalls)
+	}
+	if service.activityUserID != identityService.user.ID {
+		t.Errorf("activity user ID = %s, want %s", service.activityUserID, identityService.user.ID)
+	}
+	if service.activityTaskID != 125 || service.activityLimit != 5 || service.activityOffset != 2 {
+		t.Errorf("activity query = task:%d limit:%d offset:%d, want 125, 5, 2",
+			service.activityTaskID, service.activityLimit, service.activityOffset)
+	}
+
+	var response struct {
+		Items  []task.Activity `json:"items"`
+		Total  int             `json:"total"`
+		Limit  int             `json:"limit"`
+		Offset int             `json:"offset"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(response.Items) != 1 || response.Items[0].ID != 9 {
+		t.Errorf("response items = %+v, want activity 9", response.Items)
+	}
+	if response.Total != 4 || response.Limit != 5 || response.Offset != 2 {
+		t.Errorf("response pagination = total:%d limit:%d offset:%d, want 4, 5, 2",
+			response.Total, response.Limit, response.Offset)
+	}
+}
+
+func TestProtectedAdminCanListAnyTaskActivity(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.activityTotal = 3
+
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks/125/activity", nil)
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.activityAdminCalls != 1 || service.activityUserCalls != 0 {
+		t.Fatalf("activity calls: user=%d admin=%d, want user=0 admin=1",
+			service.activityUserCalls, service.activityAdminCalls)
+	}
+	if service.activityTaskID != 125 || service.activityLimit != 20 || service.activityOffset != 0 {
+		t.Errorf("activity query = task:%d limit:%d offset:%d, want 125, 20, 0",
+			service.activityTaskID, service.activityLimit, service.activityOffset)
+	}
+}
+
+func TestProtectedListTaskActivityRejectsInvalidRequests(t *testing.T) {
+	testCases := []struct {
+		name string
+		path string
+	}{
+		{name: "invalid task ID", path: "/tasks/not-a-number/activity"},
+		{name: "zero task ID", path: "/tasks/0/activity"},
+		{name: "zero limit", path: "/tasks/125/activity?limit=0"},
+		{name: "negative offset", path: "/tasks/125/activity?offset=-1"},
+		{name: "duplicate limit", path: "/tasks/125/activity?limit=5&limit=10"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			addSessionCookie(request)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if service.activityUserCalls != 0 || service.activityAdminCalls != 0 {
+				t.Error("activity service must not be called for an invalid request")
+			}
+		})
+	}
+}
+
+func TestProtectedListTaskActivityRequiresAuthentication(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks/125/activity", nil)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status 401, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if identityService.authenticateCalls != 0 {
+		t.Error("identity service must not authenticate without a session cookie")
+	}
+	if service.activityUserCalls != 0 || service.activityAdminCalls != 0 {
+		t.Error("activity service must not be called without authentication")
+	}
+}
+
+func TestProtectedListTaskActivityMapsServiceErrors(t *testing.T) {
+	testCases := []struct {
+		name           string
+		serviceErr     error
+		expectedStatus int
+	}{
+		{name: "not found", serviceErr: task.ErrNotFound, expectedStatus: http.StatusNotFound},
+		{name: "unexpected error", serviceErr: errors.New("database unavailable"), expectedStatus: http.StatusInternalServerError},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			service.activityErr = tc.serviceErr
+			handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			request := httptest.NewRequest(http.MethodGet, "/tasks/125/activity", nil)
+			addSessionCookie(request)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != tc.expectedStatus {
+				t.Fatalf("expected status %d, got %d: %s",
+					tc.expectedStatus, recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestProtectedListTaskActivityReturnsEmptyArray(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/tasks/125/activity", nil)
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"items":[]`) {
+		t.Errorf("expected empty items array, got: %s", recorder.Body.String())
 	}
 }
