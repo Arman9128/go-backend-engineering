@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 
 type TaskStatus = "pending" | "processing" | "completed" | "failed" | "rejected";
@@ -67,6 +67,8 @@ type TaskEvent =
   | TaskDeletedEvent;
 
 type ConnectionState = "connecting" | "connected" | "syncing" | "reconnecting";
+
+const TASKS_PAGE_SIZE = 20;
 
 const validStatuses: TaskStatus[] = [
   "pending",
@@ -198,12 +200,25 @@ export default function TaskLiveView({
   const router = useRouter();
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
+  const [currentPage, setCurrentPage] = useState(1);
+  const currentPageRef = useRef(1);
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [editingTaskID, setEditingTaskID] = useState<number | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [busyTaskID, setBusyTaskID] = useState<number | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+
+  function changePage(nextPage: number) {
+    const totalPages = Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE));
+    const page = Math.min(Math.max(nextPage, 1), totalPages);
+
+    if (page === currentPageRef.current) return;
+
+    currentPageRef.current = page;
+    setCurrentPage(page);
+    window.dispatchEvent(new Event("tasks:refresh"));
+  }
 
   function startEditing(task: TaskItem) {
     setEditingTaskID(task.id);
@@ -330,6 +345,12 @@ export default function TaskLiveView({
     let knownTaskIDs = new Set<number>();
     let syncController: AbortController | null = null;
 
+    function requestReconcile() {
+      syncing = true;
+      bufferedEvents = [];
+      void reconcile();
+    }
+
     function applyEvent(event: TaskEvent) {
       if (processedEventIDs.has(event.event_id)) return;
 
@@ -339,11 +360,11 @@ export default function TaskLiveView({
         if (knownTaskIDs.has(event.payload.id)) return;
 
         knownTaskIDs.add(event.payload.id);
-        setTasks((current) => [event.payload, ...current].slice(0, 20));
-        setTotal((current) => current + 1);
 
         if (syncing) {
           refreshAfterSync = true;
+        } else {
+          requestReconcile();
         }
 
         return;
@@ -371,9 +392,7 @@ export default function TaskLiveView({
         if (syncing) {
           refreshAfterSync = true;
         } else {
-          syncing = true;
-          bufferedEvents = [];
-          void reconcile();
+          requestReconcile();
         }
 
         return;
@@ -393,10 +412,14 @@ export default function TaskLiveView({
       syncController = new AbortController();
 
       try {
-        const response = await fetch("/api/tasks?limit=20&offset=0", {
-          cache: "no-store",
-          signal: syncController.signal,
-        });
+        const offset = (currentPageRef.current - 1) * TASKS_PAGE_SIZE;
+        const response = await fetch(
+          `/api/tasks?limit=${TASKS_PAGE_SIZE}&offset=${offset}`,
+          {
+            cache: "no-store",
+            signal: syncController.signal,
+          },
+        );
 
         if (response.status === 401) {
           router.replace("/login");
@@ -411,8 +434,17 @@ export default function TaskLiveView({
 
         if (!active || socket?.readyState !== WebSocket.OPEN) return;
 
-        setTasks(data.items);
         setTotal(data.total);
+        const lastPage = Math.max(1, Math.ceil(data.total / TASKS_PAGE_SIZE));
+
+        if (currentPageRef.current > lastPage) {
+          currentPageRef.current = lastPage;
+          setCurrentPage(lastPage);
+          void reconcile();
+          return;
+        }
+
+        setTasks(data.items);
         knownTaskIDs = new Set(data.items.map((task) => task.id));
 
         const eventsToApply = bufferedEvents;
@@ -444,9 +476,7 @@ export default function TaskLiveView({
     const handleTasksRefresh = () => {
       if (socket?.readyState !== WebSocket.OPEN) return;
 
-      syncing = true;
-      bufferedEvents = [];
-      void reconcile();
+      requestReconcile();
     };
 
     window.addEventListener("tasks:refresh", handleTasksRefresh);
@@ -712,6 +742,31 @@ export default function TaskLiveView({
               )}
             </tbody>
           </table>
+        </div>
+        <div className="tasks-pagination" aria-label="Task pagination">
+          <span>
+            Page {currentPage} of {Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE))}
+          </span>
+          <div className="tasks-pagination-actions">
+            <button
+              type="button"
+              className="task-action-button secondary"
+              onClick={() => changePage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              aria-label="Previous page"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              className="task-action-button secondary"
+              onClick={() => changePage(currentPage + 1)}
+              disabled={currentPage >= Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE))}
+              aria-label="Next page"
+            >
+              Next
+            </button>
+          </div>
         </div>
       </section>
     </>
