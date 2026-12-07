@@ -15,23 +15,49 @@ import (
 type MemoryStorage struct {
 	mu             sync.RWMutex
 	tasks          map[int64]*task.Task
+	boards         map[int64]*task.Board
 	activities     []task.Activity
 	nextID         int64
+	nextBoardID    int64
 	nextActivityID int64
 }
 
 var (
 	_ task.TaskActivityStorage      = (*MemoryStorage)(nil)
 	_ task.TaskActorMutationStorage = (*MemoryStorage)(nil)
+	_ task.BoardStorage             = (*MemoryStorage)(nil)
 )
 
 func NewMemoryStorage() *MemoryStorage {
 	return &MemoryStorage{
 		tasks:          make(map[int64]*task.Task),
+		boards:         make(map[int64]*task.Board),
 		activities:     make([]task.Activity, 0),
 		nextID:         1,
+		nextBoardID:    1,
 		nextActivityID: 1,
 	}
+}
+
+func (m *MemoryStorage) ensureDefaultBoardLocked(userID uuid.UUID) int64 {
+	for id, board := range m.boards {
+		if board.UserID == userID && board.IsDefault {
+			return id
+		}
+	}
+
+	now := time.Now().UTC()
+	board := &task.Board{
+		ID:        m.nextBoardID,
+		UserID:    userID,
+		Name:      "My Board",
+		IsDefault: true,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	m.boards[board.ID] = board
+	m.nextBoardID++
+	return board.ID
 }
 
 func (m *MemoryStorage) recordActivityLocked(
@@ -72,6 +98,10 @@ func (m *MemoryStorage) saveTaskLocked(taskData *task.Task, actorID *uuid.UUID) 
 		taskCopy.UserID = &userID
 	}
 	taskCopy.Tags = append([]string(nil), taskData.Tags...)
+	if taskData.BoardID != nil {
+		boardID := *taskData.BoardID
+		taskCopy.BoardID = &boardID
+	}
 	m.tasks[taskData.ID] = &taskCopy
 
 	m.recordActivityLocked(taskData.ID, actorID, task.ActivityCreated, map[string]any{
@@ -112,6 +142,17 @@ func (m *MemoryStorage) SaveForUserContext(ctx context.Context, taskData *task.T
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
+	if taskData.BoardID == nil {
+		boardID := m.ensureDefaultBoardLocked(*taskData.UserID)
+		taskData.BoardID = &boardID
+	} else {
+		board, ok := m.boards[*taskData.BoardID]
+		if !ok || board.UserID != *taskData.UserID {
+			return task.ErrBoardNotFound
+		}
+	}
+
 	return m.saveTaskLocked(taskData, taskData.UserID)
 }
 
@@ -406,6 +447,10 @@ func (m *MemoryStorage) listTasks(
 			ownerID := *taskData.UserID
 			taskCopy.UserID = &ownerID
 		}
+		if taskData.BoardID != nil {
+			boardID := *taskData.BoardID
+			taskCopy.BoardID = &boardID
+		}
 		if taskData.Tags != nil {
 			taskCopy.Tags = append([]string(nil), taskData.Tags...)
 		}
@@ -572,6 +617,10 @@ func (m *MemoryStorage) GetByIDContext(ctx context.Context, id int64) (task.Task
 		userID := *taskData.UserID
 		taskCopy.UserID = &userID
 	}
+	if taskData.BoardID != nil {
+		boardID := *taskData.BoardID
+		taskCopy.BoardID = &boardID
+	}
 
 	if taskData.Tags != nil {
 		taskCopy.Tags = make([]string, len(taskData.Tags))
@@ -638,4 +687,192 @@ func (m *MemoryStorage) CompleteTaskContext(ctx context.Context, id int64) error
 	})
 
 	return nil
+}
+
+func (m *MemoryStorage) CreateBoardForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	name string,
+) (task.Board, error) {
+	if err := ctx.Err(); err != nil {
+		return task.Board{}, err
+	}
+	if userID == uuid.Nil || name == "" {
+		return task.Board{}, fmt.Errorf("create board: invalid user ID or name")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return task.Board{}, err
+	}
+
+	now := time.Now().UTC()
+	board := task.Board{
+		ID:        m.nextBoardID,
+		UserID:    userID,
+		Name:      name,
+		IsDefault: false,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	m.boards[board.ID] = &board
+	m.nextBoardID++
+
+	return board, nil
+}
+
+func (m *MemoryStorage) ListBoardsForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+) ([]task.Board, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if userID == uuid.Nil {
+		return nil, fmt.Errorf("list user boards: invalid user ID")
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	items := make([]task.Board, 0)
+	for _, board := range m.boards {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if board.UserID == userID {
+			items = append(items, *board)
+		}
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+
+	return items, nil
+}
+
+func (m *MemoryStorage) ListBoardsForAdminContext(
+	ctx context.Context,
+) ([]task.Board, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	items := make([]task.Board, 0, len(m.boards))
+	for _, board := range m.boards {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		items = append(items, *board)
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+
+	return items, nil
+}
+
+func (m *MemoryStorage) ListTasksForUserBoardContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	return m.listBoardTasks(ctx, &userID, boardID, limit, offset)
+}
+
+func (m *MemoryStorage) ListTasksForAdminBoardContext(
+	ctx context.Context,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	return m.listBoardTasks(ctx, nil, boardID, limit, offset)
+}
+
+func (m *MemoryStorage) listBoardTasks(
+	ctx context.Context,
+	userID *uuid.UUID,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if boardID < 1 {
+		return nil, 0, fmt.Errorf("list board tasks: invalid board ID")
+	}
+	if limit < 1 || limit > task.MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list board tasks: invalid pagination")
+	}
+	if userID != nil && *userID == uuid.Nil {
+		return nil, 0, fmt.Errorf("list user board tasks: invalid user ID")
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	board, exists := m.boards[boardID]
+	if !exists || (userID != nil && board.UserID != *userID) {
+		return nil, 0, task.ErrBoardNotFound
+	}
+
+	items := make([]task.Task, 0)
+	for _, taskData := range m.tasks {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if taskData.BoardID == nil || *taskData.BoardID != boardID {
+			continue
+		}
+		if userID != nil &&
+			(taskData.UserID == nil || *taskData.UserID != *userID) {
+			continue
+		}
+
+		taskCopy := *taskData
+		if taskData.UserID != nil {
+			ownerID := *taskData.UserID
+			taskCopy.UserID = &ownerID
+		}
+		if taskData.BoardID != nil {
+			boardIDCopy := *taskData.BoardID
+			taskCopy.BoardID = &boardIDCopy
+		}
+		if taskData.Tags != nil {
+			taskCopy.Tags = append([]string(nil), taskData.Tags...)
+		}
+		items = append(items, taskCopy)
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+
+	total := len(items)
+	if offset >= total {
+		return []task.Task{}, total, nil
+	}
+
+	end := total
+	if limit < total-offset {
+		end = offset + limit
+	}
+
+	return items[offset:end], total, nil
 }

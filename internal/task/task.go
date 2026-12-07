@@ -38,6 +38,14 @@ type TaskListStorage interface {
 	ListForAdminContext(ctx context.Context, limit, offset int) ([]Task, int, error)
 }
 
+type BoardStorage interface {
+	CreateBoardForUserContext(ctx context.Context, userID uuid.UUID, name string) (Board, error)
+	ListBoardsForUserContext(ctx context.Context, userID uuid.UUID) ([]Board, error)
+	ListBoardsForAdminContext(ctx context.Context) ([]Board, error)
+	ListTasksForUserBoardContext(ctx context.Context, userID uuid.UUID, boardID int64, limit, offset int) ([]Task, int, error)
+	ListTasksForAdminBoardContext(ctx context.Context, boardID int64, limit, offset int) ([]Task, int, error)
+}
+
 type TaskMutationStorage interface {
 	UpdateForUserContext(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
 	UpdateForAdminContext(ctx context.Context, id int64, name, description string) error
@@ -168,6 +176,17 @@ func (s *Service) SubmitUserTaskWithDetails(
 	description string,
 	tags []string,
 ) (*Task, error) {
+	return s.SubmitUserTaskWithDetailsInBoard(ctx, userID, nil, taskName, description, tags)
+}
+
+func (s *Service) SubmitUserTaskWithDetailsInBoard(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID *int64,
+	taskName string,
+	description string,
+	tags []string,
+) (*Task, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -177,6 +196,9 @@ func (s *Service) SubmitUserTaskWithDetails(
 	}
 	if userID == uuid.Nil {
 		return nil, fmt.Errorf("submit user task: invalid user ID")
+	}
+	if boardID != nil && *boardID <= 0 {
+		return nil, fmt.Errorf("submit user task: invalid board ID")
 	}
 
 	storage, ok := s.storage.(OwnedTaskStorage)
@@ -192,6 +214,10 @@ func (s *Service) SubmitUserTaskWithDetails(
 		Status:      StatusPending,
 		CreatedAt:   time.Now().UTC(),
 		Tags:        append([]string(nil), tags...),
+	}
+	if boardID != nil {
+		boardIDCopy := *boardID
+		newTask.BoardID = &boardIDCopy
 	}
 
 	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
@@ -284,6 +310,126 @@ func (s *Service) ListAnyTasks(
 	items, total, err := storage.ListForAdminContext(ctx, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list tasks: %w", err)
+	}
+	return items, total, nil
+}
+
+func (s *Service) CreateUserBoard(ctx context.Context, userID uuid.UUID, name string) (Board, error) {
+	if err := ctx.Err(); err != nil {
+		return Board{}, err
+	}
+	if userID == uuid.Nil {
+		return Board{}, fmt.Errorf("create user board: invalid user ID")
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Board{}, fmt.Errorf("create user board: board name cannot be empty")
+	}
+	if len(name) > 100 {
+		return Board{}, fmt.Errorf("create user board: board name exceeds 100 characters")
+	}
+
+	storage, ok := s.storage.(BoardStorage)
+	if !ok {
+		return Board{}, fmt.Errorf("create user board: storage does not support board creation")
+	}
+
+	board, err := storage.CreateBoardForUserContext(ctx, userID, name)
+	if err != nil {
+		return Board{}, fmt.Errorf("create user board: %w", err)
+	}
+	return board, nil
+}
+
+func (s *Service) ListUserBoards(ctx context.Context, userID uuid.UUID) ([]Board, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if userID == uuid.Nil {
+		return nil, fmt.Errorf("list user boards: invalid user ID")
+	}
+
+	storage, ok := s.storage.(BoardStorage)
+	if !ok {
+		return nil, fmt.Errorf("list user boards: storage does not support board listing")
+	}
+
+	boards, err := storage.ListBoardsForUserContext(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user boards: %w", err)
+	}
+	return boards, nil
+}
+
+func (s *Service) ListAnyBoards(ctx context.Context) ([]Board, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	storage, ok := s.storage.(BoardStorage)
+	if !ok {
+		return nil, fmt.Errorf("list boards: storage does not support board listing")
+	}
+
+	boards, err := storage.ListBoardsForAdminContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list boards: %w", err)
+	}
+	return boards, nil
+}
+
+func (s *Service) ListUserBoardTasks(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	limit, offset int,
+) ([]Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if userID == uuid.Nil || boardID <= 0 {
+		return nil, 0, fmt.Errorf("list user board tasks: invalid user or board ID")
+	}
+	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list user board tasks: invalid pagination")
+	}
+
+	storage, ok := s.storage.(BoardStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("list user board tasks: storage does not support board task listing")
+	}
+
+	items, total, err := storage.ListTasksForUserBoardContext(ctx, userID, boardID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list tasks for board %d: %w", boardID, err)
+	}
+	return items, total, nil
+}
+
+func (s *Service) ListAnyBoardTasks(
+	ctx context.Context,
+	boardID int64,
+	limit, offset int,
+) ([]Task, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if boardID <= 0 {
+		return nil, 0, fmt.Errorf("list board tasks: invalid board ID")
+	}
+	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+		return nil, 0, fmt.Errorf("list board tasks: invalid pagination")
+	}
+
+	storage, ok := s.storage.(BoardStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("list board tasks: storage does not support board task listing")
+	}
+
+	items, total, err := storage.ListTasksForAdminBoardContext(ctx, boardID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list tasks for board %d: %w", boardID, err)
 	}
 	return items, total, nil
 }

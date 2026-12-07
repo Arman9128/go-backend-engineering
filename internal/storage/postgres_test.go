@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,21 +21,162 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
+func TestPostgresStorageMigrationCreatesDefaultBoards(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	db := newPostgresTestDB(t, 8)
+	ctx := context.Background()
+
+	userIDs := []uuid.UUID{uuid.New(), uuid.New()}
+	for i, userID := range userIDs {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO users (id, email, name)
+			VALUES ($1, $2, $3)
+		`, userID, fmt.Sprintf("board-migration-%d@example.com", i), fmt.Sprintf("User %d", i))
+		if err != nil {
+			t.Fatalf("insert user %d: %v", i, err)
+		}
+	}
+
+	tasks := []struct {
+		name   string
+		userID *uuid.UUID
+	}{
+		{name: "user-one-task-a", userID: &userIDs[0]},
+		{name: "user-one-task-b", userID: &userIDs[0]},
+		{name: "user-two-task", userID: &userIDs[1]},
+		{name: "unowned-task"},
+	}
+
+	for _, taskData := range tasks {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO tasks (name, user_id)
+			VALUES ($1, $2)
+		`, taskData.name, taskData.userID)
+		if err != nil {
+			t.Fatalf("insert task %q: %v", taskData.name, err)
+		}
+	}
+
+	migration, err := os.ReadFile("../../migrations/009_create_boards.up.sql")
+	if err != nil {
+		t.Fatalf("read migration 009: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, string(migration)); err != nil {
+		t.Fatalf("apply migration 009: %v", err)
+	}
+
+	var boardCount int
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM boards
+		WHERE is_default = TRUE
+	`).Scan(&boardCount)
+	if err != nil {
+		t.Fatalf("count default boards: %v", err)
+	}
+	if boardCount != len(userIDs) {
+		t.Fatalf("default board count = %d, want %d", boardCount, len(userIDs))
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT t.name, t.user_id::text, t.board_id, b.user_id::text
+		FROM tasks AS t
+		LEFT JOIN boards AS b ON b.id = t.board_id
+		ORDER BY t.name
+	`)
+	if err != nil {
+		t.Fatalf("query migrated tasks: %v", err)
+	}
+
+	checked := 0
+	for rows.Next() {
+		var name string
+		var taskUserID, boardUserID sql.NullString
+		var boardID sql.NullInt64
+
+		if err := rows.Scan(&name, &taskUserID, &boardID, &boardUserID); err != nil {
+			t.Fatalf("scan migrated task: %v", err)
+		}
+
+		switch name {
+		case "user-one-task-a", "user-one-task-b":
+			if !boardID.Valid || !boardUserID.Valid || boardUserID.String != userIDs[0].String() {
+				t.Errorf("task %q was not assigned to user one's board", name)
+			}
+		case "user-two-task":
+			if !boardID.Valid || !boardUserID.Valid || boardUserID.String != userIDs[1].String() {
+				t.Errorf("task %q was not assigned to user two's board", name)
+			}
+		case "unowned-task":
+			if taskUserID.Valid || boardID.Valid || boardUserID.Valid {
+				t.Errorf("unowned task unexpectedly has an owner or board")
+			}
+		default:
+			t.Errorf("unexpected migrated task %q", name)
+		}
+		checked++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate migrated tasks: %v", err)
+	}
+	if checked != len(tasks) {
+		t.Fatalf("checked tasks = %d, want %d", checked, len(tasks))
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close migrated task rows: %v", err)
+	}
+
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO boards (user_id, name, is_default)
+		VALUES ($1, 'Another Default Board', TRUE)
+	`, userIDs[0])
+	if err == nil {
+		t.Fatal("creating a second default board succeeded, want unique constraint violation")
+	}
+
+	if _, err := db.ExecContext(ctx, "DELETE FROM users WHERE id = $1", userIDs[0]); err != nil {
+		t.Fatalf("delete first user: %v", err)
+	}
+
+	var remainingBoards int
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM boards
+		WHERE user_id = $1
+	`, userIDs[0]).Scan(&remainingBoards)
+	if err != nil {
+		t.Fatalf("count boards after user deletion: %v", err)
+	}
+	if remainingBoards != 0 {
+		t.Fatalf("boards remaining after user deletion = %d, want 0", remainingBoards)
+	}
+
+	var detachedTasks int
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM tasks
+		WHERE name IN ('user-one-task-a', 'user-one-task-b')
+		  AND user_id IS NULL
+		  AND board_id IS NULL
+	`).Scan(&detachedTasks)
+	if err != nil {
+		t.Fatalf("count detached tasks: %v", err)
+	}
+	if detachedTasks != 2 {
+		t.Fatalf("detached tasks = %d, want 2", detachedTasks)
+	}
+}
+
 func TestPostgresStorageSaveAndUpdateStatus(t *testing.T) {
 	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	storage := NewPostgresStorage(db)
 
@@ -130,16 +275,8 @@ func TestPostgresStorageCompleteTaskContext(t *testing.T) {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 	storage := NewPostgresStorage(db)
@@ -298,16 +435,8 @@ func TestPostgresStorageCompleteTaskContextConcurrent(t *testing.T) {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 	storage := NewPostgresStorage(db)
@@ -378,16 +507,8 @@ func TestPostgresStorageSaveRollsBackWhenOutboxInsertFails(t *testing.T) {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 
@@ -473,21 +594,113 @@ func TestPostgresStorageSaveRollsBackWhenOutboxInsertFails(t *testing.T) {
 	}
 }
 
+func TestPostgresStorageSaveTaskInSelectedBoard(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	db := newPostgresTestDB(t)
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+
+	userA := uuid.New()
+	userB := uuid.New()
+
+	for i, userID := range []uuid.UUID{userA, userB} {
+		_, err := db.ExecContext(ctx, `
+                        INSERT INTO users (id, email, name)
+                        VALUES ($1, $2, $3)
+                `, userID, fmt.Sprintf("selected-board-%d-%s@example.com", i, userID), "Selected Board Test")
+		if err != nil {
+			t.Fatalf("create test user %d: %v", i, err)
+		}
+	}
+
+	var savedTaskID int64
+	t.Cleanup(func() {
+		if savedTaskID != 0 {
+			if _, err := db.ExecContext(ctx, `
+                                DELETE FROM outbox_events
+                                WHERE aggregate_type = 'task' AND aggregate_id = $1
+                        `, savedTaskID); err != nil {
+				t.Errorf("cleanup task outbox event: %v", err)
+			}
+		}
+		for _, userID := range []uuid.UUID{userA, userB} {
+			if _, err := db.ExecContext(ctx, `
+                                DELETE FROM users WHERE id = $1
+                        `, userID); err != nil {
+				t.Errorf("cleanup test user %s: %v", userID, err)
+			}
+		}
+	})
+
+	boardA, err := storage.CreateBoardForUserContext(ctx, userA, "User A board")
+	if err != nil {
+		t.Fatalf("create user A board: %v", err)
+	}
+	boardB, err := storage.CreateBoardForUserContext(ctx, userB, "User B board")
+	if err != nil {
+		t.Fatalf("create user B board: %v", err)
+	}
+
+	selectedBoardTask := &task.Task{
+		UserID:      &userA,
+		BoardID:     &boardA.ID,
+		Name:        "task-in-selected-board",
+		Description: "Selected board integration test",
+		Status:      task.StatusPending,
+	}
+	if err := storage.SaveForUserContext(ctx, selectedBoardTask); err != nil {
+		t.Fatalf("save task in selected board: %v", err)
+	}
+	savedTaskID = selectedBoardTask.ID
+
+	var storedBoardID int64
+	if err := db.QueryRowContext(ctx, `
+                SELECT board_id FROM tasks WHERE id = $1 AND user_id = $2
+        `, selectedBoardTask.ID, userA).Scan(&storedBoardID); err != nil {
+		t.Fatalf("query task board: %v", err)
+	}
+	if storedBoardID != boardA.ID {
+		t.Errorf("stored board_id = %d, want %d", storedBoardID, boardA.ID)
+	}
+	if selectedBoardTask.BoardID == nil || *selectedBoardTask.BoardID != boardA.ID {
+		t.Errorf("task BoardID = %v, want %d", selectedBoardTask.BoardID, boardA.ID)
+	}
+
+	foreignBoardTask := &task.Task{
+		UserID:  &userB,
+		BoardID: &boardA.ID,
+		Name:    "task-in-foreign-board",
+		Status:  task.StatusPending,
+	}
+	if err := storage.SaveForUserContext(ctx, foreignBoardTask); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Fatalf("save task in another user's board error = %v, want %v", err, task.ErrBoardNotFound)
+	}
+
+	var foreignTaskCount int
+	if err := db.QueryRowContext(ctx, `
+                SELECT COUNT(*) FROM tasks WHERE name = $1
+        `, foreignBoardTask.Name).Scan(&foreignTaskCount); err != nil {
+		t.Fatalf("count task rejected for foreign board: %v", err)
+	}
+	if foreignTaskCount != 0 {
+		t.Errorf("foreign-board task count = %d, want 0", foreignTaskCount)
+	}
+
+	if boardB.ID == boardA.ID {
+		t.Fatalf("test boards unexpectedly share ID %d", boardA.ID)
+	}
+}
+
 func TestPostgresStorageTaskOwnership(t *testing.T) {
 	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 	storage := NewPostgresStorage(db)
@@ -699,16 +912,8 @@ func TestPostgresStorageListTasks(t *testing.T) {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 	storage := NewPostgresStorage(db)
@@ -872,16 +1077,8 @@ func TestPostgresStorageTaskCRUD(t *testing.T) {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 	storage := NewPostgresStorage(db)
@@ -1190,16 +1387,8 @@ func TestPostgresStorageTaskCRUDRollsBackWhenOutboxInsertFails(t *testing.T) {
 		t.Skip("PostgreSQL integration test is disabled")
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := newPostgresTestDB(t)
+	var err error
 
 	ctx := context.Background()
 	storage := NewPostgresStorage(db)
@@ -1331,4 +1520,78 @@ func TestPostgresStorageTaskCRUDRollsBackWhenOutboxInsertFails(t *testing.T) {
 			t.Fatalf("activity after failed CRUD operation for task %d = %q, want %q", id, activities[0].Action, task.ActivityCreated)
 		}
 	}
+}
+
+func newPostgresTestDB(t *testing.T, maxMigration ...int) *sql.DB {
+	t.Helper()
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+
+	adminDB, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect to PostgreSQL: %v", err)
+	}
+
+	schema := "storage_test_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if _, err := adminDB.Exec("CREATE SCHEMA " + schema); err != nil {
+		adminDB.Close()
+		t.Fatalf("create test schema: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if _, err := adminDB.Exec(
+			"DROP SCHEMA " + schema + " CASCADE",
+		); err != nil {
+			t.Errorf("drop test schema: %v", err)
+		}
+		if err := adminDB.Close(); err != nil {
+			t.Errorf("close admin database connection: %v", err)
+		}
+	})
+
+	db, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect to test schema: %v", err)
+	}
+	db.SetMaxOpenConns(1)
+
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close test database connection: %v", err)
+		}
+	})
+
+	if _, err := db.Exec("SET search_path TO " + schema); err != nil {
+		t.Fatalf("set test schema search_path: %v", err)
+	}
+
+	migrations, err := filepath.Glob("../../migrations/*.up.sql")
+	if err != nil {
+		t.Fatalf("find migrations: %v", err)
+	}
+	migrationCount := len(migrations)
+	if len(maxMigration) > 1 {
+		t.Fatal("newPostgresTestDB accepts at most one migration limit")
+	}
+	if len(maxMigration) == 1 {
+		migrationCount = maxMigration[0]
+	}
+	if migrationCount < 1 || migrationCount > len(migrations) {
+		t.Fatalf("migration limit = %d, want between 1 and %d", migrationCount, len(migrations))
+	}
+
+	for _, migration := range migrations[:migrationCount] {
+		content, err := os.ReadFile(migration)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", migration, err)
+		}
+		if _, err := db.Exec(string(content)); err != nil {
+			t.Fatalf("apply migration %s: %v", migration, err)
+		}
+	}
+
+	return db
 }

@@ -55,6 +55,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 
 	var taskID int64
 	var createdAt time.Time
+	var boardID *int64
 
 	if userID == nil {
 		err = tx.QueryRowContext(ctx, `
@@ -63,11 +64,46 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 			RETURNING id, created_at
 		`, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
 	} else {
+		if taskData.BoardID == nil {
+			_, err = tx.ExecContext(ctx, `
+                                INSERT INTO boards (user_id, name, is_default)
+                                VALUES ($1, 'My Board', TRUE)
+                                ON CONFLICT (user_id) WHERE is_default = TRUE DO NOTHING
+                        `, *userID)
+			if err != nil {
+				return fmt.Errorf("ensure default task board: %w", err)
+			}
+
+			var defaultBoardID int64
+			err = tx.QueryRowContext(ctx, `
+                                SELECT id
+                                FROM boards
+                                WHERE user_id = $1 AND is_default = TRUE
+                        `, *userID).Scan(&defaultBoardID)
+			if err != nil {
+				return fmt.Errorf("get default task board: %w", err)
+			}
+			boardID = &defaultBoardID
+		} else {
+			selectedBoardID := *taskData.BoardID
+			err = tx.QueryRowContext(ctx, `
+                                SELECT id
+                                FROM boards
+                                WHERE id = $1 AND user_id = $2
+                        `, selectedBoardID, *userID).Scan(&selectedBoardID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return task.ErrBoardNotFound
+				}
+				return fmt.Errorf("verify task board ownership: %w", err)
+			}
+			boardID = &selectedBoardID
+		}
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (user_id, name, description, status, tags)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO tasks (user_id, board_id, name, description, status, tags)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			RETURNING id, created_at
-		`, *userID, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
+		`, *userID, *boardID, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
 	}
 	if err != nil {
 		return fmt.Errorf("save task in PostgreSQL: %w", err)
@@ -76,6 +112,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 	payload, err := json.Marshal(map[string]any{
 		"id":          taskID,
 		"user_id":     userID,
+		"board_id":    boardID,
 		"name":        taskData.Name,
 		"description": taskData.Description,
 		"status":      taskData.Status,
@@ -110,9 +147,181 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 	}
 
 	taskData.ID = taskID
+	taskData.BoardID = boardID
 	taskData.CreatedAt = createdAt
 
 	return nil
+}
+
+func (s *PostgresStorage) CreateBoardForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	name string,
+) (task.Board, error) {
+	if err := ctx.Err(); err != nil {
+		return task.Board{}, err
+	}
+	if userID == uuid.Nil || name == "" {
+		return task.Board{}, fmt.Errorf("create user board: valid user ID and name are required")
+	}
+
+	var board task.Board
+	err := s.db.QueryRowContext(ctx, `
+                INSERT INTO boards (user_id, name, is_default)
+                VALUES ($1, $2, FALSE)
+                RETURNING id, user_id, name, is_default, created_at, updated_at
+        `, userID, name).Scan(
+		&board.ID,
+		&board.UserID,
+		&board.Name,
+		&board.IsDefault,
+		&board.CreatedAt,
+		&board.UpdatedAt,
+	)
+	if err != nil {
+		return task.Board{}, fmt.Errorf("create board in PostgreSQL: %w", err)
+	}
+
+	return board, nil
+}
+
+func (s *PostgresStorage) ListBoardsForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+) ([]task.Board, error) {
+	if userID == uuid.Nil {
+		return nil, fmt.Errorf("list user boards: valid user ID is required")
+	}
+	return s.listBoardsContext(ctx, `
+                SELECT id, user_id, name, is_default, created_at, updated_at
+                FROM boards
+                WHERE user_id = $1
+                ORDER BY created_at DESC, id DESC
+        `, userID)
+}
+
+func (s *PostgresStorage) ListBoardsForAdminContext(ctx context.Context) ([]task.Board, error) {
+	return s.listBoardsContext(ctx, `
+                SELECT id, user_id, name, is_default, created_at, updated_at
+                FROM boards
+                ORDER BY created_at DESC, id DESC
+        `)
+}
+
+func (s *PostgresStorage) listBoardsContext(
+	ctx context.Context,
+	query string,
+	args ...any,
+) ([]task.Board, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list boards from PostgreSQL: %w", err)
+	}
+	defer rows.Close()
+
+	boards := make([]task.Board, 0)
+	for rows.Next() {
+		var board task.Board
+		if err := rows.Scan(
+			&board.ID,
+			&board.UserID,
+			&board.Name,
+			&board.IsDefault,
+			&board.CreatedAt,
+			&board.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan board from PostgreSQL: %w", err)
+		}
+		boards = append(boards, board)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate boards from PostgreSQL: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close board rows: %w", err)
+	}
+	return boards, nil
+}
+
+func (s *PostgresStorage) ListTasksForUserBoardContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if userID == uuid.Nil || boardID <= 0 {
+		return nil, 0, fmt.Errorf("list user board tasks: valid user and board IDs are required")
+	}
+
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+                SELECT EXISTS (
+                        SELECT 1 FROM boards WHERE id = $1 AND user_id = $2
+                )
+        `, boardID, userID).Scan(&exists)
+	if err != nil {
+		return nil, 0, fmt.Errorf("check user board: %w", err)
+	}
+	if !exists {
+		return nil, 0, fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
+	}
+
+	return s.listTasksContext(
+		ctx,
+		`SELECT COUNT(*) FROM tasks WHERE board_id = $1 AND user_id = $2`,
+		`
+                        SELECT id, user_id, board_id, name, description, status, created_at, tags
+                        FROM tasks
+                        WHERE board_id = $1 AND user_id = $2
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT $3 OFFSET $4
+                `,
+		[]any{boardID, userID},
+		[]any{boardID, userID, limit, offset},
+		limit,
+		offset,
+	)
+}
+
+func (s *PostgresStorage) ListTasksForAdminBoardContext(
+	ctx context.Context,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	if boardID <= 0 {
+		return nil, 0, fmt.Errorf("list board tasks: valid board ID is required")
+	}
+
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+                SELECT EXISTS (SELECT 1 FROM boards WHERE id = $1)
+        `, boardID).Scan(&exists)
+	if err != nil {
+		return nil, 0, fmt.Errorf("check board: %w", err)
+	}
+	if !exists {
+		return nil, 0, fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
+	}
+
+	return s.listTasksContext(
+		ctx,
+		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
+		`
+                        SELECT id, user_id, board_id, name, description, status, created_at, tags
+                        FROM tasks
+                        WHERE board_id = $1
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT $2 OFFSET $3
+                `,
+		[]any{boardID},
+		[]any{boardID, limit, offset},
+		limit,
+		offset,
+	)
 }
 
 func (s *PostgresStorage) ListForUserContext(
@@ -128,7 +337,7 @@ func (s *PostgresStorage) ListForUserContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE user_id = $1`,
 		`
-			SELECT id, user_id, name, description, status, created_at, tags
+			SELECT id, user_id, board_id, name, description, status, created_at, tags
 			FROM tasks
 			WHERE user_id = $1
 			ORDER BY created_at DESC, id DESC
@@ -149,7 +358,7 @@ func (s *PostgresStorage) ListForAdminContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks`,
 		`
-			SELECT id, user_id, name, description, status, created_at, tags
+			SELECT id, user_id, board_id, name, description, status, created_at, tags
 			FROM tasks
 			ORDER BY created_at DESC, id DESC
 			LIMIT $1 OFFSET $2
@@ -199,11 +408,13 @@ func (s *PostgresStorage) listTasksContext(
 		var (
 			foundTask task.Task
 			userID    sql.NullString
+			boardID   sql.NullInt64
 		)
 
 		if err := rows.Scan(
 			&foundTask.ID,
 			&userID,
+			&boardID,
 			&foundTask.Name,
 			&foundTask.Description,
 			&foundTask.Status,
@@ -211,6 +422,10 @@ func (s *PostgresStorage) listTasksContext(
 			&foundTask.Tags,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan task from PostgreSQL: %w", err)
+		}
+
+		if boardID.Valid {
+			foundTask.BoardID = &boardID.Int64
 		}
 
 		if userID.Valid {
@@ -384,7 +599,7 @@ func (s *PostgresStorage) GetByID(id int64) (task.Task, error) {
 
 func (s *PostgresStorage) GetByIDContext(ctx context.Context, id int64) (task.Task, error) {
 	return s.getTaskContext(ctx, `
-		SELECT id, user_id, name, description, status, created_at, tags
+		SELECT id, user_id, board_id, name, description, status, created_at, tags
 		FROM tasks
 		WHERE id = $1
 	`, id)
@@ -396,7 +611,7 @@ func (s *PostgresStorage) GetByIDForUserContext(ctx context.Context, userID uuid
 	}
 
 	return s.getTaskContext(ctx, `
-		SELECT id, user_id, name, description, status, created_at, tags
+		SELECT id, user_id, board_id, name, description, status, created_at, tags
 		FROM tasks
 		WHERE id = $1 AND user_id = $2
 	`, id, userID)
@@ -410,11 +625,13 @@ func (s *PostgresStorage) getTaskContext(ctx context.Context, query string, args
 	var (
 		foundTask task.Task
 		userID    sql.NullString
+		boardID   sql.NullInt64
 	)
 
 	err := s.db.QueryRowContext(ctx, query, args...).Scan(
 		&foundTask.ID,
 		&userID,
+		&boardID,
 		&foundTask.Name,
 		&foundTask.Description,
 		&foundTask.Status,
@@ -427,6 +644,10 @@ func (s *PostgresStorage) getTaskContext(ctx context.Context, query string, args
 	}
 	if err != nil {
 		return task.Task{}, fmt.Errorf("get task from PostgreSQL: %w", err)
+	}
+
+	if boardID.Valid {
+		foundTask.BoardID = &boardID.Int64
 	}
 
 	if userID.Valid {

@@ -538,6 +538,57 @@ func TestSubmitUserTask(t *testing.T) {
 	}
 }
 
+func TestSubmitUserTaskWithDetailsInBoard(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	ctx := context.Background()
+	userID := uuid.New()
+	boardID := int64(42)
+	tags := []string{"email", "notification"}
+
+	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(
+		ctx, userID, &boardID, "  send-email  ", "Email description", tags,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if createdTask == nil {
+		t.Fatal("expected created task")
+	}
+	if storage.saveForUserCalls != 1 {
+		t.Fatalf("save calls = %d, want 1", storage.saveForUserCalls)
+	}
+	if storage.ownedTask.BoardID == nil || *storage.ownedTask.BoardID != boardID {
+		t.Errorf("stored BoardID = %v, want %d", storage.ownedTask.BoardID, boardID)
+	}
+	if storage.ownedTask.Name != "send-email" {
+		t.Errorf("name = %q, want send-email", storage.ownedTask.Name)
+	}
+	if storage.ownedTask.Description != "Email description" {
+		t.Errorf("description = %q, want Email description", storage.ownedTask.Description)
+	}
+}
+
+func TestSubmitUserTaskWithDetailsInBoardRejectsInvalidBoardID(t *testing.T) {
+	storage := newOwnedMockStorage()
+	service := NewService("Test API", storage)
+	userID := uuid.New()
+	boardID := int64(0)
+
+	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(
+		context.Background(), userID, &boardID, "send-email", "", nil,
+	)
+	if err == nil {
+		t.Fatal("expected validation error for invalid board ID")
+	}
+	if createdTask != nil {
+		t.Fatal("expected nil task")
+	}
+	if storage.saveForUserCalls != 0 {
+		t.Fatalf("save calls = %d, want 0", storage.saveForUserCalls)
+	}
+}
+
 func TestSubmitUserTaskValidation(t *testing.T) {
 	tests := []struct {
 		name     string

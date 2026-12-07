@@ -74,6 +74,10 @@ func TestCreateUserAndSession(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
+	mock.ExpectExec("INSERT INTO boards").
+		WithArgs(user.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
 	mock.ExpectExec("INSERT INTO user_sessions").
 		WithArgs(
 			session.ID,
@@ -118,6 +122,10 @@ func TestCreateUserAndSessionRollsBackWhenSessionInsertFails(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
+	mock.ExpectExec("INSERT INTO boards").
+		WithArgs(user.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
 	mock.ExpectExec("INSERT INTO user_sessions").
 		WithArgs(
 			session.ID,
@@ -137,6 +145,46 @@ func TestCreateUserAndSessionRollsBackWhenSessionInsertFails(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("expected an error when session insert fails")
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestCreateUserAndSessionRollsBackWhenBoardInsertFails(t *testing.T) {
+	repository, mock := newTestRepository(t)
+	user, session := testIdentityData()
+	boardErr := errors.New("board insert failed")
+
+	mock.ExpectBegin()
+
+	mock.ExpectExec("INSERT INTO users").
+		WithArgs(
+			user.ID,
+			user.Role,
+			user.Email,
+			user.Name,
+			user.PasswordHash,
+			user.EmailVerifiedAt,
+			user.CreatedAt,
+			user.UpdatedAt,
+		).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectExec("INSERT INTO boards").
+		WithArgs(user.ID).
+		WillReturnError(boardErr)
+
+	mock.ExpectRollback()
+
+	err := repository.CreateUserAndSession(
+		context.Background(),
+		user,
+		session,
+	)
+	if !errors.Is(err, boardErr) {
+		t.Fatalf("error = %v, want wrapped board insert error", err)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -391,6 +439,10 @@ func TestCreateUserAndSessionCommitFails(t *testing.T) {
 			user.CreatedAt,
 			user.UpdatedAt,
 		).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectExec("INSERT INTO boards").
+		WithArgs(user.ID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectExec("INSERT INTO user_sessions").

@@ -64,8 +64,8 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 8 {
-		t.Fatalf("migration files = %d, want 8", len(migrations))
+	if len(migrations) != 9 {
+		t.Fatalf("migration files = %d, want 9", len(migrations))
 	}
 
 	for _, migration := range migrations {
@@ -120,6 +120,23 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 		}
 		if got.Role != user.Role {
 			t.Fatalf("user role = %q, want %q", got.Role, user.Role)
+		}
+
+		var boardName string
+		var isDefault bool
+		err = testDB.QueryRowContext(ctx, `
+			SELECT name, is_default
+			FROM boards
+			WHERE user_id = $1
+		`, user.ID).Scan(&boardName, &isDefault)
+		if err != nil {
+			t.Fatalf("read default board: %v", err)
+		}
+		if boardName != "My Board" {
+			t.Fatalf("default board name = %q, want %q", boardName, "My Board")
+		}
+		if !isDefault {
+			t.Fatal("default board is_default = false, want true")
 		}
 	})
 

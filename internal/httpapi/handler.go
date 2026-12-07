@@ -57,6 +57,7 @@ type updateTaskRequest struct {
 
 type taskResponse struct {
 	ID          int64     `json:"id"`
+	BoardID     *int64    `json:"board_id,omitempty"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Status      string    `json:"status"`
@@ -235,6 +236,7 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 
 	return taskResponse{
 		ID:          taskData.ID,
+		BoardID:     taskData.BoardID,
 		Name:        taskData.Name,
 		Description: taskData.Description,
 		Status:      taskData.Status,

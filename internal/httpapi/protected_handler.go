@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,7 +17,7 @@ import (
 )
 
 type OwnedTaskService interface {
-	SubmitUserTaskWithDetails(ctx context.Context, userID uuid.UUID, name, description string, tags []string) (*task.Task, error)
+	SubmitUserTaskWithDetailsInBoard(ctx context.Context, userID uuid.UUID, boardID *int64, name, description string, tags []string) (*task.Task, error)
 	GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (task.Task, error)
 	GetAnyTask(ctx context.Context, id int64) (task.Task, error)
 	ListUserTasks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]task.Task, int, error)
@@ -27,6 +28,18 @@ type OwnedTaskService interface {
 	UpdateAnyTask(ctx context.Context, id int64, name, description string) error
 	DeleteUserTask(ctx context.Context, userID uuid.UUID, id int64) error
 	DeleteAnyTask(ctx context.Context, id int64) error
+	CreateUserBoard(ctx context.Context, userID uuid.UUID, name string) (task.Board, error)
+	ListUserBoards(ctx context.Context, userID uuid.UUID) ([]task.Board, error)
+	ListAnyBoards(ctx context.Context) ([]task.Board, error)
+	ListUserBoardTasks(ctx context.Context, userID uuid.UUID, boardID int64, limit, offset int) ([]task.Task, int, error)
+	ListAnyBoardTasks(ctx context.Context, boardID int64, limit, offset int) ([]task.Task, int, error)
+}
+
+type createOwnedTaskRequest struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+	BoardID     *int64   `json:"board_id,omitempty"`
 }
 
 type taskListResponse struct {
@@ -34,6 +47,22 @@ type taskListResponse struct {
 	Total  int            `json:"total"`
 	Limit  int            `json:"limit"`
 	Offset int            `json:"offset"`
+}
+
+type createBoardRequest struct {
+	Name string `json:"name"`
+}
+
+type boardResponse struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	IsDefault bool      `json:"is_default"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type boardListResponse struct {
+	Items []boardResponse `json:"items"`
 }
 
 type taskActivityService interface {
@@ -62,6 +91,18 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 
 	mux.HandleFunc("GET /{$}", h.landingPage(identityHandler.allowedOrigin))
 	mux.HandleFunc("GET /health", h.health)
+	mux.Handle("GET /boards", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.listOwnedBoards(w, r, service)
+	})))
+	mux.Handle("POST /boards", validateOrigin(
+		identityHandler.allowedOrigin,
+		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.createOwnedBoard(w, r, service)
+		})),
+	))
+	mux.Handle("GET /boards/{id}/tasks", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.listOwnedBoardTasks(w, r, service)
+	})))
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +173,7 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
-	var request createTaskRequest
+	var request createOwnedTaskRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 
@@ -158,8 +199,22 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
-	createdTask, err := service.SubmitUserTaskWithDetails(r.Context(), user.ID, request.Name, request.Description, request.Tags)
+	if request.BoardID != nil && *request.BoardID <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Error: "invalid board_id",
+		})
+		return
+	}
+
+	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(r.Context(), user.ID, request.BoardID, request.Name, request.Description, request.Tags)
 	if err != nil {
+		if errors.Is(err, task.ErrBoardNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{
+				Error: "board not found",
+			})
+			return
+		}
+
 		writeJSON(w, http.StatusInternalServerError, errorResponse{
 			Error: "failed to create task",
 		})
@@ -249,6 +304,123 @@ func (h *Handler) listOwnedTasks(w http.ResponseWriter, r *http.Request, service
 		Total:  total,
 		Limit:  limit,
 		Offset: offset,
+	})
+}
+
+func newBoardResponse(board *task.Board) boardResponse {
+	return boardResponse{
+		ID: board.ID, Name: board.Name, IsDefault: board.IsDefault,
+		CreatedAt: board.CreatedAt, UpdatedAt: board.UpdatedAt,
+	}
+}
+
+func (h *Handler) listOwnedBoards(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	var (
+		boards []task.Board
+		err    error
+	)
+	if user.Role == identity.RoleAdmin {
+		boards, err = service.ListAnyBoards(r.Context())
+	} else {
+		boards, err = service.ListUserBoards(r.Context(), user.ID)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list boards"})
+		return
+	}
+
+	items := make([]boardResponse, 0, len(boards))
+	for i := range boards {
+		items = append(items, newBoardResponse(&boards[i]))
+	}
+	writeJSON(w, http.StatusOK, boardListResponse{Items: items})
+}
+
+func (h *Handler) createOwnedBoard(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var request createBoardRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
+		return
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+		return
+	}
+
+	request.Name = strings.TrimSpace(request.Name)
+	if request.Name == "" || len(request.Name) > 100 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "board name must contain between 1 and 100 characters"})
+		return
+	}
+
+	board, err := service.CreateUserBoard(r.Context(), user.ID, request.Name)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to create board"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, newBoardResponse(&board))
+}
+
+func (h *Handler) listOwnedBoardTasks(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || boardID <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+		return
+	}
+
+	limit, offset, ok := parseTaskListPagination(r)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid pagination parameters"})
+		return
+	}
+
+	var (
+		items []task.Task
+		total int
+	)
+	if user.Role == identity.RoleAdmin {
+		items, total, err = service.ListAnyBoardTasks(r.Context(), boardID, limit, offset)
+	} else {
+		items, total, err = service.ListUserBoardTasks(r.Context(), user.ID, boardID, limit, offset)
+	}
+	if err != nil {
+		if errors.Is(err, task.ErrBoardNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list board tasks"})
+		return
+	}
+
+	if items == nil {
+		items = make([]task.Task, 0)
+	}
+	responses := make([]taskResponse, 0, len(items))
+	for i := range items {
+		responses = append(responses, newTaskResponse(&items[i]))
+	}
+	writeJSON(w, http.StatusOK, taskListResponse{
+		Items: responses, Total: total, Limit: limit, Offset: offset,
 	})
 }
 

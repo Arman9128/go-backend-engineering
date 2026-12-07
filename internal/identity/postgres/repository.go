@@ -55,6 +55,14 @@ func (r *Repository) CreateUserAndSession(
 	}
 
 	_, err = tx.ExecContext(ctx, `
+		INSERT INTO boards (user_id, name, is_default)
+		VALUES ($1, 'My Board', TRUE)
+	`, user.ID)
+	if err != nil {
+		return fmt.Errorf("create default board: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO user_sessions (
 			id, user_id, token_hash, expires_at, created_at
 		)

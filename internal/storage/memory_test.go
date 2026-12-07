@@ -462,6 +462,55 @@ func TestMemoryStorageTaskOwnership(t *testing.T) {
 	}
 }
 
+func TestMemoryStorageSaveTaskInSelectedBoard(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+
+	userA := uuid.New()
+	userB := uuid.New()
+
+	boardA, err := storage.CreateBoardForUserContext(ctx, userA, "User A board")
+	if err != nil {
+		t.Fatalf("create user A board: %v", err)
+	}
+	_, err = storage.CreateBoardForUserContext(ctx, userB, "User B board")
+	if err != nil {
+		t.Fatalf("create user B board: %v", err)
+	}
+
+	selectedTask := &task.Task{
+		UserID:  &userA,
+		BoardID: &boardA.ID,
+		Name:    "task-in-selected-board",
+		Status:  task.StatusPending,
+	}
+	if err := storage.SaveForUserContext(ctx, selectedTask); err != nil {
+		t.Fatalf("save task in selected board: %v", err)
+	}
+
+	foundTask, err := storage.GetByIDForUserContext(ctx, userA, selectedTask.ID)
+	if err != nil {
+		t.Fatalf("get task from selected board: %v", err)
+	}
+	if foundTask.BoardID == nil || *foundTask.BoardID != boardA.ID {
+		t.Errorf("task BoardID = %v, want %d", foundTask.BoardID, boardA.ID)
+	}
+
+	foreignTask := &task.Task{
+		UserID:  &userB,
+		BoardID: &boardA.ID,
+		Name:    "task-in-foreign-board",
+		Status:  task.StatusPending,
+	}
+	if err := storage.SaveForUserContext(ctx, foreignTask); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Fatalf("save task in another user's board error = %v, want %v", err, task.ErrBoardNotFound)
+	}
+
+	if _, err := storage.GetByIDForAdminContext(ctx, foreignTask.ID); !errors.Is(err, task.ErrNotFound) {
+		t.Errorf("get rejected task error = %v, want %v", err, task.ErrNotFound)
+	}
+}
+
 func TestMemoryStorageSaveForUserContextRejectsInvalidOwner(t *testing.T) {
 	storage := NewMemoryStorage()
 	ctx := context.Background()

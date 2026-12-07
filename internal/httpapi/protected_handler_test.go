@@ -23,6 +23,7 @@ type mockOwnedTaskService struct {
 	updatedUserID            uuid.UUID
 	createdName              string
 	createdDescription       string
+	createdBoardID           *int64
 	createdTags              []string
 	queriedID                int64
 	updatedID                int64
@@ -34,6 +35,7 @@ type mockOwnedTaskService struct {
 	mutationDeleteUserCalls  int
 	mutationDeleteAdminCalls int
 	createdTask              *task.Task
+	createErr                error
 	foundTask                task.Task
 	getErr                   error
 	updateErr                error
@@ -54,6 +56,20 @@ type mockOwnedTaskService struct {
 	activityItems            []task.Activity
 	activityTotal            int
 	activityErr              error
+	createdBoardUserID       uuid.UUID
+	createdBoardName         string
+	createdBoard             task.Board
+	boardErr                 error
+	boardItems               []task.Board
+	boardUserCalls           int
+	boardAdminCalls          int
+	boardUserID              uuid.UUID
+	boardTaskUserCalls       int
+	boardTaskAdminCalls      int
+	boardTaskUserID          uuid.UUID
+	boardTaskID              int64
+	boardTaskLimit           int
+	boardTaskOffset          int
 }
 
 func newMockOwnedTaskService() *mockOwnedTaskService {
@@ -72,17 +88,24 @@ func newMockOwnedTaskService() *mockOwnedTaskService {
 	}
 }
 
-func (m *mockOwnedTaskService) SubmitUserTaskWithDetails(
+func (m *mockOwnedTaskService) SubmitUserTaskWithDetailsInBoard(
 	ctx context.Context,
 	userID uuid.UUID,
+	boardID *int64,
 	name, description string,
 	tags []string,
 ) (*task.Task, error) {
 	m.createdUserID = userID
+	if boardID != nil {
+		boardIDCopy := *boardID
+		m.createdBoardID = &boardIDCopy
+	} else {
+		m.createdBoardID = nil
+	}
 	m.createdName = name
 	m.createdDescription = description
 	m.createdTags = append([]string(nil), tags...)
-	return m.createdTask, nil
+	return m.createdTask, m.createErr
 }
 
 func (m *mockOwnedTaskService) GetUserTask(
@@ -190,6 +213,56 @@ func (m *mockOwnedTaskService) DeleteAnyTask(
 	return m.updateErr
 }
 
+func (m *mockOwnedTaskService) CreateUserBoard(
+	ctx context.Context,
+	userID uuid.UUID,
+	name string,
+) (task.Board, error) {
+	m.createdBoardUserID = userID
+	m.createdBoardName = name
+	return m.createdBoard, m.boardErr
+}
+
+func (m *mockOwnedTaskService) ListUserBoards(
+	ctx context.Context,
+	userID uuid.UUID,
+) ([]task.Board, error) {
+	m.boardUserCalls++
+	m.boardUserID = userID
+	return m.boardItems, m.boardErr
+}
+
+func (m *mockOwnedTaskService) ListAnyBoards(ctx context.Context) ([]task.Board, error) {
+	m.boardAdminCalls++
+	return m.boardItems, m.boardErr
+}
+
+func (m *mockOwnedTaskService) ListUserBoardTasks(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	m.boardTaskUserCalls++
+	m.boardTaskUserID = userID
+	m.boardTaskID = boardID
+	m.boardTaskLimit = limit
+	m.boardTaskOffset = offset
+	return m.listItems, m.listTotal, m.boardErr
+}
+
+func (m *mockOwnedTaskService) ListAnyBoardTasks(
+	ctx context.Context,
+	boardID int64,
+	limit, offset int,
+) ([]task.Task, int, error) {
+	m.boardTaskAdminCalls++
+	m.boardTaskID = boardID
+	m.boardTaskLimit = limit
+	m.boardTaskOffset = offset
+	return m.listItems, m.listTotal, m.boardErr
+}
+
 func (m *mockOwnedTaskService) ListUserTaskActivity(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -239,6 +312,171 @@ func addSessionCookie(request *http.Request) {
 	})
 }
 
+func TestProtectedListBoardsUsesOwnerFilterForUser(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.boardItems = []task.Board{{ID: 10, Name: "Personal Board"}}
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/boards", nil)
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.boardUserCalls != 1 || service.boardAdminCalls != 0 {
+		t.Fatalf("board calls: user=%d admin=%d, want user=1 admin=0",
+			service.boardUserCalls, service.boardAdminCalls)
+	}
+	if service.boardUserID != identityService.user.ID {
+		t.Errorf("board user ID = %s, want %s", service.boardUserID, identityService.user.ID)
+	}
+
+	var response boardListResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(response.Items) != 1 || response.Items[0].ID != 10 {
+		t.Errorf("response items = %+v, want board 10", response.Items)
+	}
+}
+
+func TestProtectedAdminCanListAnyBoards(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
+
+	request := httptest.NewRequest(http.MethodGet, "/boards", nil)
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.boardAdminCalls != 1 || service.boardUserCalls != 0 {
+		t.Fatalf("board calls: user=%d admin=%d, want user=0 admin=1",
+			service.boardUserCalls, service.boardAdminCalls)
+	}
+}
+
+func TestProtectedCreateBoardUsesAuthenticatedUser(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.createdBoard = task.Board{ID: 15, Name: "Work Board"}
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodPost, "/boards", strings.NewReader(`{"name":"  Work Board  "}`))
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("expected status 201, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.createdBoardUserID != identityService.user.ID {
+		t.Errorf("created board user ID = %s, want %s",
+			service.createdBoardUserID, identityService.user.ID)
+	}
+	if service.createdBoardName != "Work Board" {
+		t.Errorf("created board name = %q, want %q", service.createdBoardName, "Work Board")
+	}
+}
+
+func TestProtectedCreateBoardRejectsInvalidRequests(t *testing.T) {
+	testCases := []struct {
+		name string
+		body string
+	}{
+		{name: "empty name", body: `{"name":" "}`},
+		{name: "missing name", body: `{}`},
+		{name: "unknown field", body: `{"name":"Board","user_id":"00000000-0000-0000-0000-000000000001"}`},
+		{name: "invalid JSON", body: `{"name":`},
+		{name: "multiple JSON values", body: `{"name":"Board"} {}`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+			request := httptest.NewRequest(http.MethodPost, "/boards", strings.NewReader(tc.body))
+			request.Header.Set("Origin", "http://localhost:8080")
+			addSessionCookie(request)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if service.createdBoardUserID != uuid.Nil {
+				t.Error("board service must not be called for an invalid request")
+			}
+		})
+	}
+}
+
+func TestProtectedListBoardTasksUsesOwnerFilterAndPagination(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.listItems = []task.Task{{ID: 125, Name: "board-task", Status: task.StatusPending}}
+	service.listTotal = 7
+	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/boards/42/tasks?limit=5&offset=2", nil)
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.boardTaskUserCalls != 1 || service.boardTaskAdminCalls != 0 {
+		t.Fatalf("board task calls: user=%d admin=%d, want user=1 admin=0",
+			service.boardTaskUserCalls, service.boardTaskAdminCalls)
+	}
+	if service.boardTaskUserID != identityService.user.ID || service.boardTaskID != 42 {
+		t.Errorf("board task query user=%s board=%d, want user=%s board=42",
+			service.boardTaskUserID, service.boardTaskID, identityService.user.ID)
+	}
+	if service.boardTaskLimit != 5 || service.boardTaskOffset != 2 {
+		t.Errorf("pagination = limit %d offset %d, want 5 and 2",
+			service.boardTaskLimit, service.boardTaskOffset)
+	}
+}
+
+func TestProtectedAdminCanListAnyBoardTasks(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
+
+	request := httptest.NewRequest(http.MethodGet, "/boards/42/tasks", nil)
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.boardTaskAdminCalls != 1 || service.boardTaskUserCalls != 0 {
+		t.Fatalf("board task calls: user=%d admin=%d, want user=0 admin=1",
+			service.boardTaskUserCalls, service.boardTaskAdminCalls)
+	}
+}
+
+func TestProtectedListBoardTasksHidesUnavailableBoards(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.boardErr = task.ErrBoardNotFound
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodGet, "/boards/42/tasks", nil)
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected status 404, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestProtectedCreateTaskUsesAuthenticatedUser(t *testing.T) {
 	service := newMockOwnedTaskService()
 	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
@@ -265,6 +503,76 @@ func TestProtectedCreateTaskUsesAuthenticatedUser(t *testing.T) {
 	}
 	if service.createdDescription != "Protected task description" {
 		t.Errorf("created task description = %q, want %q", service.createdDescription, "Protected task description")
+	}
+	if service.createdBoardID != nil {
+		t.Errorf("created task board ID = %v, want nil when board_id is omitted", *service.createdBoardID)
+	}
+}
+
+func TestProtectedCreateTaskPassesSelectedBoardID(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/tasks",
+		strings.NewReader(`{"name":"new-task","board_id":42}`),
+	)
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("expected status 201, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.createdBoardID == nil || *service.createdBoardID != 42 {
+		t.Errorf("created task board ID = %v, want 42", service.createdBoardID)
+	}
+}
+
+func TestProtectedCreateTaskRejectsInvalidBoardID(t *testing.T) {
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/tasks",
+		strings.NewReader(`{"name":"new-task","board_id":0}`),
+	)
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.createdUserID != uuid.Nil {
+		t.Error("task service must not be called with an invalid board ID")
+	}
+}
+
+func TestProtectedCreateTaskHidesUnavailableBoard(t *testing.T) {
+	service := newMockOwnedTaskService()
+	service.createErr = task.ErrBoardNotFound
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/tasks",
+		strings.NewReader(`{"name":"new-task","board_id":42}`),
+	)
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected status 404, got %d: %s", recorder.Code, recorder.Body.String())
 	}
 }
 

@@ -9,13 +9,24 @@ import (
 
 var (
 	ErrNotFound          = errors.New("task not found")
+	ErrBoardNotFound     = errors.New("board not found")
 	ErrInvalidStatus     = errors.New("invalid task status")
 	ErrInvalidTransition = errors.New("invalid task status transition")
 )
 
+type Board struct {
+	ID        int64
+	UserID    uuid.UUID
+	Name      string
+	IsDefault bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 type Task struct {
 	ID          int64
 	UserID      *uuid.UUID
+	BoardID     *int64
 	Name        string
 	Description string
 	Status      string
