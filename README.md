@@ -97,12 +97,21 @@ The following functionality has already been implemented in the repository.
 ### Backend and API
 
 - Go HTTP API.
-- Task creation and task listing.
+- Task creation, listing, editing, and deletion.
 - Server-side task pagination with `limit`, `offset`, and `total` response metadata.
-- PostgreSQL persistence.
-- Database migrations.
+- PostgreSQL persistence and database migrations.
 - Task ownership and access checks.
 - Authentication and protected API routes.
+
+### Boards
+
+- Board data model and PostgreSQL persistence.
+- Board creation and listing through the REST API.
+- Default board creation for users.
+- Task-to-board association through `board_id`.
+- Listing tasks belonging to a selected board.
+- Paginated board task retrieval.
+- Board access checks: users can access their own boards, while administrators can list and access all boards.
 
 ### Distributed Processing
 
@@ -142,8 +151,11 @@ The following functionality has already been implemented in the repository.
 - Next.js application.
 - Authentication pages.
 - Dashboard.
-- Task listing.
-- Task creation.
+- Task listing and creation.
+- Board selection in the dashboard.
+- Board creation from the dashboard.
+- Task creation in the currently selected board.
+- Next.js API proxy routes for boards and board tasks.
 - Live connection status.
 - Real-time task updates.
 - Responsive dashboard interface.
@@ -167,10 +179,10 @@ This roadmap describes the planned evolution of Task Platform into a collaborati
 
 Status: IN PROGRESS
 
-- [ ] Complete task CRUD operations.
-- [ ] Edit task title and supported task fields.
-- [ ] Add and edit task descriptions.
-- [ ] Delete tasks with appropriate authorization.
+- [x] Implement task CRUD operations.
+- [x] Edit task title and supported task fields.
+- [x] Add and edit task descriptions.
+- [x] Delete tasks with appropriate authorization.
 - [x] Implement server-side task pagination (`limit`, `offset`, and `total`).
 - [ ] Implement frontend pagination controls and page navigation.
 - [ ] Preserve correct task counts and pagination after modifications.
@@ -178,15 +190,17 @@ Status: IN PROGRESS
 
 ### Phase 2 — Board Architecture
 
-Status: PLANNED
+Status: IN PROGRESS
 
 Introduce the board concept as the foundation for dynamic task workflows.
 
-- [ ] Design the Board data model.
-- [ ] Associate tasks with boards.
-- [ ] Implement board creation and retrieval.
-- [ ] Define board ownership and access rules.
-- [ ] Prepare the architecture for multiple boards.
+- [x] Design and implement the Board data model.
+- [x] Associate tasks with boards.
+- [x] Implement board creation and retrieval APIs.
+- [x] Implement initial board ownership and access checks for users and administrators.
+- [x] Support multiple boards and default boards for users.
+- [ ] Add a dedicated frontend page listing boards and task counts.
+- [ ] Implement shared board membership and participant access.
 - [ ] Ensure the model can be extended to projects and organizations.
 
 ### Phase 3 — Dynamic Workflow Management

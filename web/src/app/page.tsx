@@ -4,7 +4,6 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { goAPI } from "@/lib/server/go-api";
-import CreateTaskForm from "@/components/tasks/create-task-form";
 import TaskLiveView from "@/components/tasks/task-live-view";
 import LogoutButton from "@/components/auth/logout-button";
 
@@ -29,6 +28,18 @@ type TaskListResponse = {
   total: number;
   limit: number;
   offset: number;
+};
+
+type BoardItem = {
+  id: number;
+  name: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+type BoardListResponse = {
+  items: BoardItem[];
 };
 
 function Icon({ name }: { name: string }) {
@@ -77,11 +88,35 @@ async function Dashboard() {
 
   const user = (await authResponse.json()) as UserResponse;
 
-  const tasksResponse = await goAPI("/tasks?limit=20&offset=0", {
+  const boardsResponse = await goAPI("/boards", {
     headers: {
       cookie: cookieHeader,
     },
   });
+
+  if (boardsResponse.status === 401) {
+    redirect("/login");
+  }
+
+  if (!boardsResponse.ok) {
+    throw new Error("Unable to load boards");
+  }
+
+  const boardData = (await boardsResponse.json()) as BoardListResponse;
+  const initialBoard = boardData.items.find((board) => board.is_default) ?? boardData.items[0];
+
+  if (!initialBoard) {
+    throw new Error("No boards are available for this workspace");
+  }
+
+  const tasksResponse = await goAPI(
+    `/boards/${initialBoard.id}/tasks?limit=20&offset=0`,
+    {
+      headers: {
+        cookie: cookieHeader,
+      },
+    },
+  );
 
   if (tasksResponse.status === 401) {
     redirect("/login");
@@ -158,12 +193,12 @@ async function Dashboard() {
           </section>
 
           <TaskLiveView
+            initialBoards={boardData.items}
+            initialBoardId={initialBoard.id}
             initialTasks={tasks}
             initialTotal={taskData.total}
             wsUrl={websocketUrl.toString()}
-          >
-            <CreateTaskForm />
-          </TaskLiveView>
+          />
 
           <footer className="footer"><span>© 2026 Task Platform</span><span><i /> All systems operational</span></footer>
         </div>

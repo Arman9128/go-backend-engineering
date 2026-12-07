@@ -7,7 +7,7 @@ type CreateTaskResponse = {
   error?: string;
 };
 
-export default function CreateTaskForm() {
+export default function CreateTaskForm({ boardId }: { boardId: number }) {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState("");
@@ -34,6 +34,7 @@ export default function CreateTaskForm() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
+          board_id: boardId,
           name: name.trim(),
           description: description.trim(),
           tags: tags

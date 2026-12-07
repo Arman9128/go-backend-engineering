@@ -1,7 +1,8 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import CreateTaskForm from "@/components/tasks/create-task-form";
 
 type TaskStatus = "pending" | "processing" | "completed" | "failed" | "rejected";
 
@@ -19,6 +20,14 @@ type TaskListResponse = {
   total: number;
   limit: number;
   offset: number;
+};
+
+type BoardItem = {
+  id: number;
+  name: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
 };
 
 type TaskActivity = {
@@ -243,17 +252,24 @@ function Icon({ name }: { name: "grid" | "clock" | "check" | "alert" }) {
 }
 
 export default function TaskLiveView({
+  initialBoards,
+  initialBoardId,
   initialTasks,
   initialTotal,
   wsUrl,
-  children,
 }: {
+  initialBoards: BoardItem[];
+  initialBoardId: number;
   initialTasks: TaskItem[];
   initialTotal: number;
   wsUrl: string;
-  children: ReactNode;
 }) {
   const router = useRouter();
+  const [boards, setBoards] = useState(initialBoards);
+  const [selectedBoardId, setSelectedBoardId] = useState(initialBoardId);
+  const [newBoardName, setNewBoardName] = useState("");
+  const [boardError, setBoardError] = useState<string | null>(null);
+  const [creatingBoard, setCreatingBoard] = useState(false);
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
   const [currentPage, setCurrentPage] = useState(1);
@@ -269,6 +285,56 @@ export default function TaskLiveView({
   const [activityTotal, setActivityTotal] = useState(0);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
+
+  function selectBoard(boardId: number) {
+    if (boardId === selectedBoardId) return;
+
+    setSelectedBoardId(boardId);
+    currentPageRef.current = 1;
+    setCurrentPage(1);
+    setTasks([]);
+    setTotal(0);
+    setBoardError(null);
+    setEditingTaskID(null);
+    setActivityTaskID(null);
+    setActivityItems([]);
+    setActivityTotal(0);
+  }
+
+  async function createBoard() {
+    const name = newBoardName.trim();
+    if (!name || creatingBoard) return;
+
+    setCreatingBoard(true);
+    setBoardError(null);
+
+    try {
+      const response = await fetch("/api/boards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error ?? "Unable to create board.");
+      }
+
+      const board = (await response.json()) as BoardItem;
+      setBoards((current) => [...current, board]);
+      setNewBoardName("");
+      selectBoard(board.id);
+    } catch (error) {
+      setBoardError(error instanceof Error ? error.message : "Unable to create board.");
+    } finally {
+      setCreatingBoard(false);
+    }
+  }
 
   async function loadTaskActivity(taskID: number) {
     setActivityTaskID(taskID);
@@ -516,7 +582,7 @@ export default function TaskLiveView({
       try {
         const offset = (currentPageRef.current - 1) * TASKS_PAGE_SIZE;
         const response = await fetch(
-          `/api/tasks?limit=${TASKS_PAGE_SIZE}&offset=${offset}`,
+          `/api/boards/${selectedBoardId}/tasks?limit=${TASKS_PAGE_SIZE}&offset=${offset}`,
           {
             cache: "no-store",
             signal: syncController.signal,
@@ -661,7 +727,7 @@ export default function TaskLiveView({
 
       socket?.close();
     };
-  }, [router, wsUrl]);
+  }, [router, wsUrl, selectedBoardId]);
 
   const stats = [
     {
@@ -723,7 +789,39 @@ export default function TaskLiveView({
             <p>Latest {tasks.length} of {total} tasks</p>
             <p aria-live="polite">{connectionLabels[connectionState]}</p>
           </div>
-          {children}
+          <div className="board-toolbar">
+            <select
+              className="board-select"
+              value={selectedBoardId}
+              onChange={(event) => selectBoard(Number(event.target.value))}
+              aria-label="Select board"
+            >
+              {boards.map((board) => (
+                <option key={board.id} value={board.id}>{board.name}</option>
+              ))}
+            </select>
+            <form
+              className="board-create-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void createBoard();
+              }}
+            >
+              <input
+                type="text"
+                value={newBoardName}
+                onChange={(event) => setNewBoardName(event.target.value)}
+                placeholder="New board name"
+                aria-label="New board name"
+                maxLength={100}
+              />
+              <button type="submit" disabled={creatingBoard || !newBoardName.trim()}>
+                {creatingBoard ? "Adding..." : "Add board"}
+              </button>
+            </form>
+            {boardError && <p className="board-error" role="alert">{boardError}</p>}
+          </div>
+          <CreateTaskForm boardId={selectedBoardId} />
         </div>
 
         {mutationError && (
