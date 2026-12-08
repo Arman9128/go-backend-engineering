@@ -2,10 +2,9 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import Link from "next/link";
 import { goAPI } from "@/lib/server/go-api";
 import TaskLiveView from "@/components/tasks/task-live-view";
-import LogoutButton from "@/components/auth/logout-button";
+import DashboardLayout from "@/components/dashboard/dashboard-layout";
 
 type UserResponse = {
   id: string;
@@ -36,34 +35,12 @@ type BoardItem = {
   is_default: boolean;
   created_at: string;
   updated_at: string;
+  task_count: number;
 };
 
 type BoardListResponse = {
   items: BoardItem[];
 };
-
-function Icon({ name }: { name: string }) {
-  const paths: Record<string, string> = {
-    grid: "M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z",
-    tasks: "M9 5h11 M9 12h11 M9 19h11 M4 5h.01 M4 12h.01 M4 19h.01",
-    users: "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 8v6 M23 11h-6",
-    chart: "M3 3v18h18 M18 17V9 M13 17V5 M8 17v-3",
-    settings: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 2.94-.08-.02a1.7 1.7 0 0 0-1.77.43l-.05.06h-3.4l-.05-.06a1.7 1.7 0 0 0-1.77-.43l-.08.02-1.7-2.94.06-.06A1.7 1.7 0 0 0 9.6 15l-.08-.03v-3.4l.08-.03a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.7-2.94.08.02a1.7 1.7 0 0 0 1.77-.43l.05-.06h3.4l.05.06a1.7 1.7 0 0 0 1.77.43l.08-.02 1.7 2.94-.06.06A1.7 1.7 0 0 0 19.6 12l.08.03v3.4z",
-    bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4",
-    search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16 M21 21l-4.35-4.35",
-    clock: "M12 8v4l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0",
-    check: "M20 6 9 17l-5-5",
-    alert: "M12 9v4 M12 17h.01 M10.3 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.7 3.86a2 2 0 0 0-3.4 0z",
-    arrow: "M7 17 17 7 M7 7h10v10",
-    more: "M12 5h.01 M12 12h.01 M12 19h.01",
-  };
-
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={paths[name] ?? paths.grid} />
-    </svg>
-  );
-}
 
 async function Dashboard() {
   const cookieStore = await cookies();
@@ -139,71 +116,38 @@ async function Dashboard() {
 
   await connection();
 
-  const userInitials = user.name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("");
-
   return (
-    <div className="dashboard">
-      <aside className="sidebar">
-        <Link className="brand" href="/">
-          <span className="brand-mark"><Icon name="grid" /></span>
-          <span>Task<span className="brand-light">Platform</span></span>
-        </Link>
-
-        <div className="sidebar-label">WORKSPACE</div>
-        <nav className="nav-list" aria-label="Main navigation">
-          <Link className="nav-item active" href="/"><Icon name="grid" />Overview</Link>
-          <a className="nav-item" href="#tasks"><Icon name="tasks" />Tasks<span className="nav-count">{taskData.total}</span></a>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <div className="plan-card">
-            <div className="plan-icon">✦</div>
-            <strong>Task Platform</strong>
-            <p>Your workspace is up and running.</p>
-            <div className="plan-status"><span /> System operational</div>
+    <DashboardLayout
+      user={user}
+      activeNav="overview"
+      breadcrumb="Overview"
+      taskCount={taskData.total}
+    >
+      <section className="welcome-row">
+        <div>
+          <div className="eyebrow">
+            {new Intl.DateTimeFormat("en-US", {
+              weekday: "long",
+              month: "long",
+              day: "numeric",
+              year: "numeric",
+            }).format(new Date()).toUpperCase()}
           </div>
-          <div className="sidebar-user">
-            <div className="avatar avatar-purple">{userInitials || "U"}</div>
-            <div className="user-details"><strong>{user.name}</strong><span>{user.role}</span></div>
-            <LogoutButton />
-          </div>
+          <h1>Welcome back, {user.name} <span>✦</span></h1>
+          <p className="page-subtitle">
+            Here&apos;s an overview of your workspace tasks.
+          </p>
         </div>
-      </aside>
+      </section>
 
-      <main className="main-content">
-        <header className="topbar">
-          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-divider">/</span><strong>Overview</strong></div>
-          <div className="topbar-actions">
-            <div className="avatar avatar-purple top-avatar">{userInitials || "U"}</div>
-          </div>
-        </header>
-
-        <div className="page-content">
-          <section className="welcome-row">
-            <div>
-              <div className="eyebrow">{new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(new Date()).toUpperCase()}</div>
-              <h1>Welcome back, {user.name} <span>✦</span></h1>
-              <p className="page-subtitle">Here&apos;s an overview of your workspace tasks.</p>
-            </div>
-          </section>
-
-          <TaskLiveView
-            initialBoards={boardData.items}
-            initialBoardId={initialBoard.id}
-            initialTasks={tasks}
-            initialTotal={taskData.total}
-            wsUrl={websocketUrl.toString()}
-          />
-
-          <footer className="footer"><span>© 2026 Task Platform</span><span><i /> All systems operational</span></footer>
-        </div>
-      </main>
-    </div>
+      <TaskLiveView
+        initialBoards={boardData.items}
+        initialBoardId={initialBoard.id}
+        initialTasks={tasks}
+        initialTotal={taskData.total}
+        wsUrl={websocketUrl.toString()}
+      />
+    </DashboardLayout>
   );
 }
 

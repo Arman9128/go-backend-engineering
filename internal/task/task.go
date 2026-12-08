@@ -46,6 +46,11 @@ type BoardStorage interface {
 	ListTasksForAdminBoardContext(ctx context.Context, boardID int64, limit, offset int) ([]Task, int, error)
 }
 
+type TaskOrderingStorage interface {
+	ReorderTasksForUserContext(ctx context.Context, userID uuid.UUID, boardID int64, status string, taskIDs []int64) error
+	ReorderTasksForAdminContext(ctx context.Context, boardID int64, status string, taskIDs []int64) error
+}
+
 type TaskMutationStorage interface {
 	UpdateForUserContext(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
 	UpdateForAdminContext(ctx context.Context, id int64, name, description string) error
@@ -432,6 +437,85 @@ func (s *Service) ListAnyBoardTasks(
 		return nil, 0, fmt.Errorf("list tasks for board %d: %w", boardID, err)
 	}
 	return items, total, nil
+}
+
+func validateTaskOrder(boardID int64, status string, taskIDs []int64) error {
+	if boardID <= 0 {
+		return fmt.Errorf("reorder board tasks: invalid board ID")
+	}
+
+	if !IsValidStatus(status) {
+		return fmt.Errorf("reorder board tasks: invalid column status %q", status)
+	}
+
+	if len(taskIDs) > MaxTaskListLimit {
+		return fmt.Errorf("reorder board tasks: too many task IDs")
+	}
+
+	seen := make(map[int64]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if id <= 0 {
+			return fmt.Errorf("reorder board tasks: invalid task ID")
+		}
+		if _, exists := seen[id]; exists {
+			return fmt.Errorf("reorder board tasks: duplicate task ID %d", id)
+		}
+		seen[id] = struct{}{}
+	}
+
+	return nil
+}
+
+func (s *Service) ReorderUserBoardTasks(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if userID == uuid.Nil {
+		return fmt.Errorf("reorder user board tasks: invalid user ID")
+	}
+	if err := validateTaskOrder(boardID, status, taskIDs); err != nil {
+		return err
+	}
+
+	storage, ok := s.storage.(TaskOrderingStorage)
+	if !ok {
+		return fmt.Errorf("reorder user board tasks: storage does not support task ordering")
+	}
+
+	if err := storage.ReorderTasksForUserContext(ctx, userID, boardID, status, taskIDs); err != nil {
+		return fmt.Errorf("reorder tasks for board %d: %w", boardID, err)
+	}
+	return nil
+}
+
+func (s *Service) ReorderAnyBoardTasks(
+	ctx context.Context,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateTaskOrder(boardID, status, taskIDs); err != nil {
+		return err
+	}
+
+	storage, ok := s.storage.(TaskOrderingStorage)
+	if !ok {
+		return fmt.Errorf("reorder board tasks: storage does not support task ordering")
+	}
+
+	if err := storage.ReorderTasksForAdminContext(ctx, boardID, status, taskIDs); err != nil {
+		return fmt.Errorf("reorder tasks for board %d: %w", boardID, err)
+	}
+	return nil
 }
 
 func (s *Service) UpdateUserTaskStatus(

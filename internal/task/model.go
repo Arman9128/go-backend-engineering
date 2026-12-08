@@ -19,6 +19,7 @@ type Board struct {
 	UserID    uuid.UUID
 	Name      string
 	IsDefault bool
+	TaskCount int
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -30,6 +31,7 @@ type Task struct {
 	Name        string
 	Description string
 	Status      string
+	Position    int64
 	CreatedAt   time.Time
 	Tags        []string
 }

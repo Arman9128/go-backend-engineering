@@ -56,13 +56,21 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 	var taskID int64
 	var createdAt time.Time
 	var boardID *int64
+	var position int64
 
 	if userID == nil {
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (name, description, status, tags)
-			VALUES ($1, $2, $3, $4)
-			RETURNING id, created_at
-		`, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
+			SELECT COALESCE(MAX(position), -1) + 1
+			FROM tasks
+			WHERE board_id IS NULL AND status = $1
+		`, taskData.Status).Scan(&position)
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `
+				INSERT INTO tasks (name, description, status, position, tags)
+				VALUES ($1, $2, $3, $4, $5)
+				RETURNING id, created_at
+			`, taskData.Name, taskData.Description, taskData.Status, position, tags).Scan(&taskID, &createdAt)
+		}
 	} else {
 		if taskData.BoardID == nil {
 			_, err = tx.ExecContext(ctx, `
@@ -79,6 +87,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
                                 SELECT id
                                 FROM boards
                                 WHERE user_id = $1 AND is_default = TRUE
+                                FOR UPDATE
                         `, *userID).Scan(&defaultBoardID)
 			if err != nil {
 				return fmt.Errorf("get default task board: %w", err)
@@ -90,6 +99,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
                                 SELECT id
                                 FROM boards
                                 WHERE id = $1 AND user_id = $2
+			FOR UPDATE
                         `, selectedBoardID, *userID).Scan(&selectedBoardID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -99,11 +109,20 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 			}
 			boardID = &selectedBoardID
 		}
-		err = tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (user_id, board_id, name, description, status, tags)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			RETURNING id, created_at
-		`, *userID, *boardID, taskData.Name, taskData.Description, taskData.Status, tags).Scan(&taskID, &createdAt)
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `
+				SELECT COALESCE(MAX(position), -1) + 1
+				FROM tasks
+				WHERE board_id = $1 AND status = $2
+			`, *boardID, taskData.Status).Scan(&position)
+		}
+		if err == nil {
+			err = tx.QueryRowContext(ctx, `
+				INSERT INTO tasks (user_id, board_id, name, description, status, position, tags)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				RETURNING id, created_at
+			`, *userID, *boardID, taskData.Name, taskData.Description, taskData.Status, position, tags).Scan(&taskID, &createdAt)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("save task in PostgreSQL: %w", err)
@@ -116,6 +135,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 		"name":        taskData.Name,
 		"description": taskData.Description,
 		"status":      taskData.Status,
+		"position":    position,
 		"created_at":  createdAt,
 		"tags":        tags,
 	})
@@ -148,6 +168,7 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 
 	taskData.ID = taskID
 	taskData.BoardID = boardID
+	taskData.Position = position
 	taskData.CreatedAt = createdAt
 
 	return nil
@@ -193,18 +214,22 @@ func (s *PostgresStorage) ListBoardsForUserContext(
 		return nil, fmt.Errorf("list user boards: valid user ID is required")
 	}
 	return s.listBoardsContext(ctx, `
-                SELECT id, user_id, name, is_default, created_at, updated_at
-                FROM boards
-                WHERE user_id = $1
-                ORDER BY created_at DESC, id DESC
+                SELECT b.id, b.user_id, b.name, b.is_default,
+                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+                       b.created_at, b.updated_at
+                FROM boards b
+                WHERE b.user_id = $1
+                ORDER BY b.created_at DESC, b.id DESC
         `, userID)
 }
 
 func (s *PostgresStorage) ListBoardsForAdminContext(ctx context.Context) ([]task.Board, error) {
 	return s.listBoardsContext(ctx, `
-                SELECT id, user_id, name, is_default, created_at, updated_at
-                FROM boards
-                ORDER BY created_at DESC, id DESC
+                SELECT b.id, b.user_id, b.name, b.is_default,
+                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+                       b.created_at, b.updated_at
+                FROM boards b
+                ORDER BY b.created_at DESC, b.id DESC
         `)
 }
 
@@ -231,6 +256,7 @@ func (s *PostgresStorage) listBoardsContext(
 			&board.UserID,
 			&board.Name,
 			&board.IsDefault,
+			&board.TaskCount,
 			&board.CreatedAt,
 			&board.UpdatedAt,
 		); err != nil {
@@ -274,10 +300,10 @@ func (s *PostgresStorage) ListTasksForUserBoardContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE board_id = $1 AND user_id = $2`,
 		`
-                        SELECT id, user_id, board_id, name, description, status, created_at, tags
+                        SELECT id, user_id, board_id, name, description, status, position, created_at, tags
                         FROM tasks
                         WHERE board_id = $1 AND user_id = $2
-                        ORDER BY created_at DESC, id DESC
+                        ORDER BY position ASC, id ASC
                         LIMIT $3 OFFSET $4
                 `,
 		[]any{boardID, userID},
@@ -311,10 +337,10 @@ func (s *PostgresStorage) ListTasksForAdminBoardContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
 		`
-                        SELECT id, user_id, board_id, name, description, status, created_at, tags
+                        SELECT id, user_id, board_id, name, description, status, position, created_at, tags
                         FROM tasks
                         WHERE board_id = $1
-                        ORDER BY created_at DESC, id DESC
+                        ORDER BY position ASC, id ASC
                         LIMIT $2 OFFSET $3
                 `,
 		[]any{boardID},
@@ -337,7 +363,7 @@ func (s *PostgresStorage) ListForUserContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE user_id = $1`,
 		`
-			SELECT id, user_id, board_id, name, description, status, created_at, tags
+			SELECT id, user_id, board_id, name, description, status, position, created_at, tags
 			FROM tasks
 			WHERE user_id = $1
 			ORDER BY created_at DESC, id DESC
@@ -358,7 +384,7 @@ func (s *PostgresStorage) ListForAdminContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks`,
 		`
-			SELECT id, user_id, board_id, name, description, status, created_at, tags
+			SELECT id, user_id, board_id, name, description, status, position, created_at, tags
 			FROM tasks
 			ORDER BY created_at DESC, id DESC
 			LIMIT $1 OFFSET $2
@@ -418,6 +444,7 @@ func (s *PostgresStorage) listTasksContext(
 			&foundTask.Name,
 			&foundTask.Description,
 			&foundTask.Status,
+			&foundTask.Position,
 			&foundTask.CreatedAt,
 			&foundTask.Tags,
 		); err != nil {
@@ -599,7 +626,7 @@ func (s *PostgresStorage) GetByID(id int64) (task.Task, error) {
 
 func (s *PostgresStorage) GetByIDContext(ctx context.Context, id int64) (task.Task, error) {
 	return s.getTaskContext(ctx, `
-		SELECT id, user_id, board_id, name, description, status, created_at, tags
+		SELECT id, user_id, board_id, name, description, status, position, created_at, tags
 		FROM tasks
 		WHERE id = $1
 	`, id)
@@ -611,7 +638,7 @@ func (s *PostgresStorage) GetByIDForUserContext(ctx context.Context, userID uuid
 	}
 
 	return s.getTaskContext(ctx, `
-		SELECT id, user_id, board_id, name, description, status, created_at, tags
+		SELECT id, user_id, board_id, name, description, status, position, created_at, tags
 		FROM tasks
 		WHERE id = $1 AND user_id = $2
 	`, id, userID)
@@ -635,6 +662,7 @@ func (s *PostgresStorage) getTaskContext(ctx context.Context, query string, args
 		&foundTask.Name,
 		&foundTask.Description,
 		&foundTask.Status,
+		&foundTask.Position,
 		&foundTask.CreatedAt,
 		&foundTask.Tags,
 	)
@@ -1162,3 +1190,151 @@ func insertTaskActivity(
 
 	return nil
 }
+
+func (s *PostgresStorage) ReorderTasksForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("reorder user board tasks: invalid user ID")
+	}
+	return s.reorderBoardTasks(ctx, &userID, boardID, status, taskIDs)
+}
+
+func (s *PostgresStorage) ReorderTasksForAdminContext(
+	ctx context.Context,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	return s.reorderBoardTasks(ctx, nil, boardID, status, taskIDs)
+}
+
+func (s *PostgresStorage) reorderBoardTasks(
+	ctx context.Context,
+	userID *uuid.UUID,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin task reorder transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var lockedBoardID int64
+	if userID != nil {
+		err = tx.QueryRowContext(ctx, `
+                        SELECT id
+                        FROM boards
+                        WHERE id = $1 AND user_id = $2
+                        FOR UPDATE
+                `, boardID, *userID).Scan(&lockedBoardID)
+	} else {
+		err = tx.QueryRowContext(ctx, `
+                        SELECT id
+                        FROM boards
+                        WHERE id = $1
+                        FOR UPDATE
+                `, boardID).Scan(&lockedBoardID)
+	}
+
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("lock board %d for task reorder: %w", boardID, err)
+	}
+
+	query := `
+                SELECT id
+                FROM tasks
+                WHERE board_id = $1 AND status = $2
+                ORDER BY position ASC, id ASC
+                FOR UPDATE
+        `
+	args := []any{boardID, status}
+
+	if userID != nil {
+		query = `
+                        SELECT id
+                        FROM tasks
+                        WHERE board_id = $1 AND user_id = $2 AND status = $3
+                        ORDER BY position ASC, id ASC
+                        FOR UPDATE
+                `
+		args = []any{boardID, *userID, status}
+	}
+
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("lock tasks for board %d reorder: %w", boardID, err)
+	}
+
+	existingIDs := make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan task ID for board reorder: %w", err)
+		}
+		existingIDs[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate tasks for board reorder: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close task rows for board reorder: %w", err)
+	}
+
+	if len(existingIDs) != len(taskIDs) {
+		return fmt.Errorf("reorder board tasks: task list does not match column contents")
+	}
+
+	seen := make(map[int64]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Errorf("reorder board tasks: duplicate task ID %d", id)
+		}
+		seen[id] = struct{}{}
+
+		if _, exists := existingIDs[id]; !exists {
+			return fmt.Errorf("reorder board tasks: task %d does not belong to this column", id)
+		}
+	}
+
+	for position, id := range taskIDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(ctx, `
+                        UPDATE tasks
+                        SET position = $1
+                        WHERE id = $2 AND board_id = $3 AND status = $4
+                `, position, id, boardID, status)
+		if err != nil {
+			return fmt.Errorf("update position for task %d: %w", id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit task reorder transaction: %w", err)
+	}
+
+	return nil
+}
+
+var _ task.TaskOrderingStorage = (*PostgresStorage)(nil)

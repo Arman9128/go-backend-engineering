@@ -1595,3 +1595,165 @@ func newPostgresTestDB(t *testing.T, maxMigration ...int) *sql.DB {
 
 	return db
 }
+
+func TestPostgresStorageReorderTasksForUser(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	db := newPostgresTestDB(t)
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+	userID := uuid.New()
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO users (id, email, name)
+		VALUES ($1, $2, $3)
+	`, userID, fmt.Sprintf("reorder-%s@example.com", userID), "Reorder Test"); err != nil {
+		t.Fatalf("create test user: %v", err)
+	}
+
+	board, err := storage.CreateBoardForUserContext(ctx, userID, "Reorder test board")
+	if err != nil {
+		t.Fatalf("create test board: %v", err)
+	}
+
+	tasks := make([]*task.Task, 3)
+	for i := range tasks {
+		tasks[i] = &task.Task{
+			UserID:  &userID,
+			BoardID: &board.ID,
+			Name:    fmt.Sprintf("reorder-task-%d", i),
+			Status:  task.StatusPending,
+		}
+		if err := storage.SaveForUserContext(ctx, tasks[i]); err != nil {
+			t.Fatalf("save task %d: %v", i, err)
+		}
+	}
+
+	processingTask := &task.Task{
+		UserID:  &userID,
+		BoardID: &board.ID,
+		Name:    "reorder-processing-task",
+		Status:  task.StatusProcessing,
+	}
+	if err := storage.SaveForUserContext(ctx, processingTask); err != nil {
+		t.Fatalf("save processing task: %v", err)
+	}
+
+	orderedIDs := []int64{tasks[2].ID, tasks[0].ID, tasks[1].ID}
+	if err := storage.ReorderTasksForUserContext(
+		ctx, userID, board.ID, task.StatusPending, orderedIDs,
+	); err != nil {
+		t.Fatalf("reorder tasks: %v", err)
+	}
+
+	assertPositions := func(wantIDs []int64) {
+		t.Helper()
+
+		rows, err := db.QueryContext(ctx, `
+			SELECT id, position
+			FROM tasks
+			WHERE board_id = $1 AND user_id = $2 AND status = $3
+			ORDER BY position ASC, id ASC
+		`, board.ID, userID, task.StatusPending)
+		if err != nil {
+			t.Fatalf("query task positions: %v", err)
+		}
+		defer rows.Close()
+
+		var gotIDs []int64
+		for rows.Next() {
+			var id, position int64
+			if err := rows.Scan(&id, &position); err != nil {
+				t.Fatalf("scan task position: %v", err)
+			}
+			if position != int64(len(gotIDs)) {
+				t.Errorf("task %d position = %d, want %d", id, position, len(gotIDs))
+			}
+			gotIDs = append(gotIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate task positions: %v", err)
+		}
+
+		if len(gotIDs) != len(wantIDs) {
+			t.Fatalf("ordered task count = %d, want %d", len(gotIDs), len(wantIDs))
+		}
+		for i := range wantIDs {
+			if gotIDs[i] != wantIDs[i] {
+				t.Errorf("task at position %d = %d, want %d", i, gotIDs[i], wantIDs[i])
+			}
+		}
+	}
+
+	assertPositions(orderedIDs)
+
+	var processingStatus string
+	var processingPosition int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT status, position
+		FROM tasks
+		WHERE id = $1 AND board_id = $2 AND user_id = $3
+	`, processingTask.ID, board.ID, userID).Scan(&processingStatus, &processingPosition); err != nil {
+		t.Fatalf("query processing task: %v", err)
+	}
+	if processingStatus != task.StatusProcessing {
+		t.Errorf("processing task status = %q, want %q", processingStatus, task.StatusProcessing)
+	}
+	if processingPosition != 0 {
+		t.Errorf("processing task position = %d, want 0", processingPosition)
+	}
+
+	invalidOrders := []struct {
+		name string
+		ids  []int64
+	}{
+		{name: "duplicate ID", ids: []int64{tasks[2].ID, tasks[2].ID, tasks[1].ID}},
+		{name: "incomplete list", ids: []int64{tasks[2].ID, tasks[0].ID}},
+		{name: "unknown ID", ids: []int64{tasks[2].ID, tasks[0].ID, 999999999}},
+	}
+
+	for _, test := range invalidOrders {
+		t.Run(test.name, func(t *testing.T) {
+			if err := storage.ReorderTasksForUserContext(
+				ctx, userID, board.ID, task.StatusPending, test.ids,
+			); err == nil {
+				t.Fatal("expected reorder to fail")
+			}
+			assertPositions(orderedIDs)
+		})
+	}
+}
+
+func TestPostgresStorageReorderTasksRejectsForeignBoard(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	db := newPostgresTestDB(t)
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+	userA := uuid.New()
+	userB := uuid.New()
+
+	for i, userID := range []uuid.UUID{userA, userB} {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO users (id, email, name)
+			VALUES ($1, $2, $3)
+		`, userID, fmt.Sprintf("reorder-foreign-%d-%s@example.com", i, userID), "Reorder Foreign Board Test"); err != nil {
+			t.Fatalf("create test user %d: %v", i, err)
+		}
+	}
+
+	board, err := storage.CreateBoardForUserContext(ctx, userA, "User A board")
+	if err != nil {
+		t.Fatalf("create user A board: %v", err)
+	}
+
+	if err := storage.ReorderTasksForUserContext(
+		ctx, userB, board.ID, task.StatusPending, []int64{},
+	); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Fatalf("reorder foreign board error = %v, want %v", err, task.ErrBoardNotFound)
+	}
+}

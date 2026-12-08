@@ -89,6 +89,20 @@ func (m *MemoryStorage) recordActivityLocked(
 }
 
 func (m *MemoryStorage) saveTaskLocked(taskData *task.Task, actorID *uuid.UUID) error {
+	var nextPosition int64
+
+	for _, existing := range m.tasks {
+		sameBoard := existing.BoardID == nil && taskData.BoardID == nil
+		if existing.BoardID != nil && taskData.BoardID != nil {
+			sameBoard = *existing.BoardID == *taskData.BoardID
+		}
+
+		if sameBoard && existing.Status == taskData.Status && existing.Position >= nextPosition {
+			nextPosition = existing.Position + 1
+		}
+	}
+
+	taskData.Position = nextPosition
 	taskData.ID = m.nextID
 	m.nextID++
 
@@ -743,7 +757,13 @@ func (m *MemoryStorage) ListBoardsForUserContext(
 			return nil, err
 		}
 		if board.UserID == userID {
-			items = append(items, *board)
+			boardCopy := *board
+			for _, taskData := range m.tasks {
+				if taskData.BoardID != nil && *taskData.BoardID == board.ID {
+					boardCopy.TaskCount++
+				}
+			}
+			items = append(items, boardCopy)
 		}
 	}
 
@@ -772,7 +792,13 @@ func (m *MemoryStorage) ListBoardsForAdminContext(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		items = append(items, *board)
+		boardCopy := *board
+		for _, taskData := range m.tasks {
+			if taskData.BoardID != nil && *taskData.BoardID == board.ID {
+				boardCopy.TaskCount++
+			}
+		}
+		items = append(items, boardCopy)
 	}
 
 	sort.Slice(items, func(i, j int) bool {
@@ -858,10 +884,10 @@ func (m *MemoryStorage) listBoardTasks(
 	}
 
 	sort.Slice(items, func(i, j int) bool {
-		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
-			return items[i].ID > items[j].ID
+		if items[i].Position == items[j].Position {
+			return items[i].ID < items[j].ID
 		}
-		return items[i].CreatedAt.After(items[j].CreatedAt)
+		return items[i].Position < items[j].Position
 	})
 
 	total := len(items)
@@ -876,3 +902,90 @@ func (m *MemoryStorage) listBoardTasks(
 
 	return items[offset:end], total, nil
 }
+
+func (m *MemoryStorage) ReorderTasksForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("reorder user board tasks: invalid user ID")
+	}
+	return m.reorderBoardTasks(ctx, &userID, boardID, status, taskIDs)
+}
+
+func (m *MemoryStorage) ReorderTasksForAdminContext(
+	ctx context.Context,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	return m.reorderBoardTasks(ctx, nil, boardID, status, taskIDs)
+}
+
+func (m *MemoryStorage) reorderBoardTasks(
+	ctx context.Context,
+	userID *uuid.UUID,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	board, exists := m.boards[boardID]
+	if !exists || (userID != nil && board.UserID != *userID) {
+		return task.ErrBoardNotFound
+	}
+
+	columnTasks := make(map[int64]*task.Task)
+	for id, taskData := range m.tasks {
+		if taskData.BoardID == nil || *taskData.BoardID != boardID ||
+			taskData.Status != status {
+			continue
+		}
+		if userID != nil &&
+			(taskData.UserID == nil || *taskData.UserID != *userID) {
+			continue
+		}
+		columnTasks[id] = taskData
+	}
+
+	if len(columnTasks) != len(taskIDs) {
+		return fmt.Errorf("reorder board tasks: task list does not match column contents")
+	}
+
+	seen := make(map[int64]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Errorf("reorder board tasks: duplicate task ID %d", id)
+		}
+		seen[id] = struct{}{}
+
+		if _, exists := columnTasks[id]; !exists {
+			return fmt.Errorf("reorder board tasks: task %d does not belong to this column", id)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	for position, id := range taskIDs {
+		columnTasks[id].Position = int64(position)
+	}
+
+	return nil
+}
+
+var _ task.TaskOrderingStorage = (*MemoryStorage)(nil)

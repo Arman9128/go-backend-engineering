@@ -1020,3 +1020,151 @@ func TestMemoryStorageCompleteTaskActivityHasNoActor(t *testing.T) {
 		t.Errorf("worker activity details = %v", activities[0].Details)
 	}
 }
+
+func TestMemoryStorageReorderTasksForUser(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+	userID := uuid.New()
+
+	board, err := storage.CreateBoardForUserContext(ctx, userID, "Test board")
+	if err != nil {
+		t.Fatalf("create board: %v", err)
+	}
+
+	var tasks []*task.Task
+	for _, name := range []string{"first", "second", "third"} {
+		newTask := &task.Task{
+			UserID:  &userID,
+			BoardID: &board.ID,
+			Name:    name,
+			Status:  task.StatusPending,
+		}
+		if err := storage.SaveForUserContext(ctx, newTask); err != nil {
+			t.Fatalf("save task %q: %v", name, err)
+		}
+		tasks = append(tasks, newTask)
+	}
+
+	taskIDs := []int64{tasks[2].ID, tasks[0].ID, tasks[1].ID}
+	if err := storage.ReorderTasksForUserContext(
+		ctx, userID, board.ID, task.StatusPending, taskIDs,
+	); err != nil {
+		t.Fatalf("reorder tasks: %v", err)
+	}
+
+	for position, id := range taskIDs {
+		foundTask, err := storage.GetByIDForUserContext(ctx, userID, id)
+		if err != nil {
+			t.Fatalf("get task %d: %v", id, err)
+		}
+		if foundTask.Position != int64(position) {
+			t.Errorf("task %d position = %d, want %d",
+				id, foundTask.Position, position)
+		}
+	}
+}
+
+func TestMemoryStorageReorderTasksForUserRejectsInvalidOrderWithoutChanges(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+	userID := uuid.New()
+
+	board, err := storage.CreateBoardForUserContext(ctx, userID, "Test board")
+	if err != nil {
+		t.Fatalf("create board: %v", err)
+	}
+
+	var tasks []*task.Task
+	for _, name := range []string{"first", "second", "third"} {
+		newTask := &task.Task{
+			UserID:  &userID,
+			BoardID: &board.ID,
+			Name:    name,
+			Status:  task.StatusPending,
+		}
+		if err := storage.SaveForUserContext(ctx, newTask); err != nil {
+			t.Fatalf("save task %q: %v", name, err)
+		}
+		tasks = append(tasks, newTask)
+	}
+
+	invalidOrders := []struct {
+		name string
+		ids  []int64
+	}{
+		{
+			name: "duplicate task ID",
+			ids:  []int64{tasks[0].ID, tasks[0].ID, tasks[2].ID},
+		},
+		{
+			name: "missing task ID",
+			ids:  []int64{tasks[0].ID, tasks[1].ID},
+		},
+		{
+			name: "foreign task ID",
+			ids:  []int64{tasks[0].ID, tasks[1].ID, 999999},
+		},
+	}
+
+	for _, testCase := range invalidOrders {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := storage.ReorderTasksForUserContext(
+				ctx, userID, board.ID, task.StatusPending, testCase.ids,
+			)
+			if err == nil {
+				t.Fatal("expected reorder to fail")
+			}
+
+			for position, originalTask := range tasks {
+				foundTask, err := storage.GetByIDForUserContext(
+					ctx, userID, originalTask.ID,
+				)
+				if err != nil {
+					t.Fatalf("get task %d: %v", originalTask.ID, err)
+				}
+				if foundTask.Position != int64(position) {
+					t.Errorf("task %d position = %d, want unchanged position %d",
+						originalTask.ID, foundTask.Position, position)
+				}
+			}
+		})
+	}
+}
+
+func TestMemoryStorageReorderTasksForUserRejectsForeignBoard(t *testing.T) {
+	storage := NewMemoryStorage()
+	ctx := context.Background()
+	userA := uuid.New()
+	userB := uuid.New()
+
+	boardB, err := storage.CreateBoardForUserContext(ctx, userB, "User B board")
+	if err != nil {
+		t.Fatalf("create user B board: %v", err)
+	}
+
+	newTask := &task.Task{
+		UserID:  &userB,
+		BoardID: &boardB.ID,
+		Name:    "user B task",
+		Status:  task.StatusPending,
+	}
+	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
+		t.Fatalf("save user B task: %v", err)
+	}
+
+	err = storage.ReorderTasksForUserContext(
+		ctx, userA, boardB.ID, task.StatusPending, []int64{newTask.ID},
+	)
+	if !errors.Is(err, task.ErrBoardNotFound) {
+		t.Fatalf("reorder foreign board error = %v, want %v",
+			err, task.ErrBoardNotFound)
+	}
+
+	foundTask, err := storage.GetByIDForUserContext(ctx, userB, newTask.ID)
+	if err != nil {
+		t.Fatalf("get user B task: %v", err)
+	}
+	if foundTask.Position != 0 {
+		t.Errorf("task position = %d, want 0", foundTask.Position)
+	}
+}

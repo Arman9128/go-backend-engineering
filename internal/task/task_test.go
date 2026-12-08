@@ -1062,3 +1062,27 @@ func TestTaskMutationService(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateTaskOrder(t *testing.T) {
+	statuses := []string{
+		StatusPending,
+		StatusProcessing,
+		StatusCompleted,
+		StatusFailed,
+		StatusRejected,
+	}
+
+	for _, status := range statuses {
+		t.Run(status, func(t *testing.T) {
+			if err := validateTaskOrder(1, status, []int64{1, 2, 3}); err != nil {
+				t.Fatalf("validateTaskOrder(%q): %v", status, err)
+			}
+		})
+	}
+
+	t.Run("unknown status", func(t *testing.T) {
+		if err := validateTaskOrder(1, "unknown", []int64{1}); err == nil {
+			t.Fatal("expected validation error for unknown status")
+		}
+	})
+}

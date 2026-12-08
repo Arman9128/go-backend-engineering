@@ -61,6 +61,7 @@ type taskResponse struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Status      string    `json:"status"`
+	Position    int64     `json:"position"`
 	CreatedAt   time.Time `json:"created_at"`
 	Tags        []string  `json:"tags"`
 }
@@ -240,6 +241,7 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 		Name:        taskData.Name,
 		Description: taskData.Description,
 		Status:      taskData.Status,
+		Position:    taskData.Position,
 		CreatedAt:   taskData.CreatedAt,
 		Tags:        tags,
 	}

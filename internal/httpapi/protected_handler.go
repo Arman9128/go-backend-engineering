@@ -35,6 +35,11 @@ type OwnedTaskService interface {
 	ListAnyBoardTasks(ctx context.Context, boardID int64, limit, offset int) ([]task.Task, int, error)
 }
 
+type TaskOrderingService interface {
+	ReorderUserBoardTasks(ctx context.Context, userID uuid.UUID, boardID int64, status string, taskIDs []int64) error
+	ReorderAnyBoardTasks(ctx context.Context, boardID int64, status string, taskIDs []int64) error
+}
+
 type createOwnedTaskRequest struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
@@ -53,10 +58,16 @@ type createBoardRequest struct {
 	Name string `json:"name"`
 }
 
+type reorderBoardTasksRequest struct {
+	Status  string  `json:"status"`
+	TaskIDs []int64 `json:"task_ids"`
+}
+
 type boardResponse struct {
 	ID        int64     `json:"id"`
 	Name      string    `json:"name"`
 	IsDefault bool      `json:"is_default"`
+	TaskCount int       `json:"task_count"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -103,6 +114,12 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	mux.Handle("GET /boards/{id}/tasks", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.listOwnedBoardTasks(w, r, service)
 	})))
+	mux.Handle("PATCH /boards/{id}/tasks/order", validateOrigin(
+		identityHandler.allowedOrigin,
+		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.reorderOwnedBoardTasks(w, r, service)
+		})),
+	))
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +327,7 @@ func (h *Handler) listOwnedTasks(w http.ResponseWriter, r *http.Request, service
 func newBoardResponse(board *task.Board) boardResponse {
 	return boardResponse{
 		ID: board.ID, Name: board.Name, IsDefault: board.IsDefault,
+		TaskCount: board.TaskCount,
 		CreatedAt: board.CreatedAt, UpdatedAt: board.UpdatedAt,
 	}
 }
@@ -422,6 +440,63 @@ func (h *Handler) listOwnedBoardTasks(w http.ResponseWriter, r *http.Request, se
 	writeJSON(w, http.StatusOK, taskListResponse{
 		Items: responses, Total: total, Limit: limit, Offset: offset,
 	})
+}
+
+func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || boardID <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var request reorderBoardTasksRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
+		return
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+		return
+	}
+
+	request.Status = strings.TrimSpace(request.Status)
+	if request.Status == "" || request.TaskIDs == nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status and task_ids are required"})
+		return
+	}
+
+	orderingService, ok := service.(TaskOrderingService)
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "task ordering service temporarily unavailable"})
+		return
+	}
+
+	if user.Role == identity.RoleAdmin {
+		err = orderingService.ReorderAnyBoardTasks(r.Context(), boardID, request.Status, request.TaskIDs)
+	} else {
+		err = orderingService.ReorderUserBoardTasks(r.Context(), user.ID, boardID, request.Status, request.TaskIDs)
+	}
+
+	if err != nil {
+		if errors.Is(err, task.ErrBoardNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task order"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
 func (h *Handler) listOwnedTaskActivity(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
