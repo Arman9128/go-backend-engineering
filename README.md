@@ -41,13 +41,14 @@ The practical application is the main environment for applying and validating th
 - React
 - TypeScript
 - WebSockets
+- Prometheus
+- Grafana
+- Node Exporter
 
 ### Planned technologies
 
 - RabbitMQ
 - Kubernetes
-- Prometheus
-- Grafana
 - OpenTelemetry
 - GitHub Actions
 
@@ -168,6 +169,30 @@ The following functionality has already been implemented in the repository.
 - PostgreSQL and Redis integration testing.
 - Go race detector.
 - `go vet` static analysis.
+
+### Monitoring and Observability
+
+- Prometheus for metrics collection.
+- Node Exporter for exposing available system and runtime metrics.
+- Grafana for metrics visualization and dashboards.
+- Prometheus scrapes configured targets every 15 seconds.
+- Prometheus metrics retention: 15 days.
+- Persistent Docker volumes for Prometheus and Grafana data.
+- Initial `Go Backend Monitoring` Grafana dashboard with service availability metrics.
+
+Local monitoring endpoints:
+
+| Service | URL |
+|---|---|
+| Prometheus | `http://localhost:9090` |
+| Grafana | `http://localhost:3001` |
+| Node Exporter metrics | `http://localhost:9100/metrics` |
+
+Grafana uses the `admin` username and the password configured through
+`GRAFANA_ADMIN_PASSWORD` in the local `.env` file.
+
+The current Node Exporter setup does not mount the host root filesystem.
+Therefore, full host-level CPU, memory, and disk monitoring is not configured yet.
 
 The current implementation is a working foundation. The features listed in the development roadmap below are not considered implemented until they have been developed and tested.
 
@@ -345,8 +370,8 @@ After the main product functionality is implemented and validated, development w
 ### Observability and Reliability
 
 - Structured logging.
-- Prometheus metrics.
-- Grafana dashboards.
+- Application-level Prometheus metrics for the Go backend.
+- Extended Grafana dashboards for application and infrastructure metrics.
 - OpenTelemetry tracing.
 - Distributed request tracing.
 - Health checks and readiness probes.
