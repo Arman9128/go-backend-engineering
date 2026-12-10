@@ -1,25 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-
-type TaskStatus =
-  | "pending"
-  | "processing"
-  | "completed"
-  | "failed"
-  | "rejected";
-
-type TaskItem = {
-  id: number;
-  name: string;
-  description: string;
-  status: TaskStatus;
-  position: number;
-  created_at: string;
-  tags: string[];
-};
+import {
+  BOARD_TASK_LIMIT,
+  useBoardLiveUpdates,
+  type BoardTask as TaskItem,
+  type ConnectionState,
+  type TaskStatus,
+} from "@/components/boards/use-board-live-updates";
 
 type BoardItem = {
   id: number;
@@ -34,6 +24,14 @@ type KanbanBoardProps = {
   board: BoardItem;
   initialTasks: TaskItem[];
   total: number;
+  wsUrl: string;
+};
+
+const connectionLabels: Record<ConnectionState, string> = {
+  connecting: "Connecting…",
+  syncing: "Synchronizing…",
+  connected: "Live",
+  reconnecting: "Reconnecting…",
 };
 
 const columns: {
@@ -144,17 +142,37 @@ function formatDate(value: string): string {
 export default function KanbanBoard({
   board,
   initialTasks,
-  total,
+  total: initialTotal,
+  wsUrl,
 }: KanbanBoardProps) {
   const router = useRouter();
   const [tasks, setTasks] = useState(initialTasks);
+  const [total, setTotal] = useState(initialTotal);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
   const [movingTaskIds, setMovingTaskIds] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  // Take fresh server data after router.refresh() without an extra render
+  // pass: https://react.dev/learn/you-might-not-need-an-effect
+  const [serverData, setServerData] = useState({ initialTasks, initialTotal });
+  if (
+    serverData.initialTasks !== initialTasks ||
+    serverData.initialTotal !== initialTotal
+  ) {
+    setServerData({ initialTasks, initialTotal });
     setTasks(initialTasks);
-  }, [initialTasks]);
+    setTotal(initialTotal);
+  }
+
+  const redirectToLogin = useCallback(() => router.replace("/login"), [router]);
+  const connectionState = useBoardLiveUpdates({
+    boardId: board.id,
+    wsUrl,
+    tasks,
+    setTasks,
+    setTotal,
+    onUnauthorized: redirectToLogin,
+  });
 
   async function handleDrop(
     event: React.DragEvent<HTMLElement>,
@@ -177,7 +195,7 @@ export default function KanbanBoard({
       return;
     }
 
-    if (total > 100 || tasks.length !== total) {
+    if (total > BOARD_TASK_LIMIT || tasks.length !== total) {
       setError(
         "Reordering is unavailable because this board has more than 100 tasks or not all tasks are loaded.",
       );
@@ -304,6 +322,12 @@ export default function KanbanBoard({
         <div className="kanban-heading-count">
           <strong>{total}</strong>
           <span>{total === 1 ? "task" : "tasks"} on this board</span>
+          <span
+            className={`kanban-connection kanban-connection-${connectionState}`}
+            aria-live="polite"
+          >
+            {connectionLabels[connectionState]}
+          </span>
         </div>
       </div>
 
@@ -313,9 +337,9 @@ export default function KanbanBoard({
         </div>
       )}
 
-      {total > initialTasks.length && (
+      {total > tasks.length && (
         <div className="kanban-limit-notice" role="status">
-          Showing the first {initialTasks.length} of {total} tasks.
+          Showing the first {tasks.length} of {total} tasks.
         </div>
       )}
 

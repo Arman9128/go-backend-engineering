@@ -162,6 +162,8 @@ The following functionality has already been implemented in the repository.
 - Origin validation.
 - Real-time task notifications: `task.created`, `task.updated`, `task.status_changed`, `task.moved`, and `task.deleted`.
 - Owner-based event delivery.
+- Live Kanban board: moves, status changes, edits, creations, and deletions made in another browser appear without a page refresh.
+- Reconciliation with the REST API after every (re)connection; events that arrive meanwhile are buffered and applied afterwards.
 - Slow-client handling.
 
 ### Frontend
@@ -314,9 +316,9 @@ Requirements:
 
 - [x] Broadcast task creation, editing, deletion, and movement.
 - [ ] Broadcast workflow changes.
-- [ ] Synchronize connected clients without manual page refresh.
+- [x] Synchronize connected clients without manual page refresh.
 - [ ] Validate event access and user permissions.
-- [ ] Handle duplicate and out-of-order events.
+- [ ] Handle duplicate and out-of-order events. The Kanban board ignores duplicate events and events older than one already applied to the same task; the dashboard ignores duplicates only.
 - [x] Implement client reconnection with exponential backoff and jitter.
 - [x] Reconcile frontend state with the REST API after reconnection.
 - [ ] Test multiple users modifying the same board.

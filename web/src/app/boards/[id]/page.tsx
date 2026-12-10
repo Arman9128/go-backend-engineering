@@ -117,6 +117,14 @@ async function BoardDetails({ params }: RouteContext) {
 
   const taskData = (await tasksResponse.json()) as TaskListResponse;
 
+  const apiBaseUrl = process.env.GO_API_URL;
+  if (!apiBaseUrl) {
+    throw new Error("Backend API URL is not configured");
+  }
+
+  const websocketUrl = new URL("/ws", apiBaseUrl);
+  websocketUrl.protocol = websocketUrl.protocol === "https:" ? "wss:" : "ws:";
+
   await connection();
 
   return (
@@ -130,6 +138,7 @@ async function BoardDetails({ params }: RouteContext) {
         board={board}
         initialTasks={taskData.items}
         total={taskData.total}
+        wsUrl={websocketUrl.toString()}
       />
     </DashboardLayout>
   );
