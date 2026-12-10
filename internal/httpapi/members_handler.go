@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -70,6 +71,113 @@ func (h *Handler) registerBoardMemberRoutes(mux *http.ServeMux, identityHandler 
 	mux.Handle("POST /boards/{id}/members", mutation(h.addBoardMember))
 	mux.Handle("PATCH /boards/{id}/members/{userId}", mutation(h.updateBoardMember))
 	mux.Handle("DELETE /boards/{id}/members/{userId}", mutation(h.removeBoardMember))
+
+	if inviter, ok := service.(BoardInvitationService); ok {
+		mux.Handle("GET /boards/{id}/invitations", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.listBoardInvitations(w, r, inviter)
+		})))
+		mux.Handle("POST /boards/{id}/invitations/{invitationId}/resend", mutation(func(w http.ResponseWriter, r *http.Request, _ BoardMemberService) {
+			h.resendBoardInvitation(w, r, inviter)
+		}))
+		mux.Handle("DELETE /boards/{id}/invitations/{invitationId}", mutation(func(w http.ResponseWriter, r *http.Request, _ BoardMemberService) {
+			h.revokeBoardInvitation(w, r, inviter)
+		}))
+	}
+}
+
+// BoardInvitationService invites people without an account by email.
+type BoardInvitationService interface {
+	AddBoardMemberOrInvite(ctx context.Context, actor task.Actor, boardID int64, email, role string) (task.MemberAddition, error)
+	InvitationsEnabled() bool
+	ListBoardInvitations(ctx context.Context, actor task.Actor, boardID int64) ([]task.BoardInvitation, error)
+	ResendBoardInvitation(ctx context.Context, actor task.Actor, boardID, invitationID int64) (task.BoardInvitation, error)
+	RevokeBoardInvitation(ctx context.Context, actor task.Actor, boardID, invitationID int64) error
+}
+
+type boardInvitationResponse struct {
+	ID            int64     `json:"id"`
+	Email         string    `json:"email"`
+	Role          string    `json:"role"`
+	InvitedByName string    `json:"invited_by_name"`
+	CreatedAt     time.Time `json:"created_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type invitationEnvelope struct {
+	Invitation boardInvitationResponse `json:"invitation"`
+}
+
+type boardInvitationListResponse struct {
+	Items []boardInvitationResponse `json:"items"`
+	// Enabled tells whether unknown emails can be invited.
+	Enabled bool `json:"enabled"`
+}
+
+func newBoardInvitationResponse(invitation task.BoardInvitation) boardInvitationResponse {
+	return boardInvitationResponse{
+		ID:            invitation.ID,
+		Email:         invitation.Email,
+		Role:          invitation.Role,
+		InvitedByName: invitation.InvitedByName,
+		CreatedAt:     invitation.CreatedAt,
+		ExpiresAt:     invitation.ExpiresAt,
+	}
+}
+
+// boardInvitationRequest parses the board ID and the invitation ID.
+func boardInvitationRequest(w http.ResponseWriter, r *http.Request) (task.Actor, int64, int64, bool) {
+	actor, boardID, _, ok := boardMemberRequest(w, r, false)
+	if !ok {
+		return task.Actor{}, 0, 0, false
+	}
+	invitationID, err := strconv.ParseInt(r.PathValue("invitationId"), 10, 64)
+	if err != nil || invitationID <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid invitation ID"})
+		return task.Actor{}, 0, 0, false
+	}
+	return actor, boardID, invitationID, true
+}
+
+func (h *Handler) listBoardInvitations(w http.ResponseWriter, r *http.Request, service BoardInvitationService) {
+	actor, boardID, _, ok := boardMemberRequest(w, r, false)
+	if !ok {
+		return
+	}
+	invitations, err := service.ListBoardInvitations(r.Context(), actor, boardID)
+	if err != nil {
+		writeBoardMemberError(w, err, "failed to list invitations")
+		return
+	}
+	items := make([]boardInvitationResponse, 0, len(invitations))
+	for _, invitation := range invitations {
+		items = append(items, newBoardInvitationResponse(invitation))
+	}
+	writeJSON(w, http.StatusOK, boardInvitationListResponse{Items: items, Enabled: service.InvitationsEnabled()})
+}
+
+func (h *Handler) resendBoardInvitation(w http.ResponseWriter, r *http.Request, service BoardInvitationService) {
+	actor, boardID, invitationID, ok := boardInvitationRequest(w, r)
+	if !ok {
+		return
+	}
+	invitation, err := service.ResendBoardInvitation(r.Context(), actor, boardID, invitationID)
+	if err != nil {
+		writeBoardMemberError(w, err, "failed to resend the invitation")
+		return
+	}
+	writeJSON(w, http.StatusOK, invitationEnvelope{Invitation: newBoardInvitationResponse(invitation)})
+}
+
+func (h *Handler) revokeBoardInvitation(w http.ResponseWriter, r *http.Request, service BoardInvitationService) {
+	actor, boardID, invitationID, ok := boardInvitationRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := service.RevokeBoardInvitation(r.Context(), actor, boardID, invitationID); err != nil {
+		writeBoardMemberError(w, err, "failed to revoke the invitation")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // boardMemberRequest authenticates the caller and parses the board ID and,
@@ -128,6 +236,13 @@ func writeBoardMemberError(w http.ResponseWriter, err error, fallback string) {
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "board member not found"})
 	case errors.Is(err, task.ErrMemberExists):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "user is already a member of this board"})
+	case errors.Is(err, task.ErrInvitationNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "invitation not found"})
+	case errors.Is(err, task.ErrInvitationNotSent):
+		log.Printf("invitation email failed: %v", err)
+		writeJSON(w, http.StatusBadGateway, errorResponse{
+			Error: "the invitation was saved but its email could not be sent; try resending it",
+		})
 	case errors.Is(err, task.ErrInvalidBoardRole):
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "role must be editor or viewer"})
 	default:
@@ -170,12 +285,32 @@ func (h *Handler) addBoardMember(w http.ResponseWriter, r *http.Request, service
 		return
 	}
 
-	member, err := service.AddBoardMember(r.Context(), actor, boardID, request.Email, request.Role)
-	if err != nil {
-		writeBoardMemberError(w, err, "failed to add board member")
+	inviter, ok := service.(BoardInvitationService)
+	if !ok {
+		member, err := service.AddBoardMember(r.Context(), actor, boardID, request.Email, request.Role)
+		if err != nil {
+			writeBoardMemberError(w, err, "failed to add board member")
+			return
+		}
+		writeJSON(w, http.StatusCreated, newBoardMemberResponse(member))
 		return
 	}
-	writeJSON(w, http.StatusCreated, newBoardMemberResponse(member))
+
+	// A registered user becomes a member (201); anyone else is invited by
+	// email (202).
+	addition, err := inviter.AddBoardMemberOrInvite(r.Context(), actor, boardID, request.Email, request.Role)
+	switch {
+	case err == nil && addition.Member != nil:
+		writeJSON(w, http.StatusCreated, newBoardMemberResponse(*addition.Member))
+	case err == nil && addition.Invitation != nil:
+		writeJSON(w, http.StatusAccepted, invitationEnvelope{Invitation: newBoardInvitationResponse(*addition.Invitation)})
+	case errors.Is(err, task.ErrUserNotFound) && !inviter.InvitationsEnabled():
+		writeJSON(w, http.StatusNotFound, errorResponse{
+			Error: "no registered user has this email, and email invitations are not configured",
+		})
+	default:
+		writeBoardMemberError(w, err, "failed to add board member")
+	}
 }
 
 func (h *Handler) updateBoardMember(w http.ResponseWriter, r *http.Request, service BoardMemberService) {

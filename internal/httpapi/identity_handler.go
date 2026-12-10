@@ -97,6 +97,9 @@ func (h *IdentityHandler) Routes() http.Handler {
 	)))
 	mux.HandleFunc("GET /auth/me", h.me)
 	mux.Handle("POST /auth/logout", validateOrigin(h.allowedOrigin, http.HandlerFunc(h.logout)))
+	if invitationService, ok := h.service.(InvitationIdentityService); ok {
+		h.registerInvitationRoutes(mux, invitationService)
+	}
 
 	return mux
 }

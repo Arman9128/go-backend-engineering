@@ -14,6 +14,22 @@ type BoardMember = {
   created_at: string;
 };
 
+type BoardInvitation = {
+  id: number;
+  email: string;
+  role: AssignableRole;
+  invited_by_name: string;
+  created_at: string;
+  expires_at: string;
+};
+
+const invitationDate = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 type BoardMembersProps = {
   boardId: number;
   role: BoardRole;
@@ -48,10 +64,13 @@ export default function BoardMembers({
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
   const [newRole, setNewRole] = useState<AssignableRole>("editor");
+  const [invitations, setInvitations] = useState<BoardInvitation[]>([]);
+  const [invitationsEnabled, setInvitationsEnabled] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const request = useCallback(
-    async (path: string, init: RequestInit, fallback: string) => {
-      const response = await fetch(`/api/boards/${boardId}/members${path}`, {
+    async (path: string, init: RequestInit, fallback: string, collection = "members") => {
+      const response = await fetch(`/api/boards/${boardId}/${collection}${path}`, {
         ...init,
         headers: init.body
           ? { "Content-Type": "application/json" }
@@ -76,10 +95,31 @@ export default function BoardMembers({
     return data.items;
   }, [request]);
 
+  // Pending invitations are only visible to those who manage members.
+  const fetchInvitations = useCallback(async () => {
+    if (!canManage) return null;
+    const response = await request("", { method: "GET" }, "Unable to load invitations", "invitations");
+    if (!response) return null;
+    return (await response.json()) as { items: BoardInvitation[]; enabled: boolean };
+  }, [canManage, request]);
+
   // Load the members when the panel opens; ignore a response that arrives
   // after it has closed.
   useEffect(() => {
     let active = true;
+    fetchInvitations().then(
+      (data) => {
+        if (active && data) {
+          setInvitations(data.items);
+          setInvitationsEnabled(data.enabled);
+        }
+      },
+      (loadError: unknown) => {
+        if (active) {
+          setError(loadError instanceof Error ? loadError.message : "Unable to load invitations");
+        }
+      },
+    );
     fetchMembers().then(
       (items) => {
         if (active && items) setMembers(items);
@@ -93,16 +133,25 @@ export default function BoardMembers({
     return () => {
       active = false;
     };
-  }, [fetchMembers]);
+  }, [fetchMembers, fetchInvitations]);
 
   async function reload() {
     const items = await fetchMembers();
     if (items) setMembers(items);
   }
 
+  async function reloadInvitations() {
+    const data = await fetchInvitations().catch(() => null);
+    if (data) {
+      setInvitations(data.items);
+      setInvitationsEnabled(data.enabled);
+    }
+  }
+
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await action();
     } catch (actionError) {
@@ -115,14 +164,53 @@ export default function BoardMembers({
   function addMember(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void run(async () => {
-      const response = await request(
-        "",
-        { method: "POST", body: JSON.stringify({ email: email.trim(), role: newRole }) },
-        "Unable to add member",
-      );
+      const address = email.trim();
+      let response: Response | null;
+      try {
+        response = await request(
+          "",
+          { method: "POST", body: JSON.stringify({ email: address, role: newRole }) },
+          "Unable to add member",
+        );
+      } finally {
+        // A failed email still leaves an invitation that can be resent.
+        await reloadInvitations();
+      }
       if (!response) return;
       setEmail("");
+      if (response.status === 202) {
+        setNotice(`Invitation sent to ${address}.`);
+        return;
+      }
       await reload();
+    });
+  }
+
+  function resendInvitation(invitation: BoardInvitation) {
+    void run(async () => {
+      try {
+        const response = await request(
+          `/${invitation.id}/resend`,
+          { method: "POST" },
+          "Unable to resend the invitation",
+          "invitations",
+        );
+        if (!response) return;
+        setNotice(`A new invitation link was sent to ${invitation.email}.`);
+      } finally {
+        await reloadInvitations();
+      }
+    });
+  }
+
+  function revokeInvitation(invitation: BoardInvitation) {
+    if (!window.confirm(`Revoke the invitation for ${invitation.email}? Its link will stop working.`)) return;
+    void run(async () => {
+      try {
+        await request(`/${invitation.id}`, { method: "DELETE" }, "Unable to revoke the invitation", "invitations");
+      } finally {
+        await reloadInvitations();
+      }
     });
   }
 
@@ -176,12 +264,18 @@ export default function BoardMembers({
         </div>
       )}
 
+      {notice && (
+        <div className="board-members-notice" role="status">
+          {notice}
+        </div>
+      )}
+
       {canManage && (
         <form className="board-members-form" onSubmit={addMember}>
           <input
             type="email"
             required
-            placeholder="Email of a registered user"
+            placeholder={invitationsEnabled ? "Email address" : "Email of a registered user"}
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             disabled={busy}
@@ -200,6 +294,11 @@ export default function BoardMembers({
             Add
           </button>
         </form>
+      )}
+      {canManage && invitationsEnabled && (
+        <p className="board-members-hint">
+          Someone without an account gets an email invitation to sign up and join.
+        </p>
       )}
 
       {members === null && !error && <p className="board-members-empty">Loading…</p>}
@@ -251,6 +350,49 @@ export default function BoardMembers({
             );
           })}
         </ul>
+      )}
+
+      {canManage && invitations.length > 0 && (
+        <section className="board-invitations" aria-label="Pending invitations">
+          <h3>Pending invitations</h3>
+          <ul className="board-members-list">
+            {invitations.map((invitation) => {
+              // Compared at render: a stale label only lasts until the
+              // panel re-renders.
+              // eslint-disable-next-line react-hooks/purity
+              const expired = new Date(invitation.expires_at).getTime() <= Date.now();
+              return (
+                <li key={invitation.id}>
+                  <div className="board-members-identity">
+                    <strong>{invitation.email}</strong>
+                    <span className={expired ? "board-invitation-expired" : undefined}>
+                      {roleLabels[invitation.role]} ·{" "}
+                      {expired
+                        ? "link expired"
+                        : `expires ${invitationDate.format(new Date(invitation.expires_at))}`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="board-members-remove"
+                    onClick={() => resendInvitation(invitation)}
+                    disabled={busy || !invitationsEnabled}
+                  >
+                    Resend
+                  </button>
+                  <button
+                    type="button"
+                    className="board-members-remove"
+                    onClick={() => revokeInvitation(invitation)}
+                    disabled={busy}
+                  >
+                    Revoke
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
     </aside>
   );

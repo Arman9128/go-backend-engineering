@@ -123,6 +123,7 @@ The following functionality has already been implemented in the repository.
 - Board access checks: users can access their own boards, while administrators can list and access all boards.
 - Shared boards: the owner adds registered users by email as **editors** (read and change every task on the board) or **viewers** (read only). Membership is stored in `board_members`; every board has exactly one owner.
 - Member management API: `GET /boards/{id}/members`, `POST /boards/{id}/members` (`{email, role}`), `PATCH /boards/{id}/members/{userId}` (`{role}`) and `DELETE /boards/{id}/members/{userId}`. Only the owner or an administrator manages members; any member may leave a board.
+- Email invitations: when SMTP is configured, adding an email that has no account sends an invitation (`202 Accepted`) instead of failing. The link opens `/invite/{token}`, where the person chooses a name and password; the account is created with the ordinary `user` role and joins the board with the invited role. Owners and administrators list, resend and revoke pending invitations: `GET /boards/{id}/invitations`, `POST /boards/{id}/invitations/{invitationId}/resend`, `DELETE /boards/{id}/invitations/{invitationId}`. The public endpoints are `GET /auth/invitations/{token}` and `POST /auth/invitations/{token}/accept` (`{name, password}`).
 - A viewer's write attempt returns `403 Forbidden`; a board the user is not a member of returns `404 Not Found`, so its existence is not revealed.
 
 ### Projects
@@ -506,6 +507,16 @@ Each event now has a retry schedule (`next_attempt_at`) and a terminal state (`f
 - The publisher takes the oldest event that is due, skipping any task that still has an earlier event waiting for a retry. Events of one task stay in order; other tasks are not held up.
 
 Failed events keep their `last_error`. Once the cause is fixed, an administrator queues them again from the `/admin/jobs` page, one at a time or all at once. A retried event goes out after any later events of the same task that were already published; pages that already applied a later event of the task ignore it, but a page opened in between may show the older state until the task changes again or the page is reloaded.
+
+### Board invitations
+
+Migration 024 creates `board_invitations`. A board owner or an administrator invites an email that has no account; registered users are still added directly.
+
+- **Tokens.** The link carries 32 random bytes; only their SHA-256 hash is stored, like session tokens. A link is valid for 7 days and works once. Inviting the same email again, or resending, replaces the token and the expiry, so the previous link stops working; revoking deletes the invitation.
+- **Acceptance.** One transaction locks the invitation, creates the user (role `user`, email marked verified because the link proves it was read) with a default board and a session, adds the memberships and marks the invitations accepted. Every pending invitation of that email is accepted together, since once the email has an account they could not be accepted any other way. If the email was registered in the meantime, the link answers `409` and the owner adds the account directly.
+- **Email.** `internal/mail` speaks SMTP with `net/smtp`: `SMTP_SECURE=tls` requires STARTTLS, `ssl` uses TLS from the first byte (usually port 465), and credentials are never sent unencrypted. Messages are multipart text and HTML; names in them are escaped. The email is sent after the invitation is committed; if sending fails, the API answers `502`, the invitation stays pending and can be resent.
+- **Configuration.** `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, `SMTP_FROM` and `SMTP_FROM_NAME`. Without `SMTP_HOST`, invitations are off and unknown emails are rejected as before. Links point to `APP_ORIGIN`.
+- **Abuse.** Link lookups share the login rate limit per client address, acceptance the registration limit.
 
 ### Job monitoring
 

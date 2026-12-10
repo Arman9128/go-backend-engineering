@@ -4791,3 +4791,51 @@ h1 span {
 .jobs-notice svg {
   color: #0aac23;
 }
+
+/* Board invitations */
+
+.board-members-notice {
+  padding: 9px 12px;
+  border: 1px solid #d9f0e5;
+  border-radius: 8px;
+  background: #effaf4;
+  color: #253247;
+  font-size: 12px;
+}
+
+.board-members-hint {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.board-invitations h3 {
+  margin: 14px 0 4px;
+  color: #253247;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.board-invitation-expired {
+  color: #c2413b;
+}
+
+.invite-summary {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f7f8fb;
+  color: #3b475b;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.invite-summary strong {
+  color: #182230;
+}
+
+.auth-form input[readonly] {
+  background: #f3f5f9;
+  color: #5a6578;
+}

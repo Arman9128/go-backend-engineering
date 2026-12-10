@@ -65,7 +65,7 @@ func (s *Service) AddBoardMember(
 		return BoardMember{}, err
 	}
 	email = strings.TrimSpace(email)
-	if parsed, err := mail.ParseAddress(email); err != nil || parsed.Address != email || len(email) > 254 {
+	if !isValidEmail(email) {
 		return BoardMember{}, fmt.Errorf("%s: invalid email: %w", operation, ErrUserNotFound)
 	}
 	if !IsAssignableBoardRole(role) {
@@ -129,4 +129,10 @@ func (s *Service) RemoveBoardMember(ctx context.Context, actor Actor, boardID in
 		return fmt.Errorf("remove member of board %d: %w", boardID, err)
 	}
 	return nil
+}
+
+// isValidEmail accepts a bare address, such as name@example.com.
+func isValidEmail(email string) bool {
+	parsed, err := mail.ParseAddress(email)
+	return err == nil && parsed.Address == email && len(email) <= 254
 }

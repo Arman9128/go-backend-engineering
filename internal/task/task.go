@@ -125,6 +125,9 @@ type TaskActorMutationStorage interface {
 type Service struct {
 	Name    string
 	storage Storage
+
+	invitationSender InvitationSender
+	invitationOrigin string
 }
 
 func NewService(name string, storage Storage) *Service {

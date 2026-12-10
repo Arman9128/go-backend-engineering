@@ -17,6 +17,70 @@ func setTestEnv(t *testing.T) {
 	t.Setenv("DB_NAME", "task_platform")
 	t.Setenv("DB_SSLMODE", "disable")
 	t.Setenv("WORKER_COUNT", "")
+	for _, name := range []string{"SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_SECURE", "SMTP_FROM", "SMTP_FROM_NAME"} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestLoadSMTP(t *testing.T) {
+	t.Run("unset disables invitations", func(t *testing.T) {
+		setTestEnv(t)
+		cfg, err := Load()
+		if err != nil || cfg.SMTP != nil {
+			t.Fatalf("SMTP = %+v, %v; want nil", cfg.SMTP, err)
+		}
+	})
+
+	t.Run("starttls with credentials", func(t *testing.T) {
+		setTestEnv(t)
+		t.Setenv("SMTP_HOST", "smtp.example.com")
+		t.Setenv("SMTP_PORT", "587")
+		t.Setenv("SMTP_SECURE", "tls")
+		t.Setenv("SMTP_USER", "bot@example.com")
+		t.Setenv("SMTP_PASS", "secret")
+		t.Setenv("SMTP_FROM", "bot@example.com")
+		t.Setenv("SMTP_FROM_NAME", "Task Platform")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		want := SMTPConfig{Host: "smtp.example.com", Port: 587, Username: "bot@example.com", Password: "secret",
+			Security: "tls", From: "bot@example.com", FromName: "Task Platform"}
+		if cfg.SMTP == nil || *cfg.SMTP != want {
+			t.Fatalf("SMTP = %+v, want %+v", cfg.SMTP, want)
+		}
+	})
+
+	t.Run("ssl defaults to port 465", func(t *testing.T) {
+		setTestEnv(t)
+		t.Setenv("SMTP_HOST", "smtp.example.com")
+		t.Setenv("SMTP_SECURE", "ssl")
+		t.Setenv("SMTP_FROM", "bot@example.com")
+		cfg, err := Load()
+		if err != nil || cfg.SMTP.Port != 465 || cfg.SMTP.Security != "ssl" {
+			t.Fatalf("SMTP = %+v, %v", cfg.SMTP, err)
+		}
+	})
+
+	for name, env := range map[string]map[string]string{
+		"missing from":          {"SMTP_FROM": ""},
+		"bad security":          {"SMTP_SECURE": "maybe"},
+		"bad port":              {"SMTP_PORT": "70000"},
+		"user without password": {"SMTP_USER": "bot", "SMTP_PASS": ""},
+		"password in clear":     {"SMTP_SECURE": "none", "SMTP_USER": "bot", "SMTP_PASS": "secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestEnv(t)
+			t.Setenv("SMTP_HOST", "smtp.example.com")
+			t.Setenv("SMTP_FROM", "bot@example.com")
+			for key, value := range env {
+				t.Setenv(key, value)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() error = nil, want an error")
+			}
+		})
+	}
 }
 
 func TestLoad(t *testing.T) {

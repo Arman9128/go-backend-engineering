@@ -26,6 +26,22 @@ type Config struct {
 	// TrustedProxies is a comma-separated list of IP addresses and CIDR
 	// prefixes whose X-Forwarded-For header is trusted.
 	TrustedProxies string
+	// SMTP sends board invitations; nil when SMTP_HOST is unset, and then
+	// only registered users can be added to boards.
+	SMTP *SMTPConfig
+}
+
+// SMTPConfig describes the mail server. Security is "tls" (STARTTLS,
+// required), "ssl" (TLS from the first byte, usually port 465) or "none"
+// (plain text, for a relay on the same host only).
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	Security string
+	From     string
+	FromName string
 }
 
 // defaultTrustedProxies trusts proxies on the same host, such as the
@@ -147,6 +163,12 @@ func Load() (*Config, error) {
 		DBSSLMode:      os.Getenv("DB_SSLMODE"),
 	}
 
+	smtp, err := loadSMTP()
+	if err != nil {
+		return nil, err
+	}
+	cfg.SMTP = smtp
+
 	if cfg.DBHost == "" {
 		return nil, fmt.Errorf("DB_HOST is required")
 	}
@@ -168,4 +190,58 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func loadSMTP() (*SMTPConfig, error) {
+	host := strings.TrimSpace(os.Getenv("SMTP_HOST"))
+	if host == "" {
+		return nil, nil
+	}
+
+	security := strings.ToLower(strings.TrimSpace(os.Getenv("SMTP_SECURE")))
+	switch security {
+	case "", "tls", "starttls", "false":
+		security = "tls"
+	case "ssl", "true":
+		security = "ssl"
+	case "none":
+	default:
+		return nil, fmt.Errorf("invalid SMTP_SECURE: expected tls, ssl or none")
+	}
+
+	port := 587
+	if security == "ssl" {
+		port = 465
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_PORT")); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 || parsed > 65535 {
+			return nil, fmt.Errorf("invalid SMTP_PORT")
+		}
+		port = parsed
+	}
+
+	from := strings.TrimSpace(os.Getenv("SMTP_FROM"))
+	if from == "" {
+		return nil, fmt.Errorf("SMTP_FROM is required when SMTP_HOST is set")
+	}
+
+	username := os.Getenv("SMTP_USER")
+	password := os.Getenv("SMTP_PASS")
+	if (username == "") != (password == "") {
+		return nil, fmt.Errorf("SMTP_USER and SMTP_PASS must be set together")
+	}
+	if username != "" && security == "none" {
+		return nil, fmt.Errorf("SMTP_SECURE=none cannot send a password: use tls or ssl")
+	}
+
+	return &SMTPConfig{
+		Host:     host,
+		Port:     port,
+		Username: username,
+		Password: password,
+		Security: security,
+		From:     from,
+		FromName: strings.TrimSpace(os.Getenv("SMTP_FROM_NAME")),
+	}, nil
 }

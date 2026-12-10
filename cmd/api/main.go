@@ -18,6 +18,7 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/idempotency"
 	"github.com/Arman9128/go-backend-engineering/internal/identity"
 	identitypostgres "github.com/Arman9128/go-backend-engineering/internal/identity/postgres"
+	"github.com/Arman9128/go-backend-engineering/internal/mail"
 	"github.com/Arman9128/go-backend-engineering/internal/monitoring"
 	"github.com/Arman9128/go-backend-engineering/internal/outbox"
 	"github.com/Arman9128/go-backend-engineering/internal/queue"
@@ -80,6 +81,12 @@ func run() error {
 
 	taskStorage := storage.NewPostgresStorage(db)
 	taskService := task.NewService("Task Platform API", taskStorage)
+	if cfg.SMTP != nil {
+		taskService.SetInvitationSender(mail.NewInvitationSender(mail.NewSMTPSender(*cfg.SMTP)), cfg.AppOrigin)
+		log.Printf("Board invitations by email enabled: smtp=%s:%d", cfg.SMTP.Host, cfg.SMTP.Port)
+	} else {
+		log.Println("Board invitations by email disabled: SMTP_HOST is not set")
+	}
 	handler := httpapi.NewHandler(taskService, db)
 	statusHub := httpapi.NewWebSocketHub()
 	statusHub.SetMembershipResolver(taskStorage.BoardMemberIDs)

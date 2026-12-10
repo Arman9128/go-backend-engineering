@@ -34,6 +34,20 @@ func (r *Repository) CreateUserAndSession(
 	}
 	defer tx.Rollback()
 
+	if err := createUser(ctx, tx, user, session); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit identity registration transaction: %w", err)
+	}
+
+	return nil
+}
+
+// createUser inserts the user with their default board and a session.
+func createUser(ctx context.Context, tx *sql.Tx, user identity.User, session identity.Session) error {
+	var err error
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO users (
 			id, role, email, name, password_hash,
@@ -87,11 +101,6 @@ func (r *Repository) CreateUserAndSession(
 	if err != nil {
 		return fmt.Errorf("create registration session: %w", err)
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit identity registration transaction: %w", err)
-	}
-
 	return nil
 }
 
