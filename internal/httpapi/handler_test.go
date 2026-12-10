@@ -70,6 +70,7 @@ func TestProtectedRoutesUnavailableWithoutTaskService(t *testing.T) {
 func TestTaskResponseIncludesStatusAndProcessing(t *testing.T) {
 	processedAt := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	userID := uuid.New()
+	assigneeID := uuid.New()
 	response := newTaskResponse(&task.Task{
 		ID:          5,
 		UserID:      &userID,
@@ -77,6 +78,7 @@ func TestTaskResponseIncludesStatusAndProcessing(t *testing.T) {
 		Name:        "write docs",
 		Status:      task.StatusRef{ID: 9, Name: "Review", Color: "#5b67e8"},
 		ProcessedAt: &processedAt,
+		Assignee:    &task.Assignee{ID: assigneeID, Name: "Ann", Email: "ann@example.com"},
 	})
 
 	encoded, err := json.Marshal(response)
@@ -91,6 +93,10 @@ func TestTaskResponseIncludesStatusAndProcessing(t *testing.T) {
 	status, _ := decoded["status"].(map[string]any)
 	if decoded["status_id"] != float64(9) || status["name"] != "Review" || status["color"] != "#5b67e8" {
 		t.Errorf("status fields = %v / %v", decoded["status_id"], status)
+	}
+	assignee, _ := decoded["assignee"].(map[string]any)
+	if assignee["id"] != assigneeID.String() || assignee["name"] != "Ann" {
+		t.Errorf("assignee = %v", decoded["assignee"])
 	}
 	if decoded["board_id"] != float64(3) || decoded["processed_at"] == nil {
 		t.Errorf("board_id = %v, processed_at = %v", decoded["board_id"], decoded["processed_at"])

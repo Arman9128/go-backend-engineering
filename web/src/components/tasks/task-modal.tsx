@@ -6,6 +6,12 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import RichTextEditor from "@/components/tasks/rich-text-editor";
 import {
+  AssigneeAvatar,
+  assigneeLabel,
+  useAssignableMembers,
+} from "@/components/tasks/assignee";
+import type { TaskAssignee } from "@/components/boards/use-board-live-updates";
+import {
   DEFAULT_PRIORITY,
   PriorityIcon,
   PrioritySelect,
@@ -23,6 +29,7 @@ export type ModalTask = {
   name: string;
   description: string;
   priority: TaskPriority;
+  assignee: TaskAssignee | null;
   status: ModalStatus;
 };
 
@@ -34,6 +41,8 @@ type TaskModalProps = {
   // initial column.
   statuses?: ModalStatus[];
   initialStatusId?: number;
+  // Enables "Assign to me" when the user may be assigned.
+  currentUserId?: string;
   readOnly?: boolean;
   onSaved: () => void;
   onClose: () => void;
@@ -56,6 +65,7 @@ export default function TaskModal({
   statuses,
   initialStatusId,
   readOnly = false,
+  currentUserId,
   onSaved,
   onClose,
 }: TaskModalProps) {
@@ -70,6 +80,19 @@ export default function TaskModal({
     initialStatusId ?? statuses?.[0]?.id,
   );
   const [tags, setTags] = useState("");
+  // "" is unassigned.
+  const [assigneeId, setAssigneeId] = useState(task?.assignee?.id ?? "");
+  const { members, error: membersError } = useAssignableMembers(boardId, !readOnly);
+  // Keep the current assignee selectable while members load, or if they
+  // are no longer an owner or editor.
+  const assigneeOptions =
+    task?.assignee && !members?.some((member) => member.id === task.assignee!.id)
+      ? [task.assignee, ...(members ?? [])]
+      : (members ?? []);
+  const canAssignMe =
+    currentUserId !== undefined &&
+    assigneeId !== currentUserId &&
+    members?.some((member) => member.id === currentUserId);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -100,6 +123,7 @@ export default function TaskModal({
             body: JSON.stringify({
               board_id: boardId,
               ...(statusId === undefined ? {} : { status_id: statusId }),
+              ...(assigneeId === "" ? {} : { assignee_id: assigneeId }),
               name: name.trim(),
               description,
               priority,
@@ -112,7 +136,12 @@ export default function TaskModal({
         : await fetch(`/api/tasks/${task.id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: name.trim(), description, priority }),
+            body: JSON.stringify({
+              name: name.trim(),
+              description,
+              priority,
+              assignee_id: assigneeId === "" ? null : assigneeId,
+            }),
           });
 
       if (response.status === 401) {
@@ -217,6 +246,49 @@ export default function TaskModal({
                     onChange={setPriority}
                     disabled={saving}
                   />
+                )}
+              </div>
+
+              <div className="task-modal-field">
+                <span>Assignee</span>
+                {readOnly ? (
+                  task?.assignee ? (
+                    <span className="assignee-readonly">
+                      <AssigneeAvatar assignee={task.assignee} />
+                      {assigneeLabel(task.assignee)}
+                    </span>
+                  ) : (
+                    <span className="assignee-readonly muted-text">Unassigned</span>
+                  )
+                ) : (
+                  <>
+                    <select
+                      value={assigneeId}
+                      onChange={(event) => setAssigneeId(event.target.value)}
+                      disabled={saving}
+                      aria-label="Assignee"
+                    >
+                      <option value="">Unassigned</option>
+                      {assigneeOptions.map((member) => (
+                        <option key={member.id} value={member.id}>
+                          {assigneeLabel(member)}
+                        </option>
+                      ))}
+                    </select>
+                    {canAssignMe && (
+                      <button
+                        type="button"
+                        className="task-modal-link"
+                        onClick={() => setAssigneeId(currentUserId!)}
+                        disabled={saving}
+                      >
+                        Assign to me
+                      </button>
+                    )}
+                    {membersError && (
+                      <small className="task-modal-hint">{membersError}</small>
+                    )}
+                  </>
                 )}
               </div>
 

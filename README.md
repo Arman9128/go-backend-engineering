@@ -101,7 +101,8 @@ The following functionality has already been implemented in the repository.
 - Task creation, listing, editing, and deletion.
 - Task priorities with Jira's five levels: `highest`, `high`, `medium` (default), `low`, `lowest`.
 - Rich-text task descriptions stored as HTML and sanitized on the server with an allow-list (bluemonday): only the editor's formatting survives; scripts, styles, event handlers, images, and non-`http`/`https`/`mailto` links are removed.
-- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, and `tags`; `PATCH /tasks/{id}` accepts `name`, `description`, and `priority`.
+- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, `assignee_id`, and `tags`; `PATCH /tasks/{id}` accepts `name`, `description`, `priority`, and `assignee_id` (omitted keeps the assignee, `null` removes it).
+- Task assignment: a task can be assigned to an owner or editor of its board; responses and events carry `assignee {id, name, email}`.
 - Server-side task pagination with `limit`, `offset`, and `total` response metadata.
 - PostgreSQL persistence and database migrations.
 - Task ownership and access checks.
@@ -198,6 +199,7 @@ The following functionality has already been implemented in the repository.
 - Pagination controls for the dashboard task list.
 - Task popup with a rich-text editor (TipTap) and a priority picker, used to create tasks on the Kanban board (from the header or a column's **+** button) and on the dashboard, and to open and edit a task by clicking its card.
 - Priority icons on Kanban cards and in the dashboard task list.
+- Assignee picker with "Assign to me" in the task popup, assignee avatars on Kanban cards, an assignee column on the dashboard, and an "Only my tasks" filter on the Kanban board.
 - Next.js API proxy routes for boards, board tasks, members, and workflow statuses.
 - Kanban columns rendered from the board's workflow, and the workflow editor.
 - Dashboard task statistics by priority.
@@ -362,7 +364,7 @@ Status: IN PROGRESS
 
 Status: IN PROGRESS
 
-- [ ] Task assignment.
+- [x] Task assignment.
 - [x] Task priorities.
 - [ ] Comments.
 - [ ] Due dates.
@@ -538,6 +540,14 @@ Migration 015 adds `tasks.priority` (checked against the five levels, default `m
 ### Moving existing boards to the development workflow
 
 Migration 017 gives every board the seven template columns and maps the old ones by name: Pending and To Do → **Pending**, In Progress → **In Development**, Completed → **Done**, Failed and Rejected → **Returned**, and any other column → **Pending**. Moved tasks go after the target column's tasks in their old order and get a `moved` activity with `reason: workflow_migrated`; the old columns are deleted. The migration cannot be reversed: its down file does nothing.
+
+### Task assignment
+
+Migration 018 adds `tasks.assignee_id` with a composite foreign key on `(board_id, assignee_id)` to `board_members (board_id, user_id)` and `ON DELETE SET NULL (assignee_id)` (PostgreSQL 15+), so the database itself guarantees that an assignee is a member of the task's board.
+
+- **Who can be assigned.** Owners and editors; viewers cannot work on tasks. The service checks the role and returns `400` otherwise.
+- **Membership changes.** Removing a member, or making them a viewer, unassigns their tasks in the same transaction, with a `task.updated` event and an activity entry for each task (`reason: member_removed` or `member_became_viewer`). The foreign key is the safety net.
+- **Locking.** Assigning share-locks the assignee's membership row until the transaction ends, so a concurrent removal or downgrade waits and then unassigns the task. Membership changes lock the member's tasks before the membership row — the order task updates use — and repeat the unassignment after taking it, to catch tasks assigned in between.
 
 ## Progress Tracking
 

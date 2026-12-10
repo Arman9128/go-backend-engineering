@@ -17,6 +17,7 @@ import BoardMembers, {
 import BoardWorkflow from "@/components/boards/board-workflow";
 import TaskModal from "@/components/tasks/task-modal";
 import { PriorityIcon, descriptionText } from "@/components/tasks/priority";
+import { AssigneeAvatar } from "@/components/tasks/assignee";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPlus } from "@fortawesome/free-solid-svg-icons";
 
@@ -118,6 +119,8 @@ export default function KanbanBoard({
     { kind: "create"; statusId?: number } | { kind: "edit"; taskId: number } | null
   >(null);
   const [statuses, setStatuses] = useState(initialStatuses);
+  // Quick filter: show only tasks assigned to the current user.
+  const [onlyMine, setOnlyMine] = useState(false);
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
@@ -347,6 +350,17 @@ export default function KanbanBoard({
           <p className="kanban-subtitle">
             Organize tasks and move work through each stage.
           </p>
+
+          <div className="kanban-filters">
+            <button
+              type="button"
+              className={`kanban-filter${onlyMine ? " is-active" : ""}`}
+              onClick={() => setOnlyMine((value) => !value)}
+              aria-pressed={onlyMine}
+            >
+              Only my tasks
+            </button>
+          </div>
         </div>
 
         <div className="kanban-heading-count">
@@ -395,6 +409,7 @@ export default function KanbanBoard({
         {columns.map((column) => {
           const columnTasks = tasks
             .filter((task) => task.status_id === column.id)
+            .filter((task) => !onlyMine || task.assignee?.id === currentUserId)
             .sort((a, b) => a.position - b.position || a.id - b.id);
 
           return (
@@ -491,6 +506,9 @@ export default function KanbanBoard({
 
                       <footer className="kanban-task-card-footer">
                         <span>{formatDate(task.created_at)}</span>
+                        {task.assignee && (
+                          <AssigneeAvatar assignee={task.assignee} size={22} />
+                        )}
                         {canEdit && (
                           <span
                             className="kanban-drag-hint"
@@ -523,6 +541,7 @@ export default function KanbanBoard({
           initialStatusId={
             modal.statusId ?? columns.find((column) => column.is_initial)?.id
           }
+          currentUserId={currentUserId}
           onSaved={resync}
           onClose={() => setModal(null)}
         />
@@ -534,6 +553,7 @@ export default function KanbanBoard({
           boardId={board.id}
           task={editingTask}
           readOnly={!canEdit}
+          currentUserId={currentUserId}
           onSaved={resync}
           onClose={() => setModal(null)}
         />

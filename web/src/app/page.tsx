@@ -5,7 +5,10 @@ import { redirect } from "next/navigation";
 import { goAPI } from "@/lib/server/go-api";
 import TaskLiveView from "@/components/tasks/task-live-view";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
-import type { TaskStatusRef } from "@/components/boards/use-board-live-updates";
+import type {
+  TaskAssignee,
+  TaskStatusRef,
+} from "@/components/boards/use-board-live-updates";
 import type { TaskPriority } from "@/components/tasks/priority";
 
 type UserResponse = {
@@ -20,6 +23,7 @@ type TaskItem = {
   name: string;
   description: string;
   priority: TaskPriority;
+  assignee: TaskAssignee | null;
   status_id: number;
   status: TaskStatusRef;
   created_at: string;

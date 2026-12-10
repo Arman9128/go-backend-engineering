@@ -150,12 +150,26 @@ func (s *PostgresStorage) UpdateBoardMemberRoleContext(
 			return err
 		}
 
+		// Viewers cannot work on tasks, so a member who becomes one is
+		// unassigned. See unassignMemberTasks for why it runs twice.
+		toViewer := role == task.BoardRoleViewer
+		if toViewer {
+			if err := unassignMemberTasks(ctx, tx, boardID, userID, actor.ID, unassignReasonBecameViewer); err != nil {
+				return err
+			}
+		}
+
 		current, err := lockBoardMember(ctx, tx, boardID, userID)
 		if err != nil {
 			return err
 		}
 		if current == task.BoardRoleOwner {
 			return fmt.Errorf("change the owner's role: %w", task.ErrForbidden)
+		}
+		if toViewer {
+			if err := unassignMemberTasks(ctx, tx, boardID, userID, actor.ID, unassignReasonBecameViewer); err != nil {
+				return err
+			}
 		}
 
 		err = tx.QueryRowContext(ctx, `
@@ -202,12 +216,22 @@ func (s *PostgresStorage) RemoveBoardMemberContext(
 			return fmt.Errorf("remove board member: %w", task.ErrForbidden)
 		}
 
+		// A removed member's tasks are unassigned with events and activity;
+		// the foreign key would otherwise clear them silently. See
+		// unassignMemberTasks for why it runs twice.
+		if err := unassignMemberTasks(ctx, tx, boardID, userID, actor.ID, unassignReasonMemberRemoved); err != nil {
+			return err
+		}
+
 		current, err := lockBoardMember(ctx, tx, boardID, userID)
 		if err != nil {
 			return err
 		}
 		if current == task.BoardRoleOwner {
 			return fmt.Errorf("remove the board owner: %w", task.ErrForbidden)
+		}
+		if err := unassignMemberTasks(ctx, tx, boardID, userID, actor.ID, unassignReasonMemberRemoved); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, `

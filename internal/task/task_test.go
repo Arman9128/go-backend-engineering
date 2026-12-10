@@ -795,3 +795,14 @@ func TestCreateUserTaskRejectsInvalidInput(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateUserTaskRejectsNilAssignee(t *testing.T) {
+	nilID := uuid.Nil
+	storage := newOwnedMockStorage()
+	_, err := NewService("test", storage).CreateUserTask(context.Background(), uuid.New(), NewTask{
+		Name: "x", AssigneeID: &nilID,
+	})
+	if !errors.Is(err, ErrInvalidAssignee) || storage.saveForUserCalls != 0 {
+		t.Errorf("error = %v, saves = %d", err, storage.saveForUserCalls)
+	}
+}

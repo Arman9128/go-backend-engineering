@@ -41,12 +41,13 @@ type TaskOrderingService interface {
 // createOwnedTaskRequest creates a task. StatusID chooses the column and
 // needs BoardID; without it the task starts in the board's initial status.
 type createOwnedTaskRequest struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Priority    string   `json:"priority"`
-	Tags        []string `json:"tags"`
-	BoardID     *int64   `json:"board_id,omitempty"`
-	StatusID    *int64   `json:"status_id,omitempty"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	Priority    string     `json:"priority"`
+	Tags        []string   `json:"tags"`
+	BoardID     *int64     `json:"board_id,omitempty"`
+	StatusID    *int64     `json:"status_id,omitempty"`
+	AssigneeID  *uuid.UUID `json:"assignee_id,omitempty"`
 }
 
 type taskListResponse struct {
@@ -263,6 +264,7 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		Name:        request.Name,
 		Description: request.Description,
 		Priority:    request.Priority,
+		AssigneeID:  request.AssigneeID,
 		Tags:        request.Tags,
 	})
 	if err != nil {
@@ -282,6 +284,10 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		}
 		if errors.Is(err, task.ErrInvalidTask) {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: reason(err, task.ErrInvalidTask)})
+			return
+		}
+		if errors.Is(err, task.ErrInvalidAssignee) {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: task.ErrInvalidAssignee.Error()})
 			return
 		}
 
@@ -788,6 +794,8 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		switch {
 		case errors.Is(err, task.ErrInvalidTask):
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: reason(err, task.ErrInvalidTask)})
+		case errors.Is(err, task.ErrInvalidAssignee):
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: task.ErrInvalidAssignee.Error()})
 		case errors.Is(err, task.ErrForbidden):
 			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):

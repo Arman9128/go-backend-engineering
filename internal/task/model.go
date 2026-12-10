@@ -32,6 +32,9 @@ var (
 	ErrWorkflowConflict = errors.New("workflow change is not allowed")
 	// ErrInvalidTask means a task's name, description or priority is invalid.
 	ErrInvalidTask = errors.New("invalid task")
+	// ErrInvalidAssignee means the assignee is not an owner or editor of
+	// the task's board.
+	ErrInvalidAssignee = errors.New("assignee must be an owner or editor of the board")
 )
 
 // Task priorities, from most to least urgent, as in Jira.
@@ -164,20 +167,32 @@ type Task struct {
 	// Status is the task's column. When saving a new task, a non-zero
 	// Status.ID chooses the column; otherwise the board's initial status
 	// is used.
-	Status    StatusRef
-	Position  int64
+	Status   StatusRef
+	Position int64
+	// Assignee is the board member working on the task, or nil.
+	Assignee  *Assignee
 	CreatedAt time.Time
 	// ProcessedAt is set once the background worker has handled the task.
 	ProcessedAt *time.Time
 	Tags        []string
 }
 
+// Assignee is the user a task is assigned to.
+type Assignee struct {
+	ID    uuid.UUID
+	Name  string
+	Email string
+}
+
 // TaskEdit holds the editable fields of a task. An empty Priority leaves the
-// priority unchanged.
+// priority unchanged. The assignee changes only when SetAssignee is true:
+// to AssigneeID, or to nobody when AssigneeID is nil.
 type TaskEdit struct {
 	Name        string
 	Description string
 	Priority    string
+	SetAssignee bool
+	AssigneeID  *uuid.UUID
 }
 
 // NewTask describes a task to create. A nil BoardID means the user's
@@ -189,7 +204,9 @@ type NewTask struct {
 	Name        string
 	Description string
 	Priority    string
-	Tags        []string
+	// AssigneeID assigns the new task to an owner or editor of the board.
+	AssigneeID *uuid.UUID
+	Tags       []string
 }
 
 type Activity struct {

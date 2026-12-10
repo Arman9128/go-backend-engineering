@@ -4,6 +4,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { isPriority, type TaskPriority } from "@/components/tasks/priority";
 
+// TaskAssignee is the board owner or editor a task is assigned to.
+export type TaskAssignee = {
+  id: string;
+  name: string;
+  email: string;
+};
+
+export function isAssignee(value: unknown): value is TaskAssignee | null {
+  if (value === null) return true;
+  if (typeof value !== "object") return false;
+  const assignee = value as Record<string, unknown>;
+  return (
+    typeof assignee.id === "string" &&
+    typeof assignee.name === "string" &&
+    typeof assignee.email === "string"
+  );
+}
+
 export type TaskStatusRef = {
   id: number;
   name: string;
@@ -24,6 +42,7 @@ export type BoardTask = {
   // Sanitized HTML from the rich-text editor.
   description: string;
   priority: TaskPriority;
+  assignee: TaskAssignee | null;
   status_id: number;
   status: TaskStatusRef;
   position: number;
@@ -70,6 +89,7 @@ type BoardEvent =
         name: string;
         description: string;
         priority: TaskPriority;
+        assignee: TaskAssignee | null;
       };
     }
   | {
@@ -128,7 +148,8 @@ function parseBoardEvent(data: string): BoardEvent | null {
     case "task.updated":
       return typeof payload.name === "string" &&
         typeof payload.description === "string" &&
-        isPriority(payload.priority)
+        isPriority(payload.priority) &&
+        isAssignee(payload.assignee)
         ? (event as BoardEvent)
         : null;
     case "task.deleted":
@@ -281,10 +302,12 @@ export function useBoardLiveUpdates({
           return;
 
         case "task.updated": {
-          const { id, name, description, priority } = event.payload;
+          const { id, name, description, priority, assignee } = event.payload;
           setTasks((current) =>
             current.map((task) =>
-              task.id === id ? { ...task, name, description, priority } : task,
+              task.id === id
+                ? { ...task, name, description, priority, assignee }
+                : task,
             ),
           );
           return;

@@ -184,6 +184,9 @@ func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft Ne
 	if draft.StatusID < 0 {
 		return nil, fmt.Errorf("submit user task: %w", ErrStatusNotFound)
 	}
+	if draft.AssigneeID != nil && *draft.AssigneeID == uuid.Nil {
+		return nil, fmt.Errorf("submit user task: %w", ErrInvalidAssignee)
+	}
 	if draft.StatusID > 0 && draft.BoardID == nil {
 		// A status belongs to a board, so it cannot apply to the default
 		// board chosen by the server.
@@ -209,6 +212,7 @@ func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft Ne
 		Description: description,
 		Priority:    priority,
 		Status:      StatusRef{ID: draft.StatusID},
+		Assignee:    assigneeRef(draft.AssigneeID),
 		CreatedAt:   time.Now().UTC(),
 		Tags:        append([]string(nil), draft.Tags...),
 	}
@@ -229,7 +233,25 @@ func normalizeEdit(edit TaskEdit) (TaskEdit, error) {
 	if err != nil {
 		return TaskEdit{}, err
 	}
-	return TaskEdit{Name: name, Description: description, Priority: priority}, nil
+	if edit.SetAssignee && edit.AssigneeID != nil && *edit.AssigneeID == uuid.Nil {
+		return TaskEdit{}, ErrInvalidAssignee
+	}
+	return TaskEdit{
+		Name:        name,
+		Description: description,
+		Priority:    priority,
+		SetAssignee: edit.SetAssignee,
+		AssigneeID:  edit.AssigneeID,
+	}, nil
+}
+
+// assigneeRef is the assignee a new task asks for: storage resolves the
+// name and checks the board role.
+func assigneeRef(id *uuid.UUID) *Assignee {
+	if id == nil {
+		return nil
+	}
+	return &Assignee{ID: *id}
 }
 
 func (s *Service) GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (Task, error) {

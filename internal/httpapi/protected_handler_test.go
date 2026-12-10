@@ -1542,3 +1542,71 @@ func TestProtectedCreateTaskInStatusWithPriority(t *testing.T) {
 		t.Errorf("missing status: status = %d", recorder.Code)
 	}
 }
+
+func TestProtectedUpdateTaskAssignee(t *testing.T) {
+	assignee := uuid.New()
+	serve := func(service *mockOwnedTaskService, body string) *httptest.ResponseRecorder {
+		handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+		request := httptest.NewRequest(http.MethodPatch, "/tasks/125", strings.NewReader(body))
+		request.Header.Set("Origin", "http://localhost:8080")
+		addSessionCookie(request)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	tests := []struct {
+		name    string
+		body    string
+		wantSet bool
+		wantID  *uuid.UUID
+	}{
+		{"omitted keeps the assignee", `{"name":"t"}`, false, nil},
+		{"null unassigns", `{"name":"t","assignee_id":null}`, true, nil},
+		{"id assigns", `{"name":"t","assignee_id":"` + assignee.String() + `"}`, true, &assignee},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			service := newMockOwnedTaskService()
+			if recorder := serve(service, test.body); recorder.Code != http.StatusNoContent {
+				t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+			}
+			edit := service.updatedEdit
+			if edit.SetAssignee != test.wantSet || (edit.AssigneeID == nil) != (test.wantID == nil) ||
+				(test.wantID != nil && *edit.AssigneeID != *test.wantID) {
+				t.Errorf("edit = %+v", edit)
+			}
+		})
+	}
+
+	service := newMockOwnedTaskService()
+	if recorder := serve(service, `{"name":"t","assignee_id":"not-a-uuid"}`); recorder.Code != http.StatusBadRequest {
+		t.Errorf("invalid UUID: status = %d", recorder.Code)
+	}
+
+	service = newMockOwnedTaskService()
+	service.updateErr = fmt.Errorf("update: %w", task.ErrInvalidAssignee)
+	if recorder := serve(service, `{"name":"t","assignee_id":"`+assignee.String()+`"}`); recorder.Code != http.StatusBadRequest {
+		t.Errorf("invalid assignee: status = %d", recorder.Code)
+	}
+}
+
+func TestProtectedCreateTaskWithAssignee(t *testing.T) {
+	assignee := uuid.New()
+	service := newMockOwnedTaskService()
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+
+	request := httptest.NewRequest(http.MethodPost, "/tasks",
+		strings.NewReader(`{"name":"t","board_id":4,"assignee_id":"`+assignee.String()+`"}`))
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := service.createdDraft.AssigneeID; got == nil || *got != assignee {
+		t.Errorf("assignee = %v, want %s", got, assignee)
+	}
+}

@@ -4,7 +4,6 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPlus } from "@fortawesome/free-solid-svg-icons";
-import type { TaskStatusRef } from "@/components/boards/use-board-live-updates";
 import TaskModal from "@/components/tasks/task-modal";
 import {
   PriorityIcon,
@@ -12,6 +11,15 @@ import {
   isPriority,
   type TaskPriority,
 } from "@/components/tasks/priority";
+import {
+  AssigneeAvatar,
+  assigneeLabel,
+} from "@/components/tasks/assignee";
+import {
+  isAssignee,
+  type TaskAssignee,
+  type TaskStatusRef,
+} from "@/components/boards/use-board-live-updates";
 
 type TaskItem = {
   id: number;
@@ -19,6 +27,7 @@ type TaskItem = {
   // Sanitized HTML from the rich-text editor.
   description: string;
   priority: TaskPriority;
+  assignee: TaskAssignee | null;
   status_id: number;
   status: TaskStatusRef;
   created_at: string;
@@ -69,7 +78,7 @@ function activityDescription(activity: TaskActivity): string {
     case "updated": {
       const changes: string[] = [];
 
-      for (const field of ["name", "description", "priority"]) {
+      for (const field of ["name", "description", "priority", "assignee"]) {
         const change = details[field];
 
         if (typeof change !== "object" || change === null) continue;
@@ -84,12 +93,20 @@ function activityDescription(activity: TaskActivity): string {
               ? `Name: "${oldValue}" → "${newValue}"`
               : field === "priority"
                 ? `Priority: ${oldValue} → ${newValue}`
-                : "Description updated",
+                : field === "assignee"
+                  ? `Assignee: ${oldValue || "Unassigned"} → ${newValue || "Unassigned"}`
+                  : "Description updated",
           );
         }
       }
 
-      return changes.length > 0 ? changes.join(" · ") : "Task updated.";
+      const reason =
+        value("reason") === "member_removed"
+          ? " (member left the board)"
+          : value("reason") === "member_became_viewer"
+            ? " (member became a viewer)"
+            : "";
+      return changes.length > 0 ? changes.join(" · ") + reason : "Task updated.";
     }
     case "moved":
       if (value("reason") === "workflow_migrated") {
@@ -146,6 +163,7 @@ type TaskUpdatedEvent = {
     name: string;
     description: string;
     priority: TaskPriority;
+    assignee: TaskAssignee | null;
   };
 };
 
@@ -255,7 +273,8 @@ function isTaskUpdatedEvent(value: unknown): value is TaskUpdatedEvent {
     typeof payload.name === "string" &&
     payload.name.trim().length > 0 &&
     typeof payload.description === "string" &&
-    isPriority(payload.priority)
+    isPriority(payload.priority) &&
+    isAssignee(payload.assignee)
   );
 }
 
@@ -540,6 +559,7 @@ export default function TaskLiveView({
                   name: event.payload.name,
                   description: event.payload.description,
                   priority: event.payload.priority,
+                  assignee: event.payload.assignee,
                 }
               : task,
           ),
@@ -852,13 +872,14 @@ export default function TaskLiveView({
                 <th>TASK</th>
                 <th>TAGS</th>
                 <th>STATUS</th>
+                <th>ASSIGNEE</th>
                 <th>CREATED</th>
                 <th>ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               {tasks.length === 0 ? (
-                <tr><td colSpan={5} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
+                <tr><td colSpan={6} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
               ) : (
                 tasks.map((task) => {
                   const isBusy = busyTaskID === task.id;
@@ -894,6 +915,16 @@ export default function TaskLiveView({
                         >
                           <i />{task.status.name}
                         </span>
+                      </td>
+                      <td>
+                        {task.assignee ? (
+                          <span className="assignee-cell">
+                            <AssigneeAvatar assignee={task.assignee} size={22} />
+                            {assigneeLabel(task.assignee)}
+                          </span>
+                        ) : (
+                          <span className="muted-text">Unassigned</span>
+                        )}
                       </td>
                       <td className="date-cell">
                         {new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric" }).format(new Date(task.created_at))}
@@ -935,7 +966,7 @@ export default function TaskLiveView({
                     </tr>
                     {activityTaskID === task.id && (
                       <tr key={`${task.id}-activity`} className="task-activity-row">
-                        <td colSpan={5}>
+                        <td colSpan={6}>
                           <div
                             id={`task-activity-${task.id}`}
                             className="task-activity-panel"

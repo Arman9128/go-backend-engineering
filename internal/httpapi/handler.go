@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/task"
+	"github.com/google/uuid"
 )
 
 type HealthChecker interface {
@@ -33,14 +34,51 @@ func NewHandler(taskService OwnedTaskService, db HealthChecker) *Handler {
 // updateTaskRequest edits a task. The description is HTML from the
 // rich-text editor and is sanitized by the service; an omitted priority
 // keeps the current one.
+//
+// assignee_id is optional too: omitted keeps the assignee, null removes
+// it, and a user ID assigns the task to that board owner or editor.
 type updateTaskRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Priority    string `json:"priority"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Priority    string       `json:"priority"`
+	AssigneeID  optionalUUID `json:"assignee_id"`
 }
 
 func (r updateTaskRequest) edit() task.TaskEdit {
-	return task.TaskEdit{Name: r.Name, Description: r.Description, Priority: r.Priority}
+	return task.TaskEdit{
+		Name:        r.Name,
+		Description: r.Description,
+		Priority:    r.Priority,
+		SetAssignee: r.AssigneeID.Set,
+		AssigneeID:  r.AssigneeID.Value,
+	}
+}
+
+// optionalUUID tells an omitted JSON field (Set is false) from null (Set
+// is true, Value is nil).
+type optionalUUID struct {
+	Set   bool
+	Value *uuid.UUID
+}
+
+func (o *optionalUUID) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var id uuid.UUID
+	if err := json.Unmarshal(data, &id); err != nil {
+		return err
+	}
+	o.Value = &id
+	return nil
+}
+
+type assigneeResponse struct {
+	ID    uuid.UUID `json:"id"`
+	Name  string    `json:"name"`
+	Email string    `json:"email"`
 }
 
 type taskStatusResponse struct {
@@ -55,6 +93,7 @@ type taskResponse struct {
 	Name        string             `json:"name"`
 	Description string             `json:"description"`
 	Priority    string             `json:"priority"`
+	Assignee    *assigneeResponse  `json:"assignee"`
 	StatusID    int64              `json:"status_id"`
 	Status      taskStatusResponse `json:"status"`
 	Position    int64              `json:"position"`
@@ -93,7 +132,17 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 		tags = []string{}
 	}
 
+	var assignee *assigneeResponse
+	if taskData.Assignee != nil {
+		assignee = &assigneeResponse{
+			ID:    taskData.Assignee.ID,
+			Name:  taskData.Assignee.Name,
+			Email: taskData.Assignee.Email,
+		}
+	}
+
 	return taskResponse{
+		Assignee:    assignee,
 		ID:          taskData.ID,
 		BoardID:     taskData.BoardID,
 		Name:        taskData.Name,
