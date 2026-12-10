@@ -170,29 +170,39 @@ type Task struct {
 	Status   StatusRef
 	Position int64
 	// Assignee is the board member working on the task, or nil.
-	Assignee  *Assignee
-	CreatedAt time.Time
+	Assignee *Assignee
+	// DueDate is a calendar day (midnight UTC), or nil.
+	DueDate *time.Time
+	// CommentCount is the number of comments on the task.
+	CommentCount int
+	CreatedAt    time.Time
 	// ProcessedAt is set once the background worker has handled the task.
 	ProcessedAt *time.Time
 	Tags        []string
 }
 
-// Assignee is the user a task is assigned to.
-type Assignee struct {
+// UserRef names a user: a task's assignee or a comment's author.
+type UserRef struct {
 	ID    uuid.UUID
 	Name  string
 	Email string
 }
 
+// Assignee is the user a task is assigned to.
+type Assignee = UserRef
+
 // TaskEdit holds the editable fields of a task. An empty Priority leaves the
 // priority unchanged. The assignee changes only when SetAssignee is true:
-// to AssigneeID, or to nobody when AssigneeID is nil.
+// to AssigneeID, or to nobody when AssigneeID is nil. The due date works
+// the same way with SetDueDate and DueDate.
 type TaskEdit struct {
 	Name        string
 	Description string
 	Priority    string
 	SetAssignee bool
 	AssigneeID  *uuid.UUID
+	SetDueDate  bool
+	DueDate     *time.Time
 }
 
 // NewTask describes a task to create. A nil BoardID means the user's
@@ -206,7 +216,21 @@ type NewTask struct {
 	Priority    string
 	// AssigneeID assigns the new task to an owner or editor of the board.
 	AssigneeID *uuid.UUID
-	Tags       []string
+	// DueDate is a calendar day; any time of day is dropped.
+	DueDate *time.Time
+	Tags    []string
+}
+
+// DueDateLayout is how due dates are written in the API and events.
+const DueDateLayout = "2006-01-02"
+
+// NormalizeDueDate keeps only the calendar day of date, at midnight UTC.
+func NormalizeDueDate(date *time.Time) *time.Time {
+	if date == nil {
+		return nil
+	}
+	day := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC)
+	return &day
 }
 
 type Activity struct {

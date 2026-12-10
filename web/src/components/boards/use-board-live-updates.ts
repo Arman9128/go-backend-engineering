@@ -22,6 +22,29 @@ export function isAssignee(value: unknown): value is TaskAssignee | null {
   );
 }
 
+// isDueDate accepts a "YYYY-MM-DD" calendar day or null.
+export function isDueDate(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))
+  );
+}
+
+// TASK_COMMENTS_CHANGED is the window event dispatched when a live update
+// reports that a task's comments changed, so an open task popup reloads them.
+export const TASK_COMMENTS_CHANGED = "task-comments:changed";
+
+export type TaskCommentsChangedDetail = {
+  taskId: number;
+  commentCount: number;
+};
+
+export function announceCommentsChanged(detail: TaskCommentsChangedDetail) {
+  window.dispatchEvent(
+    new CustomEvent<TaskCommentsChangedDetail>(TASK_COMMENTS_CHANGED, { detail }),
+  );
+}
+
 export type TaskStatusRef = {
   id: number;
   name: string;
@@ -43,6 +66,9 @@ export type BoardTask = {
   description: string;
   priority: TaskPriority;
   assignee: TaskAssignee | null;
+  // Calendar day "YYYY-MM-DD", or null.
+  due_date: string | null;
+  comment_count: number;
   status_id: number;
   status: TaskStatusRef;
   position: number;
@@ -90,7 +116,13 @@ type BoardEvent =
         description: string;
         priority: TaskPriority;
         assignee: TaskAssignee | null;
+        due_date: string | null;
       };
+    }
+  | {
+      event_id: number;
+      event_type: "task.comments_changed";
+      payload: { id: number; comment_count: number };
     }
   | {
       event_id: number;
@@ -149,7 +181,13 @@ function parseBoardEvent(data: string): BoardEvent | null {
       return typeof payload.name === "string" &&
         typeof payload.description === "string" &&
         isPriority(payload.priority) &&
-        isAssignee(payload.assignee)
+        isAssignee(payload.assignee) &&
+        isDueDate(payload.due_date)
+        ? (event as BoardEvent)
+        : null;
+    case "task.comments_changed":
+      return Number.isSafeInteger(payload.comment_count) &&
+        (payload.comment_count as number) >= 0
         ? (event as BoardEvent)
         : null;
     case "task.deleted":
@@ -224,6 +262,9 @@ export function useBoardLiveUpdates({
     let syncController: AbortController | null = null;
     const appliedEventIDs = new Set<number>();
     const lastEventByTask = new Map<number, number>();
+    // Comment events carry only the comment count, so they are ordered
+    // among themselves, apart from the task's other events.
+    const lastCommentEventByTask = new Map<number, number>();
 
     function hasTask(id: number): boolean {
       return tasksRef.current.some((task) => task.id === id);
@@ -236,11 +277,15 @@ export function useBoardLiveUpdates({
         return false;
       }
 
-      const last = lastEventByTask.get(event.payload.id);
+      const order =
+        event.event_type === "task.comments_changed"
+          ? lastCommentEventByTask
+          : lastEventByTask;
+      const last = order.get(event.payload.id);
       if (last !== undefined && event.event_id < last) return true;
 
       appliedEventIDs.add(event.event_id);
-      lastEventByTask.set(event.payload.id, event.event_id);
+      order.set(event.payload.id, event.event_id);
       return false;
     }
 
@@ -302,14 +347,26 @@ export function useBoardLiveUpdates({
           return;
 
         case "task.updated": {
-          const { id, name, description, priority, assignee } = event.payload;
+          const { id, name, description, priority, assignee, due_date } =
+            event.payload;
           setTasks((current) =>
             current.map((task) =>
               task.id === id
-                ? { ...task, name, description, priority, assignee }
+                ? { ...task, name, description, priority, assignee, due_date }
                 : task,
             ),
           );
+          return;
+        }
+
+        case "task.comments_changed": {
+          const { id, comment_count: commentCount } = event.payload;
+          setTasks((current) =>
+            current.map((task) =>
+              task.id === id ? { ...task, comment_count: commentCount } : task,
+            ),
+          );
+          announceCommentsChanged({ taskId: id, commentCount });
           return;
         }
 

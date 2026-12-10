@@ -82,11 +82,11 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 		}
 
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (user_id, board_id, status_id, name, description, priority, position, tags, assignee_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			INSERT INTO tasks (user_id, board_id, status_id, name, description, priority, position, tags, assignee_id, due_date)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			RETURNING id, created_at
 		`, userID, boardID, status.ID, taskData.Name, taskData.Description, priority, position, tags,
-			assigneeID(assignee)).Scan(&taskID, &createdAt); err != nil {
+			assigneeID(assignee), dueDateValue(taskData.DueDate)).Scan(&taskID, &createdAt); err != nil {
 			return fmt.Errorf("save task in PostgreSQL: %w", err)
 		}
 
@@ -100,6 +100,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				"priority":    priority,
 				"assignee_id": assigneeID(assignee),
 				"assignee":    assigneePayload(assignee),
+				"due_date":    dueDateValue(taskData.DueDate),
 				"status_id":   status.ID,
 				"status":      statusPayload(status),
 				"position":    position,
@@ -111,6 +112,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				"description": taskData.Description,
 				"priority":    priority,
 				"assignee":    assigneeLabel(assignee),
+				"due_date":    dueDateValue(taskData.DueDate),
 				"status":      status.Name,
 				"status_id":   status.ID,
 				"tags":        tags,
@@ -585,7 +587,8 @@ func (s *PostgresStorage) listActivityContext(
 const taskSelect = `
 	SELECT t.id, t.user_id, t.board_id, s.id, s.name, s.color,
 	       t.name, t.description, t.priority, t.position, t.created_at, t.processed_at, t.tags,
-	       t.assignee_id, a.name, a.email
+	       t.assignee_id, a.name, a.email, t.due_date,
+	       (SELECT COUNT(*) FROM task_comments AS c WHERE c.task_id = t.id)
 	FROM tasks AS t
 	JOIN board_statuses AS s ON s.id = t.status_id
 	LEFT JOIN users AS a ON a.id = t.assignee_id
@@ -603,6 +606,7 @@ func scanTask(row rowScanner) (task.Task, error) {
 		assigneeID    uuid.NullUUID
 		assigneeName  sql.NullString
 		assigneeEmail sql.NullString
+		dueDate       sql.NullTime
 	)
 	if err := row.Scan(
 		&foundTask.ID,
@@ -621,6 +625,8 @@ func scanTask(row rowScanner) (task.Task, error) {
 		&assigneeID,
 		&assigneeName,
 		&assigneeEmail,
+		&dueDate,
+		&foundTask.CommentCount,
 	); err != nil {
 		return task.Task{}, err
 	}
@@ -631,6 +637,7 @@ func scanTask(row rowScanner) (task.Task, error) {
 		foundTask.ProcessedAt = &processedAt.Time
 	}
 	foundTask.Assignee = scanAssignee(assigneeID, assigneeName, assigneeEmail)
+	foundTask.DueDate = scanDueDate(dueDate)
 	return foundTask, nil
 }
 
@@ -727,11 +734,15 @@ func (s *PostgresStorage) updateTaskContext(
 				}
 			}
 		}
+		dueDate := current.DueDate
+		if edit.SetDueDate {
+			dueDate = edit.DueDate
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE tasks
-			SET name = $1, description = $2, priority = $3, assignee_id = $4
-			WHERE id = $5
-		`, edit.Name, edit.Description, priority, assigneeID(assignee), id); err != nil {
+			SET name = $1, description = $2, priority = $3, assignee_id = $4, due_date = $5
+			WHERE id = $6
+		`, edit.Name, edit.Description, priority, assigneeID(assignee), dueDateValue(dueDate), id); err != nil {
 			return fmt.Errorf("update task %d: %w", id, err)
 		}
 
@@ -745,6 +756,7 @@ func (s *PostgresStorage) updateTaskContext(
 				"priority":    priority,
 				"assignee_id": assigneeID(assignee),
 				"assignee":    assigneePayload(assignee),
+				"due_date":    dueDateValue(dueDate),
 			},
 			task.ActivityUpdated, map[string]any{
 				"name": map[string]any{
@@ -766,6 +778,10 @@ func (s *PostgresStorage) updateTaskContext(
 				"assignee_id": map[string]any{
 					"old": assigneeID(current.Assignee),
 					"new": assigneeID(assignee),
+				},
+				"due_date": map[string]any{
+					"old": dueDateValue(current.DueDate),
+					"new": dueDateValue(dueDate),
 				},
 			},
 		)
@@ -927,6 +943,7 @@ type lockedTask struct {
 	Description string
 	Priority    string
 	Assignee    *task.Assignee
+	DueDate     *time.Time
 	OwnerID     uuid.NullUUID
 	BoardID     int64
 	Position    int64
@@ -956,10 +973,11 @@ func lockTaskForUpdate(
 		assigneeID    uuid.NullUUID
 		assigneeName  sql.NullString
 		assigneeEmail sql.NullString
+		dueDate       sql.NullTime
 	)
 	err := tx.QueryRowContext(ctx, `
 		SELECT t.status_id, s.name, t.user_id, t.name, t.description, t.priority, t.board_id, t.position,
-		       t.assignee_id, a.name, a.email
+		       t.assignee_id, a.name, a.email, t.due_date
 		FROM tasks AS t
 		JOIN board_statuses AS s ON s.id = t.status_id
 		LEFT JOIN users AS a ON a.id = t.assignee_id
@@ -977,6 +995,7 @@ func lockTaskForUpdate(
 		&assigneeID,
 		&assigneeName,
 		&assigneeEmail,
+		&dueDate,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedTask{}, task.ErrNotFound
@@ -985,6 +1004,7 @@ func lockTaskForUpdate(
 		return lockedTask{}, fmt.Errorf("lock task: %w", err)
 	}
 	current.Assignee = scanAssignee(assigneeID, assigneeName, assigneeEmail)
+	current.DueDate = scanDueDate(dueDate)
 
 	if userID == nil {
 		return current, nil

@@ -101,8 +101,10 @@ The following functionality has already been implemented in the repository.
 - Task creation, listing, editing, and deletion.
 - Task priorities with Jira's five levels: `highest`, `high`, `medium` (default), `low`, `lowest`.
 - Rich-text task descriptions stored as HTML and sanitized on the server with an allow-list (bluemonday): only the editor's formatting survives; scripts, styles, event handlers, images, and non-`http`/`https`/`mailto` links are removed.
-- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, `assignee_id`, and `tags`; `PATCH /tasks/{id}` accepts `name`, `description`, `priority`, and `assignee_id` (omitted keeps the assignee, `null` removes it).
+- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, `assignee_id`, `due_date`, and `tags`; `PATCH /tasks/{id}` accepts `name`, `description`, `priority`, `assignee_id`, and `due_date` (omitted keeps the value, `null` removes it).
 - Task assignment: a task can be assigned to an owner or editor of its board; responses and events carry `assignee {id, name, email}`.
+- Due dates: a calendar day, `due_date: "YYYY-MM-DD"` or `null`, without a time or time zone.
+- Task comments in rich text, sanitized like descriptions: `GET /tasks/{id}/comments?limit&offset`, `POST /tasks/{id}/comments`, `PATCH` and `DELETE /tasks/{id}/comments/{commentId}`. Tasks carry `comment_count`.
 - Server-side task pagination with `limit`, `offset`, and `total` response metadata.
 - PostgreSQL persistence and database migrations.
 - Task ownership and access checks.
@@ -200,6 +202,8 @@ The following functionality has already been implemented in the repository.
 - Task popup with a rich-text editor (TipTap) and a priority picker, used to create tasks on the Kanban board (from the header or a column's **+** button) and on the dashboard, and to open and edit a task by clicking its card.
 - Priority icons on Kanban cards and in the dashboard task list.
 - Assignee picker with "Assign to me" in the task popup, assignee avatars on Kanban cards, an assignee column on the dashboard, and an "Only my tasks" filter on the Kanban board.
+- Due date picker in the task popup; due badges on Kanban cards and a due column on the dashboard, amber on the day and red once overdue.
+- Comments in the task popup: add, edit your own, delete, and load more; a comment count on Kanban cards. Open popups reload comments when another browser changes them.
 - Next.js API proxy routes for boards, board tasks, members, and workflow statuses.
 - Kanban columns rendered from the board's workflow, and the workflow editor.
 - Dashboard task statistics by priority.
@@ -366,8 +370,8 @@ Status: IN PROGRESS
 
 - [x] Task assignment.
 - [x] Task priorities.
-- [ ] Comments.
-- [ ] Due dates.
+- [x] Comments.
+- [x] Due dates.
 - [ ] Labels and tags.
 - [ ] Project management.
 - [ ] Project-level task organization.
@@ -548,6 +552,18 @@ Migration 018 adds `tasks.assignee_id` with a composite foreign key on `(board_i
 - **Who can be assigned.** Owners and editors; viewers cannot work on tasks. The service checks the role and returns `400` otherwise.
 - **Membership changes.** Removing a member, or making them a viewer, unassigns their tasks in the same transaction, with a `task.updated` event and an activity entry for each task (`reason: member_removed` or `member_became_viewer`). The foreign key is the safety net.
 - **Locking.** Assigning share-locks the assignee's membership row until the transaction ends, so a concurrent removal or downgrade waits and then unassigns the task. Membership changes lock the member's tasks before the membership row — the order task updates use — and repeat the unassignment after taking it, to catch tasks assigned in between.
+
+### Due dates
+
+Migration 019 adds `tasks.due_date DATE` with a partial index on `(board_id, due_date)`. A due date is a calendar day, not an instant: the browser compares it with today's date in its own time zone. With no status categories, the board's last column counts as done, and its tasks are never shown as overdue.
+
+### Comments
+
+Migration 020 creates `task_comments`, deleted with their task; a deleted author's comments stay, without an author.
+
+- **Permissions.** Board members and admins read comments. Owners, editors and admins add them; viewers only read. Only the author edits a comment. The author, the board owner or an admin deletes it.
+- **Events.** Every change emits one `task.comments_changed` event with `change` (`added`, `updated`, `deleted`), `comment_id` and the new `comment_count`, delivered to the board's members. Comments are not written to the task activity log.
+- **Live updates.** Clients apply `comment_count` to the task and tell an open popup to reload its comments. Comment events are ordered among themselves, apart from the task's other events, because `task.updated` does not carry the count.
 
 ## Progress Tracking
 

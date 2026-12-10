@@ -3456,7 +3456,6 @@ h1 span {
 }
 
 .kanban-task-card-footer .assignee-avatar {
-  margin-left: auto;
   margin-right: 6px;
 }
 
@@ -3514,4 +3513,173 @@ h1 span {
 
 .kanban-filter.is-active {
   background: #eef0fd;
+}
+
+/* Due dates */
+
+.kanban-task-card-footer {
+  gap: 8px;
+}
+
+.kanban-task-card-footer > :first-child {
+  margin-right: auto;
+}
+
+.due-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f1f3f8;
+  color: #5d6a7e;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.due-badge svg {
+  font-size: 10px;
+}
+
+.due-badge.due-today {
+  background: #fff4e0;
+  color: #b45309;
+}
+
+.due-badge.due-overdue {
+  background: #fde8e8;
+  color: #c62828;
+}
+
+.task-modal-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-modal-date input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Comments */
+
+.kanban-task-comments {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #8490a3;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.task-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.task-comments h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.task-comments-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f1f3f8;
+  color: #5d6a7e;
+  font-size: 11px;
+}
+
+.task-comments-empty {
+  margin: 0;
+  font-size: 13px;
+}
+
+.task-comment-composer .rich-editor-content .tiptap,
+.task-comment .rich-editor:not(.is-readonly) .rich-editor-content .tiptap {
+  min-height: 70px;
+}
+
+.task-comment-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.task-comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.task-comment > .assignee-avatar {
+  flex: none;
+}
+
+.task-comment-ghost {
+  width: 28px;
+  height: 28px;
+  background: #c3cad6;
+  font-size: 12px;
+}
+
+.task-comment-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.task-comment-meta strong {
+  color: var(--foreground);
+  font-weight: 650;
+}
+
+.task-comment-meta time {
+  color: #8490a3;
+}
+
+.task-comment-body {
+  font-size: 13px;
+}
+
+.task-comment-body .rich-editor-content .tiptap {
+  font-size: 13px;
+}
+
+.task-comment-links {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.task-comment-links .task-comment-delete {
+  color: #c62828;
 }

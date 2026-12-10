@@ -35,9 +35,12 @@ function avatarColor(id: string): string {
 export function AssigneeAvatar({
   assignee,
   size = 24,
+  role = "Assignee",
 }: {
   assignee: TaskAssignee;
   size?: number;
+  // Who the person is to the task, for the tooltip, e.g. "Author".
+  role?: string;
 }) {
   return (
     <span
@@ -48,8 +51,8 @@ export function AssigneeAvatar({
         fontSize: Math.round(size * 0.42),
         background: avatarColor(assignee.id),
       }}
-      title={`Assignee: ${assigneeLabel(assignee)}`}
-      aria-label={`Assignee: ${assigneeLabel(assignee)}`}
+      title={`${role}: ${assigneeLabel(assignee)}`}
+      aria-label={`${role}: ${assigneeLabel(assignee)}`}
     >
       {initials(assignee)}
     </span>

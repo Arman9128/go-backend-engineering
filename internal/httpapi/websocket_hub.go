@@ -69,6 +69,15 @@ type taskUpdatedPayload struct {
 	Description string     `json:"description"`
 }
 
+type taskCommentsChangedPayload struct {
+	ID           int64      `json:"id"`
+	UserID       *uuid.UUID `json:"user_id"`
+	BoardID      *int64     `json:"board_id"`
+	CommentID    int64      `json:"comment_id"`
+	Change       string     `json:"change"`
+	CommentCount *int       `json:"comment_count"`
+}
+
 type taskDeletedPayload struct {
 	ID      int64      `json:"id"`
 	UserID  *uuid.UUID `json:"user_id"`
@@ -202,6 +211,21 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		}
 		userID = deleted.UserID
 		boardID = deleted.BoardID
+
+	case "task.comments_changed":
+		var comments taskCommentsChangedPayload
+		if err := json.Unmarshal(payload, &comments); err != nil {
+			return fmt.Errorf("decode task comments notification: %w", err)
+		}
+		if comments.ID <= 0 ||
+			(comments.UserID != nil && *comments.UserID == uuid.Nil) ||
+			comments.CommentID <= 0 ||
+			!slices.Contains([]string{"added", "updated", "deleted"}, comments.Change) ||
+			comments.CommentCount == nil || *comments.CommentCount < 0 {
+			return fmt.Errorf("broadcast task comments notification: incomplete or invalid payload")
+		}
+		userID = comments.UserID
+		boardID = comments.BoardID
 
 	case "board.workflow_changed":
 		// Board events have no task owner: they reach the board's members.

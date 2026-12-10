@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 	"github.com/google/uuid"
@@ -208,5 +209,53 @@ func TestTaskAssigneeForeignKey(t *testing.T) {
 	}
 	if want := "tasks_assignee_member_fkey"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %v, want %s", err, want)
+	}
+}
+
+func TestPostgresStorageDueDate(t *testing.T) {
+	b := newAssigneeBoard(t)
+	due := time.Date(2027, time.March, 5, 18, 30, 0, 0, time.FixedZone("x", 3*3600))
+
+	created := &task.Task{UserID: &b.owner, BoardID: b.board.ID, Name: "due", DueDate: task.NormalizeDueDate(&due)}
+	if err := b.storage.SaveForUserContext(b.ctx, created); err != nil {
+		t.Fatalf("create task with due date: %v", err)
+	}
+	found, err := b.storage.GetByIDContext(b.ctx, created.ID)
+	if err != nil || found.DueDate == nil || found.DueDate.Format(task.DueDateLayout) != "2027-03-05" {
+		t.Fatalf("stored due date = %v, %v", found.DueDate, err)
+	}
+	if payload := b.eventPayload(created.ID, "task.created"); payload["due_date"] != "2027-03-05" {
+		t.Errorf("task.created due_date = %v", payload["due_date"])
+	}
+
+	update := func(edit task.TaskEdit) {
+		t.Helper()
+		edit.Name = "due"
+		if err := b.storage.UpdateForUserContext(b.ctx, b.owner, created.ID, edit); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+	}
+	// An edit without SetDueDate keeps the date.
+	update(task.TaskEdit{Priority: task.PriorityLow})
+	if found, _ := b.storage.GetByIDContext(b.ctx, created.ID); found.DueDate == nil {
+		t.Fatal("due date lost by an unrelated edit")
+	}
+	later := time.Date(2027, time.April, 1, 0, 0, 0, 0, time.UTC)
+	update(task.TaskEdit{SetDueDate: true, DueDate: &later})
+	if payload := b.eventPayload(created.ID, "task.updated"); payload["due_date"] != "2027-04-01" {
+		t.Errorf("task.updated due_date = %v", payload["due_date"])
+	}
+	update(task.TaskEdit{SetDueDate: true})
+	if found, _ := b.storage.GetByIDContext(b.ctx, created.ID); found.DueDate != nil {
+		t.Errorf("due date after clearing = %v", found.DueDate)
+	}
+
+	activities, _, err := b.storage.ListActivityForAdminContext(b.ctx, created.ID, 20, 0)
+	if err != nil || len(activities) == 0 {
+		t.Fatalf("list activity: %v", err)
+	}
+	change, _ := activities[0].Details["due_date"].(map[string]any)
+	if change["old"] != "2027-04-01" || change["new"] != nil {
+		t.Errorf("due date activity = %v", activities[0].Details)
 	}
 }

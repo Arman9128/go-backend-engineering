@@ -16,10 +16,11 @@ import BoardMembers, {
 } from "@/components/boards/board-members";
 import BoardWorkflow from "@/components/boards/board-workflow";
 import TaskModal from "@/components/tasks/task-modal";
+import { DueDateBadge } from "@/components/tasks/due-date";
 import { PriorityIcon, descriptionText } from "@/components/tasks/priority";
 import { AssigneeAvatar } from "@/components/tasks/assignee";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faPlus } from "@fortawesome/free-solid-svg-icons";
+import { faComment, faPlus } from "@fortawesome/free-solid-svg-icons";
 
 type BoardItem = {
   id: number;
@@ -406,7 +407,10 @@ export default function KanbanBoard({
       )}
 
       <div className="kanban-columns">
-        {columns.map((column) => {
+        {columns.map((column, columnIndex) => {
+          // Without status categories, the last column counts as done: its
+          // tasks are never shown as overdue.
+          const doneColumn = columnIndex === columns.length - 1;
           const columnTasks = tasks
             .filter((task) => task.status_id === column.id)
             .filter((task) => !onlyMine || task.assignee?.id === currentUserId)
@@ -506,6 +510,18 @@ export default function KanbanBoard({
 
                       <footer className="kanban-task-card-footer">
                         <span>{formatDate(task.created_at)}</span>
+                        {task.due_date && (
+                          <DueDateBadge dueDate={task.due_date} done={doneColumn} />
+                        )}
+                        {task.comment_count > 0 && (
+                          <span
+                            className="kanban-task-comments"
+                            title={`${task.comment_count} comment${task.comment_count === 1 ? "" : "s"}`}
+                          >
+                            <FontAwesomeIcon icon={faComment} />
+                            {task.comment_count}
+                          </span>
+                        )}
                         {task.assignee && (
                           <AssigneeAvatar assignee={task.assignee} size={22} />
                         )}
@@ -553,6 +569,7 @@ export default function KanbanBoard({
           boardId={board.id}
           task={editingTask}
           readOnly={!canEdit}
+          canModerate={canManageWorkflow}
           currentUserId={currentUserId}
           onSaved={resync}
           onClose={() => setModal(null)}

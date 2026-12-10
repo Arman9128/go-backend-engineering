@@ -24,6 +24,8 @@ type TaskItem = {
   description: string;
   priority: TaskPriority;
   assignee: TaskAssignee | null;
+  due_date: string | null;
+  comment_count: number;
   status_id: number;
   status: TaskStatusRef;
   created_at: string;
@@ -41,6 +43,7 @@ type BoardItem = {
   id: number;
   name: string;
   is_default: boolean;
+  role: string;
   created_at: string;
   updated_at: string;
   task_count: number;
@@ -153,6 +156,7 @@ async function Dashboard() {
         initialBoardId={initialBoard.id}
         initialTasks={tasks}
         initialTotal={taskData.total}
+        currentUserId={user.id}
         wsUrl={websocketUrl.toString()}
       />
     </DashboardLayout>

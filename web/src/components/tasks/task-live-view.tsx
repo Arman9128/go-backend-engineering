@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPlus } from "@fortawesome/free-solid-svg-icons";
 import TaskModal from "@/components/tasks/task-modal";
+import { DueDateBadge, formatDueDate } from "@/components/tasks/due-date";
 import {
   PriorityIcon,
   descriptionText,
@@ -16,7 +17,9 @@ import {
   assigneeLabel,
 } from "@/components/tasks/assignee";
 import {
+  announceCommentsChanged,
   isAssignee,
+  isDueDate,
   type TaskAssignee,
   type TaskStatusRef,
 } from "@/components/boards/use-board-live-updates";
@@ -28,6 +31,9 @@ type TaskItem = {
   description: string;
   priority: TaskPriority;
   assignee: TaskAssignee | null;
+  // Calendar day "YYYY-MM-DD", or null.
+  due_date: string | null;
+  comment_count: number;
   status_id: number;
   status: TaskStatusRef;
   created_at: string;
@@ -45,6 +51,8 @@ type BoardItem = {
   id: number;
   name: string;
   is_default: boolean;
+  // The user's role on the board: owner, editor, viewer or admin.
+  role: string;
   created_at: string;
   updated_at: string;
 };
@@ -78,7 +86,7 @@ function activityDescription(activity: TaskActivity): string {
     case "updated": {
       const changes: string[] = [];
 
-      for (const field of ["name", "description", "priority", "assignee"]) {
+      for (const field of ["name", "description", "priority", "assignee", "due_date"]) {
         const change = details[field];
 
         if (typeof change !== "object" || change === null) continue;
@@ -95,7 +103,9 @@ function activityDescription(activity: TaskActivity): string {
                 ? `Priority: ${oldValue} → ${newValue}`
                 : field === "assignee"
                   ? `Assignee: ${oldValue || "Unassigned"} → ${newValue || "Unassigned"}`
-                  : "Description updated",
+                  : field === "due_date"
+                    ? `Due date: ${oldValue ? formatDueDate(oldValue, true) : "None"} → ${newValue ? formatDueDate(newValue, true) : "None"}`
+                    : "Description updated",
           );
         }
       }
@@ -164,6 +174,16 @@ type TaskUpdatedEvent = {
     description: string;
     priority: TaskPriority;
     assignee: TaskAssignee | null;
+    due_date: string | null;
+  };
+};
+
+type TaskCommentsChangedEvent = {
+  event_id: number;
+  event_type: "task.comments_changed";
+  payload: {
+    id: number;
+    comment_count: number;
   };
 };
 
@@ -180,6 +200,7 @@ type TaskEvent =
   | TaskMovedEvent
   | TaskCreatedEvent
   | TaskUpdatedEvent
+  | TaskCommentsChangedEvent
   | TaskDeletedEvent;
 
 type ConnectionState = "connecting" | "connected" | "syncing" | "reconnecting";
@@ -274,7 +295,25 @@ function isTaskUpdatedEvent(value: unknown): value is TaskUpdatedEvent {
     payload.name.trim().length > 0 &&
     typeof payload.description === "string" &&
     isPriority(payload.priority) &&
-    isAssignee(payload.assignee)
+    isAssignee(payload.assignee) &&
+    isDueDate(payload.due_date)
+  );
+}
+
+function isTaskCommentsChangedEvent(value: unknown): value is TaskCommentsChangedEvent {
+  if (typeof value !== "object" || value === null) return false;
+
+  const event = value as Partial<TaskCommentsChangedEvent>;
+  const payload = event.payload;
+
+  return (
+    isPositiveInteger(event.event_id) &&
+    event.event_type === "task.comments_changed" &&
+    typeof payload === "object" &&
+    payload !== null &&
+    isPositiveInteger(payload.id) &&
+    Number.isSafeInteger(payload.comment_count) &&
+    payload.comment_count >= 0
   );
 }
 
@@ -301,6 +340,7 @@ function isTaskEvent(value: unknown): value is TaskEvent {
     isTaskCreatedEvent(value) ||
     isTaskMovedEvent(value) ||
     isTaskUpdatedEvent(value) ||
+    isTaskCommentsChangedEvent(value) ||
     isTaskDeletedEvent(value)
   );
 }
@@ -326,17 +366,20 @@ export default function TaskLiveView({
   initialBoardId,
   initialTasks,
   initialTotal,
+  currentUserId,
   wsUrl,
 }: {
   initialBoards: BoardItem[];
   initialBoardId: number;
   initialTasks: TaskItem[];
   initialTotal: number;
+  currentUserId: string;
   wsUrl: string;
 }) {
   const router = useRouter();
   const [boards, setBoards] = useState(initialBoards);
   const [selectedBoardId, setSelectedBoardId] = useState(initialBoardId);
+  const selectedRole = boards.find((board) => board.id === selectedBoardId)?.role;
   const [newBoardName, setNewBoardName] = useState("");
   const [boardError, setBoardError] = useState<string | null>(null);
   const [creatingBoard, setCreatingBoard] = useState(false);
@@ -518,6 +561,9 @@ export default function TaskLiveView({
     // The newest event applied to each task. The outbox publishes a task's
     // events in order, so an older one arriving later is out of date.
     const lastEventByTask = new Map<number, number>();
+    // Comment events carry only the comment count, so they are ordered
+    // among themselves, apart from the task's other events.
+    const lastCommentEventByTask = new Map<number, number>();
     let knownTaskIDs = new Set<number>();
     let syncController: AbortController | null = null;
 
@@ -530,11 +576,26 @@ export default function TaskLiveView({
     function applyEvent(event: TaskEvent) {
       if (processedEventIDs.has(event.event_id)) return;
 
-      const lastEventID = lastEventByTask.get(event.payload.id);
+      const order =
+        event.event_type === "task.comments_changed"
+          ? lastCommentEventByTask
+          : lastEventByTask;
+      const lastEventID = order.get(event.payload.id);
       if (lastEventID !== undefined && event.event_id < lastEventID) return;
 
       processedEventIDs.add(event.event_id);
-      lastEventByTask.set(event.payload.id, event.event_id);
+      order.set(event.payload.id, event.event_id);
+
+      if (event.event_type === "task.comments_changed") {
+        const { id, comment_count: commentCount } = event.payload;
+        setTasks((current) =>
+          current.map((task) =>
+            task.id === id ? { ...task, comment_count: commentCount } : task,
+          ),
+        );
+        announceCommentsChanged({ taskId: id, commentCount });
+        return;
+      }
 
       if (event.event_type === "task.created") {
         if (knownTaskIDs.has(event.payload.id)) return;
@@ -560,6 +621,7 @@ export default function TaskLiveView({
                   description: event.payload.description,
                   priority: event.payload.priority,
                   assignee: event.payload.assignee,
+                  due_date: event.payload.due_date,
                 }
               : task,
           ),
@@ -873,13 +935,14 @@ export default function TaskLiveView({
                 <th>TAGS</th>
                 <th>STATUS</th>
                 <th>ASSIGNEE</th>
+                <th>DUE</th>
                 <th>CREATED</th>
                 <th>ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               {tasks.length === 0 ? (
-                <tr><td colSpan={6} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
+                <tr><td colSpan={7} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
               ) : (
                 tasks.map((task) => {
                   const isBusy = busyTaskID === task.id;
@@ -893,7 +956,11 @@ export default function TaskLiveView({
                             <PriorityIcon priority={task.priority} />
                             {task.name}
                           </div>
-                          <span>#{task.id}</span>
+                          <span>
+                            #{task.id}
+                            {task.comment_count > 0 &&
+                              ` · ${task.comment_count} comment${task.comment_count === 1 ? "" : "s"}`}
+                          </span>
                           {task.description && (
                             <p className="task-description">
                               {descriptionText(task.description)}
@@ -924,6 +991,13 @@ export default function TaskLiveView({
                           </span>
                         ) : (
                           <span className="muted-text">Unassigned</span>
+                        )}
+                      </td>
+                      <td className="date-cell">
+                        {task.due_date ? (
+                          <DueDateBadge dueDate={task.due_date} done={false} withYear />
+                        ) : (
+                          <span className="muted-text">—</span>
                         )}
                       </td>
                       <td className="date-cell">
@@ -966,7 +1040,7 @@ export default function TaskLiveView({
                     </tr>
                     {activityTaskID === task.id && (
                       <tr key={`${task.id}-activity`} className="task-activity-row">
-                        <td colSpan={6}>
+                        <td colSpan={7}>
                           <div
                             id={`task-activity-${task.id}`}
                             className="task-activity-panel"
@@ -1054,6 +1128,7 @@ export default function TaskLiveView({
       {modal?.kind === "create" && (
         <TaskModal
           boardId={selectedBoardId}
+          currentUserId={currentUserId}
           onSaved={refreshTasks}
           onClose={() => setModal(null)}
         />
@@ -1064,6 +1139,9 @@ export default function TaskLiveView({
           key={editingTask.id}
           boardId={selectedBoardId}
           task={editingTask}
+          readOnly={selectedRole === "viewer"}
+          canModerate={selectedRole === "owner" || selectedRole === "admin"}
+          currentUserId={currentUserId}
           onSaved={refreshTasks}
           onClose={() => setModal(null)}
         />

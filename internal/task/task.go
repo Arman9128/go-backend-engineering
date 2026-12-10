@@ -213,6 +213,7 @@ func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft Ne
 		Priority:    priority,
 		Status:      StatusRef{ID: draft.StatusID},
 		Assignee:    assigneeRef(draft.AssigneeID),
+		DueDate:     NormalizeDueDate(draft.DueDate),
 		CreatedAt:   time.Now().UTC(),
 		Tags:        append([]string(nil), draft.Tags...),
 	}
@@ -242,6 +243,8 @@ func normalizeEdit(edit TaskEdit) (TaskEdit, error) {
 		Priority:    priority,
 		SetAssignee: edit.SetAssignee,
 		AssigneeID:  edit.AssigneeID,
+		SetDueDate:  edit.SetDueDate,
+		DueDate:     NormalizeDueDate(edit.DueDate),
 	}, nil
 }
 

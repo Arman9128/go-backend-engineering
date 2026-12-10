@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -42,6 +43,7 @@ type updateTaskRequest struct {
 	Description string       `json:"description"`
 	Priority    string       `json:"priority"`
 	AssigneeID  optionalUUID `json:"assignee_id"`
+	DueDate     optionalDate `json:"due_date"`
 }
 
 func (r updateTaskRequest) edit() task.TaskEdit {
@@ -51,7 +53,42 @@ func (r updateTaskRequest) edit() task.TaskEdit {
 		Priority:    r.Priority,
 		SetAssignee: r.AssigneeID.Set,
 		AssigneeID:  r.AssigneeID.Value,
+		SetDueDate:  r.DueDate.Set,
+		DueDate:     r.DueDate.Value,
 	}
+}
+
+// optionalDate is an optional, nullable "YYYY-MM-DD" day; see optionalUUID.
+type optionalDate struct {
+	Set   bool
+	Value *time.Time
+}
+
+func (o *optionalDate) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	day, err := parseDueDate(text)
+	if err != nil {
+		return err
+	}
+	o.Value = day
+	return nil
+}
+
+// parseDueDate reads a due date written as YYYY-MM-DD.
+func parseDueDate(text string) (*time.Time, error) {
+	day, err := time.Parse(task.DueDateLayout, text)
+	if err != nil {
+		return nil, fmt.Errorf("due_date must be a YYYY-MM-DD date")
+	}
+	return &day, nil
 }
 
 // optionalUUID tells an omitted JSON field (Set is false) from null (Set
@@ -88,18 +125,20 @@ type taskStatusResponse struct {
 }
 
 type taskResponse struct {
-	ID          int64              `json:"id"`
-	BoardID     int64              `json:"board_id"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	Priority    string             `json:"priority"`
-	Assignee    *assigneeResponse  `json:"assignee"`
-	StatusID    int64              `json:"status_id"`
-	Status      taskStatusResponse `json:"status"`
-	Position    int64              `json:"position"`
-	CreatedAt   time.Time          `json:"created_at"`
-	ProcessedAt *time.Time         `json:"processed_at"`
-	Tags        []string           `json:"tags"`
+	ID           int64              `json:"id"`
+	BoardID      int64              `json:"board_id"`
+	Name         string             `json:"name"`
+	Description  string             `json:"description"`
+	Priority     string             `json:"priority"`
+	Assignee     *assigneeResponse  `json:"assignee"`
+	DueDate      *string            `json:"due_date"`
+	CommentCount int                `json:"comment_count"`
+	StatusID     int64              `json:"status_id"`
+	Status       taskStatusResponse `json:"status"`
+	Position     int64              `json:"position"`
+	CreatedAt    time.Time          `json:"created_at"`
+	ProcessedAt  *time.Time         `json:"processed_at"`
+	Tags         []string           `json:"tags"`
 }
 
 type errorResponse struct {
@@ -141,14 +180,22 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 		}
 	}
 
+	var dueDate *string
+	if taskData.DueDate != nil {
+		formatted := taskData.DueDate.Format(task.DueDateLayout)
+		dueDate = &formatted
+	}
+
 	return taskResponse{
-		Assignee:    assignee,
-		ID:          taskData.ID,
-		BoardID:     taskData.BoardID,
-		Name:        taskData.Name,
-		Description: taskData.Description,
-		Priority:    taskData.Priority,
-		StatusID:    taskData.Status.ID,
+		DueDate:      dueDate,
+		CommentCount: taskData.CommentCount,
+		Assignee:     assignee,
+		ID:           taskData.ID,
+		BoardID:      taskData.BoardID,
+		Name:         taskData.Name,
+		Description:  taskData.Description,
+		Priority:     taskData.Priority,
+		StatusID:     taskData.Status.ID,
 		Status: taskStatusResponse{
 			ID:    taskData.Status.ID,
 			Name:  taskData.Status.Name,

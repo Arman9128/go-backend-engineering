@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import RichTextEditor from "@/components/tasks/rich-text-editor";
+import TaskComments from "@/components/tasks/task-comments";
+import { DueDateBadge } from "@/components/tasks/due-date";
 import {
   AssigneeAvatar,
   assigneeLabel,
@@ -30,6 +32,8 @@ export type ModalTask = {
   description: string;
   priority: TaskPriority;
   assignee: TaskAssignee | null;
+  // Calendar day "YYYY-MM-DD", or null.
+  due_date: string | null;
   status: ModalStatus;
 };
 
@@ -44,6 +48,8 @@ type TaskModalProps = {
   // Enables "Assign to me" when the user may be assigned.
   currentUserId?: string;
   readOnly?: boolean;
+  // Board owners and admins may delete any comment.
+  canModerate?: boolean;
   onSaved: () => void;
   onClose: () => void;
 };
@@ -56,8 +62,9 @@ async function readError(response: Response, fallback: string): Promise<string> 
 }
 
 /**
- * TaskModal creates or edits a task: its summary, priority, rich-text
- * description and, for a new task, its column and tags.
+ * TaskModal creates or edits a task: its summary, priority, assignee, due
+ * date, rich-text description and, for a new task, its column and tags.
+ * An existing task also shows its comments.
  */
 export default function TaskModal({
   boardId,
@@ -65,6 +72,7 @@ export default function TaskModal({
   statuses,
   initialStatusId,
   readOnly = false,
+  canModerate = false,
   currentUserId,
   onSaved,
   onClose,
@@ -80,6 +88,8 @@ export default function TaskModal({
     initialStatusId ?? statuses?.[0]?.id,
   );
   const [tags, setTags] = useState("");
+  // "" is no due date.
+  const [dueDate, setDueDate] = useState(task?.due_date ?? "");
   // "" is unassigned.
   const [assigneeId, setAssigneeId] = useState(task?.assignee?.id ?? "");
   const { members, error: membersError } = useAssignableMembers(boardId, !readOnly);
@@ -124,6 +134,7 @@ export default function TaskModal({
               board_id: boardId,
               ...(statusId === undefined ? {} : { status_id: statusId }),
               ...(assigneeId === "" ? {} : { assignee_id: assigneeId }),
+              ...(dueDate === "" ? {} : { due_date: dueDate }),
               name: name.trim(),
               description,
               priority,
@@ -141,6 +152,7 @@ export default function TaskModal({
               description,
               priority,
               assignee_id: assigneeId === "" ? null : assigneeId,
+              due_date: dueDate === "" ? null : dueDate,
             }),
           });
 
@@ -292,6 +304,39 @@ export default function TaskModal({
                 )}
               </div>
 
+              <div className="task-modal-field">
+                <span>Due date</span>
+                {readOnly ? (
+                  task?.due_date ? (
+                    <span className="assignee-readonly">
+                      <DueDateBadge dueDate={task.due_date} done={false} withYear />
+                    </span>
+                  ) : (
+                    <span className="assignee-readonly muted-text">None</span>
+                  )
+                ) : (
+                  <div className="task-modal-date">
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(event) => setDueDate(event.target.value)}
+                      disabled={saving}
+                      aria-label="Due date"
+                    />
+                    {dueDate !== "" && (
+                      <button
+                        type="button"
+                        className="task-modal-link"
+                        onClick={() => setDueDate("")}
+                        disabled={saving}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {creating && (
                 <label className="task-modal-field task-modal-tags">
                   <span>Tags</span>
@@ -318,6 +363,15 @@ export default function TaskModal({
               <div className="kanban-error" role="alert">
                 {error}
               </div>
+            )}
+
+            {!creating && (
+              <TaskComments
+                taskId={task.id}
+                currentUserId={currentUserId}
+                canComment={!readOnly}
+                canModerate={canModerate}
+              />
             )}
           </div>
 

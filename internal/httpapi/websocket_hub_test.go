@@ -545,3 +545,35 @@ func TestWebSocketHubDeliversWorkflowChangesToBoardMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSocketHubDeliversCommentChangesToBoardMembers(t *testing.T) {
+	hub := NewWebSocketHub()
+	memberID := uuid.New()
+	hub.SetMembershipResolver(func(_ context.Context, boardID int64) ([]uuid.UUID, error) {
+		return []uuid.UUID{memberID}, nil
+	})
+
+	member, _ := hub.Register(identity.User{ID: memberID, Role: identity.RoleUser})
+	stranger, _ := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	defer hub.Unregister(member)
+	defer hub.Unregister(stranger)
+
+	payload := []byte(`{"id":5,"user_id":null,"board_id":4,"comment_id":9,"change":"added","comment_count":1}`)
+	if err := hub.Broadcast(21, "task.comments_changed", payload); err != nil {
+		t.Fatalf("broadcast: %v", err)
+	}
+	if len(member.Messages()) != 1 || len(stranger.Messages()) != 0 {
+		t.Errorf("member got %d, stranger got %d messages", len(member.Messages()), len(stranger.Messages()))
+	}
+
+	for _, invalid := range []string{
+		`{"id":0,"board_id":4,"comment_id":9,"change":"added","comment_count":1}`,
+		`{"id":5,"board_id":4,"comment_id":0,"change":"added","comment_count":1}`,
+		`{"id":5,"board_id":4,"comment_id":9,"change":"edited","comment_count":1}`,
+		`{"id":5,"board_id":4,"comment_id":9,"change":"added"}`,
+	} {
+		if err := hub.Broadcast(22, "task.comments_changed", []byte(invalid)); err == nil {
+			t.Errorf("payload %s was accepted", invalid)
+		}
+	}
+}

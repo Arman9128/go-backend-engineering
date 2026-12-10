@@ -48,6 +48,7 @@ type createOwnedTaskRequest struct {
 	BoardID     *int64     `json:"board_id,omitempty"`
 	StatusID    *int64     `json:"status_id,omitempty"`
 	AssigneeID  *uuid.UUID `json:"assignee_id,omitempty"`
+	DueDate     *string    `json:"due_date,omitempty"`
 }
 
 type taskListResponse struct {
@@ -145,6 +146,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	}
 	if workflowService, ok := service.(WorkflowService); ok {
 		h.registerWorkflowRoutes(mux, identityHandler, workflowService)
+	}
+	if commentService, ok := service.(CommentService); ok {
+		h.registerCommentRoutes(mux, identityHandler, commentService)
 	}
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,
@@ -247,6 +251,16 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
+	var dueDate *time.Time
+	if request.DueDate != nil {
+		day, err := parseDueDate(*request.DueDate)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+			return
+		}
+		dueDate = day
+	}
+
 	var statusID int64
 	if request.StatusID != nil {
 		if *request.StatusID <= 0 || request.BoardID == nil {
@@ -265,6 +279,7 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		Description: request.Description,
 		Priority:    request.Priority,
 		AssigneeID:  request.AssigneeID,
+		DueDate:     dueDate,
 		Tags:        request.Tags,
 	})
 	if err != nil {

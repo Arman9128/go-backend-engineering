@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 	"github.com/google/uuid"
@@ -97,7 +98,7 @@ func unassignMemberTasks(
 	reason string,
 ) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT t.id, t.user_id, t.name, t.description, t.priority, u.name, u.email
+		SELECT t.id, t.user_id, t.name, t.description, t.priority, t.due_date, u.name, u.email
 		FROM tasks AS t
 		JOIN users AS u ON u.id = t.assignee_id
 		WHERE t.board_id = $1 AND t.assignee_id = $2
@@ -112,13 +113,14 @@ func unassignMemberTasks(
 		id                      int64
 		owner                   uuid.NullUUID
 		name, description, prio string
+		dueDate                 sql.NullTime
 		assignee                task.Assignee
 	}
 	var tasks []assignedTask
 	for rows.Next() {
 		item := assignedTask{assignee: task.Assignee{ID: userID}}
 		if err := rows.Scan(&item.id, &item.owner, &item.name, &item.description, &item.prio,
-			&item.assignee.Name, &item.assignee.Email); err != nil {
+			&item.dueDate, &item.assignee.Name, &item.assignee.Email); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan task assigned to %s: %w", userID, err)
 		}
@@ -150,6 +152,7 @@ func unassignMemberTasks(
 				"priority":    item.prio,
 				"assignee_id": nil,
 				"assignee":    nil,
+				"due_date":    dueDateValue(scanDueDate(item.dueDate)),
 			},
 			task.ActivityUpdated, map[string]any{
 				"assignee": map[string]any{
@@ -167,4 +170,21 @@ func unassignMemberTasks(
 		}
 	}
 	return nil
+}
+
+// dueDateValue is a due date for SQL parameters, payloads and activity:
+// "YYYY-MM-DD", or nil for no due date.
+func dueDateValue(date *time.Time) any {
+	if date == nil {
+		return nil
+	}
+	return date.Format(task.DueDateLayout)
+}
+
+// scanDueDate reads a DATE column.
+func scanDueDate(date sql.NullTime) *time.Time {
+	if !date.Valid {
+		return nil
+	}
+	return task.NormalizeDueDate(&date.Time)
 }

@@ -1610,3 +1610,53 @@ func TestProtectedCreateTaskWithAssignee(t *testing.T) {
 		t.Errorf("assignee = %v, want %s", got, assignee)
 	}
 }
+
+func TestProtectedTaskDueDate(t *testing.T) {
+	serve := func(service *mockOwnedTaskService, method, path, body string) *httptest.ResponseRecorder {
+		handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Origin", "http://localhost:8080")
+		addSessionCookie(request)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	service := newMockOwnedTaskService()
+	if recorder := serve(service, http.MethodPost, "/tasks", `{"name":"t","due_date":"2027-03-05"}`); recorder.Code != http.StatusCreated {
+		t.Fatalf("create: status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := service.createdDraft.DueDate; got == nil || got.Format("2006-01-02") != "2027-03-05" {
+		t.Errorf("created due date = %v", got)
+	}
+	service = newMockOwnedTaskService()
+	if recorder := serve(service, http.MethodPost, "/tasks", `{"name":"t","due_date":"05.03.2027"}`); recorder.Code != http.StatusBadRequest {
+		t.Errorf("invalid create due date: status = %d", recorder.Code)
+	}
+
+	for body, want := range map[string]struct {
+		set   bool
+		value string
+	}{
+		`{"name":"t"}`:                         {false, ""},
+		`{"name":"t","due_date":null}`:         {true, ""},
+		`{"name":"t","due_date":"2027-12-31"}`: {true, "2027-12-31"},
+	} {
+		service := newMockOwnedTaskService()
+		if recorder := serve(service, http.MethodPatch, "/tasks/125", body); recorder.Code != http.StatusNoContent {
+			t.Fatalf("%s: status = %d", body, recorder.Code)
+		}
+		edit := service.updatedEdit
+		got := ""
+		if edit.DueDate != nil {
+			got = edit.DueDate.Format("2006-01-02")
+		}
+		if edit.SetDueDate != want.set || got != want.value {
+			t.Errorf("%s: edit = %+v", body, edit)
+		}
+	}
+	service = newMockOwnedTaskService()
+	if recorder := serve(service, http.MethodPatch, "/tasks/125", `{"name":"t","due_date":"tomorrow"}`); recorder.Code != http.StatusBadRequest {
+		t.Errorf("invalid update due date: status = %d", recorder.Code)
+	}
+}
