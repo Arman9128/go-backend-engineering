@@ -154,6 +154,8 @@ The following functionality has already been implemented in the repository.
 - Logout.
 - Authentication middleware.
 - Protected routes and task ownership checks.
+- Login and registration rate limits per client IP address, plus a login limit per account that changing the IP address does not bypass.
+- Client IP addresses behind proxies are read from `X-Forwarded-For` only when the request comes from a trusted proxy (`TRUSTED_PROXIES`).
 
 ### Real-time Communication
 
@@ -164,6 +166,7 @@ The following functionality has already been implemented in the repository.
 - Owner-based event delivery.
 - Live Kanban board: moves, status changes, edits, creations, and deletions made in another browser appear without a page refresh.
 - Reconciliation with the REST API after every (re)connection; events that arrive meanwhile are buffered and applied afterwards.
+- Duplicate events, and events older than one already applied to the same task, are ignored on the Kanban board and the dashboard.
 - Slow-client handling.
 
 ### Frontend
@@ -318,7 +321,7 @@ Requirements:
 - [ ] Broadcast workflow changes.
 - [x] Synchronize connected clients without manual page refresh.
 - [ ] Validate event access and user permissions.
-- [ ] Handle duplicate and out-of-order events. The Kanban board ignores duplicate events and events older than one already applied to the same task; the dashboard ignores duplicates only.
+- [x] Handle duplicate and out-of-order events.
 - [x] Implement client reconnection with exponential backoff and jitter.
 - [x] Reconcile frontend state with the REST API after reconnection.
 - [ ] Test multiple users modifying the same board.
@@ -473,6 +476,17 @@ UPDATE outbox_events
 SET failed_at = NULL, attempts = 0, next_attempt_at = NOW()
 WHERE failed_at IS NOT NULL;
 ```
+
+### Client IP addresses and login rate limits
+
+Browsers reach the Go API through the Next.js server, so every request used to come from the Next.js address. The per-IP login limit was therefore shared by all users: a few wrong passwords from anyone locked everybody out.
+
+The Next.js proxy now forwards `X-Forwarded-For`, and the Go API resolves the client address as follows:
+
+- The header is used only when the TCP peer is a trusted proxy (`TRUSTED_PROXIES`, a comma-separated list of IPs and CIDR prefixes). Unset, it trusts loopback only, which fits local development; empty, it trusts no one.
+- The header is read from right to left, skipping trusted proxies; the first other address is the client. Addresses further left were written by the client and are ignored.
+
+Next.js fills in `X-Forwarded-For` only when the request does not already carry one, so when Next.js itself faces the internet a client can choose the address it is limited under. In production, put Next.js behind a reverse proxy that appends the client address (for example nginx with `$proxy_add_x_forwarded_for`) and add the proxy addresses to `TRUSTED_PROXIES`. Independently of the address, logins are also limited per account (10 attempts per 15 minutes), so changing addresses does not speed up guessing one account's password.
 
 ## Progress Tracking
 

@@ -23,7 +23,14 @@ type Config struct {
 	DBSSLMode    string
 	CookieSecure bool
 	AppOrigin    string
+	// TrustedProxies is a comma-separated list of IP addresses and CIDR
+	// prefixes whose X-Forwarded-For header is trusted.
+	TrustedProxies string
 }
+
+// defaultTrustedProxies trusts proxies on the same host, such as the
+// Next.js server in local development.
+const defaultTrustedProxies = "127.0.0.0/8,::1"
 
 func normalizeOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
@@ -120,18 +127,24 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("COOKIE_SECURE must be true when APP_ORIGIN uses HTTPS")
 	}
 
+	trustedProxies, set := os.LookupEnv("TRUSTED_PROXIES")
+	if !set {
+		trustedProxies = defaultTrustedProxies
+	}
+
 	cfg := &Config{
-		HTTPAddr:     httpAddr,
-		CookieSecure: cookieSecure,
-		AppOrigin:    appOrigin,
-		RedisAddr:    redisAddr,
-		WorkerCount:  workerCount,
-		DBHost:       os.Getenv("DB_HOST"),
-		DBPort:       port,
-		DBUser:       os.Getenv("DB_USER"),
-		DBPassword:   os.Getenv("DB_PASSWORD"),
-		DBName:       os.Getenv("DB_NAME"),
-		DBSSLMode:    os.Getenv("DB_SSLMODE"),
+		TrustedProxies: trustedProxies,
+		HTTPAddr:       httpAddr,
+		CookieSecure:   cookieSecure,
+		AppOrigin:      appOrigin,
+		RedisAddr:      redisAddr,
+		WorkerCount:    workerCount,
+		DBHost:         os.Getenv("DB_HOST"),
+		DBPort:         port,
+		DBUser:         os.Getenv("DB_USER"),
+		DBPassword:     os.Getenv("DB_PASSWORD"),
+		DBName:         os.Getenv("DB_NAME"),
+		DBSSLMode:      os.Getenv("DB_SSLMODE"),
 	}
 
 	if cfg.DBHost == "" {

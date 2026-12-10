@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/identity"
@@ -25,8 +26,15 @@ type IdentityHandler struct {
 	service        IdentityService
 	cookieSecure   bool
 	rateLimitStore RateLimitStore
+	proxies        TrustedProxies
 	allowedOrigin  string
 }
+
+const (
+	loginAttemptsPerIP      = 10
+	loginAttemptsPerAccount = 10
+	loginAttemptWindow      = 15 * time.Minute
+)
 
 func NewIdentityHandler(service IdentityService, cookieSecure bool) *IdentityHandler {
 	return &IdentityHandler{
@@ -37,6 +45,12 @@ func NewIdentityHandler(service IdentityService, cookieSecure bool) *IdentityHan
 
 func (h *IdentityHandler) SetRateLimitStore(store RateLimitStore) {
 	h.rateLimitStore = store
+}
+
+// SetTrustedProxies sets the proxies whose X-Forwarded-For header is used
+// to find the client IP address for rate limiting.
+func (h *IdentityHandler) SetTrustedProxies(proxies TrustedProxies) {
+	h.proxies = proxies
 }
 
 func (h *IdentityHandler) SetAllowedOrigin(origin string) {
@@ -67,6 +81,7 @@ func (h *IdentityHandler) Routes() http.Handler {
 
 	mux.Handle("POST /auth/register", validateOrigin(h.allowedOrigin, rateLimit(
 		h.rateLimitStore,
+		h.proxies,
 		"register",
 		5,
 		time.Hour,
@@ -74,9 +89,10 @@ func (h *IdentityHandler) Routes() http.Handler {
 	)))
 	mux.Handle("POST /auth/login", validateOrigin(h.allowedOrigin, rateLimit(
 		h.rateLimitStore,
+		h.proxies,
 		"login",
-		10,
-		15*time.Minute,
+		loginAttemptsPerIP,
+		loginAttemptWindow,
 		http.HandlerFunc(h.login),
 	)))
 	mux.HandleFunc("GET /auth/me", h.me)
@@ -125,6 +141,15 @@ func (h *IdentityHandler) register(w http.ResponseWriter, r *http.Request) {
 func (h *IdentityHandler) login(w http.ResponseWriter, r *http.Request) {
 	var request authRequest
 	if !decodeAuthRequest(w, r, &request) {
+		return
+	}
+
+	// Limit attempts per account as well as per IP address, so changing or
+	// spoofing the client address does not allow guessing one account's
+	// password faster.
+	account := strings.ToLower(strings.TrimSpace(request.Email))
+	if !allowRequest(w, r, h.rateLimitStore, rateLimitKey("login-account", account),
+		loginAttemptsPerAccount, loginAttemptWindow) {
 		return
 	}
 

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func setTestEnv(t *testing.T) {
 	t.Helper()
@@ -278,4 +281,46 @@ func TestLoadCookieSecure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	t.Run("defaults to loopback when unset", func(t *testing.T) {
+		setTestEnv(t)
+		t.Setenv("TRUSTED_PROXIES", "")
+		os.Unsetenv("TRUSTED_PROXIES")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.TrustedProxies != "127.0.0.0/8,::1" {
+			t.Fatalf("TrustedProxies = %q, want loopback default", cfg.TrustedProxies)
+		}
+	})
+
+	t.Run("empty value trusts no one", func(t *testing.T) {
+		setTestEnv(t)
+		t.Setenv("TRUSTED_PROXIES", "")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.TrustedProxies != "" {
+			t.Fatalf("TrustedProxies = %q, want empty", cfg.TrustedProxies)
+		}
+	})
+
+	t.Run("custom value", func(t *testing.T) {
+		setTestEnv(t)
+		t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.TrustedProxies != "10.0.0.0/8" {
+			t.Fatalf("TrustedProxies = %q, want %q", cfg.TrustedProxies, "10.0.0.0/8")
+		}
+	})
 }

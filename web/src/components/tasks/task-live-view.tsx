@@ -552,6 +552,9 @@ export default function TaskLiveView({
     let refreshAfterSync = false;
     let bufferedEvents: TaskEvent[] = [];
     const processedEventIDs = new Set<number>();
+    // The newest event applied to each task. The outbox publishes a task's
+    // events in order, so an older one arriving later is out of date.
+    const lastEventByTask = new Map<number, number>();
     let knownTaskIDs = new Set<number>();
     let syncController: AbortController | null = null;
 
@@ -564,7 +567,11 @@ export default function TaskLiveView({
     function applyEvent(event: TaskEvent) {
       if (processedEventIDs.has(event.event_id)) return;
 
+      const lastEventID = lastEventByTask.get(event.payload.id);
+      if (lastEventID !== undefined && event.event_id < lastEventID) return;
+
       processedEventIDs.add(event.event_id);
+      lastEventByTask.set(event.payload.id, event.event_id);
 
       if (event.event_type === "task.created") {
         if (knownTaskIDs.has(event.payload.id)) return;

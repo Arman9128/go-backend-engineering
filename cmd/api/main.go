@@ -79,6 +79,12 @@ func run() error {
 	identityService := identity.NewService(identityRepository)
 	identityHandler := httpapi.NewIdentityHandler(identityService, cfg.CookieSecure)
 	identityHandler.SetRateLimitStore(redisClient)
+
+	trustedProxies, err := httpapi.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return fmt.Errorf("parse TRUSTED_PROXIES: %w", err)
+	}
+	identityHandler.SetTrustedProxies(trustedProxies)
 	identityHandler.SetAllowedOrigin(cfg.AppOrigin)
 
 	mux := http.NewServeMux()

@@ -44,7 +44,7 @@ func TestRateLimit(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 
-		handler := rateLimit(store, "login", 10, 15*time.Minute, next)
+		handler := rateLimit(store, TrustedProxies{}, "login", 10, 15*time.Minute, next)
 		request := newTestRequest(http.MethodPost, "/auth/login", nil)
 		recorder := httptest.NewRecorder()
 
@@ -81,7 +81,7 @@ func TestRateLimit(t *testing.T) {
 			nextCalled = true
 		})
 
-		handler := rateLimit(store, "login", 2, time.Minute, next)
+		handler := rateLimit(store, TrustedProxies{}, "login", 2, time.Minute, next)
 		request := newTestRequest(http.MethodPost, "/auth/login", nil)
 		recorder := httptest.NewRecorder()
 
@@ -111,7 +111,7 @@ func TestRateLimit(t *testing.T) {
 			nextCalled = true
 		})
 
-		handler := rateLimit(store, "register", 5, time.Hour, next)
+		handler := rateLimit(store, TrustedProxies{}, "register", 5, time.Hour, next)
 		request := newTestRequest(http.MethodPost, "/auth/register", nil)
 		recorder := httptest.NewRecorder()
 
@@ -133,7 +133,7 @@ func TestRateLimit(t *testing.T) {
 			nextCalled = true
 		})
 
-		handler := rateLimit(store, "login", 10, time.Minute, next)
+		handler := rateLimit(store, TrustedProxies{}, "login", 10, time.Minute, next)
 		request := newTestRequest(http.MethodPost, "/auth/login", nil)
 		request.RemoteAddr = "invalid-address"
 		recorder := httptest.NewRecorder()
@@ -227,7 +227,7 @@ func TestRateLimitWithoutStore(t *testing.T) {
 		nextCalled = true
 	})
 
-	handler := rateLimit(nil, "login", 10, 15*time.Minute, next)
+	handler := rateLimit(nil, TrustedProxies{}, "login", 10, 15*time.Minute, next)
 	request := newTestRequest(http.MethodPost, "/auth/login", nil)
 	recorder := httptest.NewRecorder()
 

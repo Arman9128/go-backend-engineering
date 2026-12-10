@@ -1,3 +1,15 @@
+// Headers passed on to the Go API. x-forwarded-for carries the client
+// address for rate limiting: Next.js sets it from the socket when the
+// client did not send one, and the Go API trusts it only from addresses in
+// TRUSTED_PROXIES.
+const forwardedHeaders = [
+  "cookie",
+  "origin",
+  "content-type",
+  "accept",
+  "x-forwarded-for",
+];
+
 type GoAPIOptions = {
   method?: string;
   headers?: HeadersInit;
@@ -20,7 +32,7 @@ export async function goAPI(
   const incomingHeaders = new Headers(options.headers);
   const headers = new Headers();
 
-  for (const name of ["cookie", "origin", "content-type", "accept"]) {
+  for (const name of forwardedHeaders) {
     const value = incomingHeaders.get(name);
 
     if (value) {
@@ -54,7 +66,7 @@ export async function proxyGoAPI(
 ): Promise<Response> {
   const headers = new Headers();
 
-  for (const name of ["cookie", "origin", "content-type", "accept"]) {
+  for (const name of forwardedHeaders) {
     const value = request.headers.get(name);
 
     if (value) {
