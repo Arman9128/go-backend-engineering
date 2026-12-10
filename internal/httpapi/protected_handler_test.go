@@ -18,7 +18,6 @@ import (
 )
 
 type mockOwnedTaskService struct {
-	*mockTaskService
 	createdUserID            uuid.UUID
 	queriedUserID            uuid.UUID
 	updatedUserID            uuid.UUID
@@ -28,7 +27,6 @@ type mockOwnedTaskService struct {
 	createdTags              []string
 	queriedID                int64
 	updatedID                int64
-	updatedStatus            string
 	mutationName             string
 	mutationDescription      string
 	mutationUpdateUserCalls  int
@@ -75,16 +73,15 @@ type mockOwnedTaskService struct {
 
 func newMockOwnedTaskService() *mockOwnedTaskService {
 	return &mockOwnedTaskService{
-		mockTaskService: &mockTaskService{},
 		createdTask: &task.Task{
 			ID:     126,
 			Name:   "new-task",
-			Status: task.StatusPending,
+			Status: task.StatusRef{ID: 1, Name: "To Do", Category: task.CategoryTodo, Color: "#8490a3"},
 		},
 		foundTask: task.Task{
 			ID:     125,
 			Name:   "existing-task",
-			Status: task.StatusPending,
+			Status: task.StatusRef{ID: 1, Name: "To Do", Category: task.CategoryTodo, Color: "#8490a3"},
 		},
 	}
 }
@@ -144,28 +141,6 @@ func (m *mockOwnedTaskService) ListAnyTasks(
 	m.listLimit = limit
 	m.listOffset = offset
 	return m.listItems, m.listTotal, m.listErr
-}
-
-func (m *mockOwnedTaskService) UpdateUserTaskStatus(
-	ctx context.Context,
-	userID uuid.UUID,
-	id int64,
-	status string,
-) error {
-	m.updatedUserID = userID
-	m.updatedID = id
-	m.updatedStatus = status
-	return m.updateErr
-}
-
-func (m *mockOwnedTaskService) UpdateAnyTaskStatus(
-	ctx context.Context,
-	id int64,
-	status string,
-) error {
-	m.updatedID = id
-	m.updatedStatus = status
-	return m.updateErr
 }
 
 func (m *mockOwnedTaskService) UpdateUserTask(
@@ -419,7 +394,7 @@ func TestProtectedCreateBoardRejectsInvalidRequests(t *testing.T) {
 
 func TestProtectedListBoardTasksUsesOwnerFilterAndPagination(t *testing.T) {
 	service := newMockOwnedTaskService()
-	service.listItems = []task.Task{{ID: 125, Name: "board-task", Status: task.StatusPending}}
+	service.listItems = []task.Task{{ID: 125, Name: "board-task", Status: task.StatusRef{ID: 1, Name: "To Do"}}}
 	service.listTotal = 7
 	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
 
@@ -655,52 +630,19 @@ func TestProtectedAdminCanGetAnyTask(t *testing.T) {
 	}
 }
 
-func TestProtectedUpdateTaskUsesOwnerFilterForUser(t *testing.T) {
+func TestProtectedStatusEndpointIsRemoved(t *testing.T) {
 	service := newMockOwnedTaskService()
-	handler, identityService := newProtectedTestHandler(t, service, identity.RoleUser)
+	handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
 
-	request := httptest.NewRequest(
-		http.MethodPatch,
-		"/tasks/125/status",
-		strings.NewReader(`{"status":"completed"}`),
-	)
+	request := httptest.NewRequest(http.MethodPatch, "/tasks/125/status", strings.NewReader(`{"status":"completed"}`))
 	request.Header.Set("Origin", "http://localhost:8080")
 	addSessionCookie(request)
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 
-	if recorder.Code != http.StatusNoContent {
-		t.Fatalf("expected status 204, got %d: %s", recorder.Code, recorder.Body.String())
-	}
-	if service.updatedUserID != identityService.user.ID {
-		t.Errorf("updated user ID = %s, want %s", service.updatedUserID, identityService.user.ID)
-	}
-	if service.updatedStatus != task.StatusCompleted {
-		t.Errorf("updated status = %q, want %q", service.updatedStatus, task.StatusCompleted)
-	}
-}
-
-func TestProtectedAdminCanUpdateAnyTask(t *testing.T) {
-	service := newMockOwnedTaskService()
-	handler, _ := newProtectedTestHandler(t, service, identity.RoleAdmin)
-
-	request := httptest.NewRequest(
-		http.MethodPatch,
-		"/tasks/125/status",
-		strings.NewReader(`{"status":"completed"}`),
-	)
-	request.Header.Set("Origin", "http://localhost:8080")
-	addSessionCookie(request)
-
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, request)
-
-	if recorder.Code != http.StatusNoContent {
-		t.Fatalf("expected status 204, got %d: %s", recorder.Code, recorder.Body.String())
-	}
-	if service.updatedUserID != uuid.Nil {
-		t.Error("admin task update must not use the owner-filtered service method")
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected status 404, got %d: %s", recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -946,7 +888,6 @@ func TestProtectedTaskCRUDMapsServiceErrors(t *testing.T) {
 		expectedStatus int
 	}{
 		{"PATCH not found", http.MethodPatch, task.ErrNotFound, http.StatusNotFound},
-		{"PATCH invalid transition", http.MethodPatch, task.ErrInvalidTransition, http.StatusConflict},
 		{"PATCH forbidden role", http.MethodPatch, task.ErrForbidden, http.StatusForbidden},
 		{"DELETE forbidden role", http.MethodDelete, task.ErrForbidden, http.StatusForbidden},
 		{"PATCH unexpected error", http.MethodPatch, errors.New("database unavailable"), http.StatusInternalServerError},
@@ -1024,20 +965,6 @@ func TestProtectedHealthIsPublic(t *testing.T) {
 	}
 }
 
-func TestProtectedRoutesUnavailableWithoutOwnedTaskService(t *testing.T) {
-	identityService := newMockIdentityService()
-	identityHandler := newTestIdentityHandler(identityService, false)
-	handler := NewHandler(&mockTaskService{}, &mockHealthChecker{}).ProtectedRoutes(identityHandler)
-
-	request := httptest.NewRequest(http.MethodGet, "/health", nil)
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, request)
-
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected status 503, got %d", recorder.Code)
-	}
-}
-
 func TestProtectedGetTaskPropagatesUnexpectedServiceError(t *testing.T) {
 	service := newMockOwnedTaskService()
 	service.getErr = errors.New("database unavailable")
@@ -1081,7 +1008,7 @@ func TestProtectedListTasksUsesOwnerFilterAndPagination(t *testing.T) {
 		{
 			ID:     125,
 			Name:   "user-task",
-			Status: task.StatusPending,
+			Status: task.StatusRef{ID: 1, Name: "To Do", Category: task.CategoryTodo, Color: "#8490a3"},
 		},
 	}
 	service.listTotal = 7
@@ -1455,7 +1382,7 @@ func TestProtectedMoveTaskUsesAuthenticatedUser(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, newMoveRequest(
 		"/boards/7/tasks/42/move",
-		`{"status":" processing ","task_ids":[42,41]}`,
+		`{"status_id":4,"task_ids":[42,41]}`,
 	))
 
 	if recorder.Code != http.StatusOK {
@@ -1467,9 +1394,9 @@ func TestProtectedMoveTaskUsesAuthenticatedUser(t *testing.T) {
 	if service.moveUserID != identityService.user.ID {
 		t.Errorf("move user ID = %s, want %s", service.moveUserID, identityService.user.ID)
 	}
-	want := task.TaskMove{BoardID: 7, TaskID: 42, Status: "processing", TaskIDs: []int64{42, 41}}
+	want := task.TaskMove{BoardID: 7, TaskID: 42, StatusID: 4, TaskIDs: []int64{42, 41}}
 	if service.move.BoardID != want.BoardID || service.move.TaskID != want.TaskID ||
-		service.move.Status != want.Status || len(service.move.TaskIDs) != 2 ||
+		service.move.StatusID != want.StatusID || len(service.move.TaskIDs) != 2 ||
 		service.move.TaskIDs[0] != 42 || service.move.TaskIDs[1] != 41 {
 		t.Errorf("move = %+v, want %+v", service.move, want)
 	}
@@ -1479,7 +1406,7 @@ func TestProtectedAdminMoveTaskRecordsAdminAsActor(t *testing.T) {
 	handler, service, identityService := newMoveTestHandler(t, identity.RoleAdmin)
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, newMoveRequest("/boards/7/tasks/42/move", `{"status":"completed","task_ids":[42]}`))
+	handler.ServeHTTP(recorder, newMoveRequest("/boards/7/tasks/42/move", `{"status_id":5,"task_ids":[42]}`))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
@@ -1498,13 +1425,13 @@ func TestProtectedMoveTaskRejectsInvalidRequests(t *testing.T) {
 		path string
 		body string
 	}{
-		{name: "invalid board ID", path: "/boards/abc/tasks/42/move", body: `{"status":"pending","task_ids":[42]}`},
-		{name: "invalid task ID", path: "/boards/7/tasks/0/move", body: `{"status":"pending","task_ids":[42]}`},
+		{name: "invalid board ID", path: "/boards/abc/tasks/42/move", body: `{"status_id":3,"task_ids":[42]}`},
+		{name: "invalid task ID", path: "/boards/7/tasks/0/move", body: `{"status_id":3,"task_ids":[42]}`},
 		{name: "missing status", path: "/boards/7/tasks/42/move", body: `{"task_ids":[42]}`},
-		{name: "missing task IDs", path: "/boards/7/tasks/42/move", body: `{"status":"pending"}`},
-		{name: "unknown field", path: "/boards/7/tasks/42/move", body: `{"status":"pending","task_ids":[42],"position":1}`},
-		{name: "invalid JSON", path: "/boards/7/tasks/42/move", body: `{"status":`},
-		{name: "multiple JSON values", path: "/boards/7/tasks/42/move", body: `{"status":"pending","task_ids":[42]} {}`},
+		{name: "missing task IDs", path: "/boards/7/tasks/42/move", body: `{"status_id":3}`},
+		{name: "unknown field", path: "/boards/7/tasks/42/move", body: `{"status_id":3,"task_ids":[42],"position":1}`},
+		{name: "invalid JSON", path: "/boards/7/tasks/42/move", body: `{"status_id":`},
+		{name: "multiple JSON values", path: "/boards/7/tasks/42/move", body: `{"status_id":3,"task_ids":[42]} {}`},
 	}
 
 	for _, test := range tests {
@@ -1543,7 +1470,7 @@ func TestProtectedMoveTaskMapsServiceErrors(t *testing.T) {
 			service.moveErr = fmt.Errorf("move task: %w", test.err)
 
 			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, newMoveRequest("/boards/7/tasks/42/move", `{"status":"pending","task_ids":[42]}`))
+			handler.ServeHTTP(recorder, newMoveRequest("/boards/7/tasks/42/move", `{"status_id":3,"task_ids":[42]}`))
 
 			if recorder.Code != test.code {
 				t.Fatalf("expected status %d, got %d: %s", test.code, recorder.Code, recorder.Body.String())
@@ -1555,7 +1482,7 @@ func TestProtectedMoveTaskMapsServiceErrors(t *testing.T) {
 func TestProtectedMoveTaskRequiresAllowedOrigin(t *testing.T) {
 	handler, service, _ := newMoveTestHandler(t, identity.RoleUser)
 
-	request := newMoveRequest("/boards/7/tasks/42/move", `{"status":"pending","task_ids":[42]}`)
+	request := newMoveRequest("/boards/7/tasks/42/move", `{"status_id":3,"task_ids":[42]}`)
 	request.Header.Set("Origin", "https://evil.example")
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)

@@ -222,17 +222,16 @@ func TestPostgresStorageSharedBoardAccessByRole(t *testing.T) {
 	}
 
 	// A viewer can read but not write.
-	viewerTask := &task.Task{UserID: &viewerID, BoardID: &b.board.ID, Name: "viewer task", Status: task.StatusPending}
+	viewerTask := &task.Task{UserID: &viewerID, BoardID: b.board.ID, Name: "viewer task"}
 	writes := map[string]error{
 		"create": b.storage.SaveForUserContext(ctx, viewerTask),
 		"update": b.storage.UpdateForUserContext(ctx, viewerID, ownerTask.ID, "renamed", ""),
-		"status": b.storage.UpdateStatusForUserContext(ctx, viewerID, ownerTask.ID, task.StatusProcessing),
 		"delete": b.storage.DeleteForUserContext(ctx, viewerID, ownerTask.ID),
-		"reorder": b.storage.ReorderTasksForUserContext(ctx, viewerID, b.board.ID, task.StatusPending, []int64{
+		"reorder": b.storage.ReorderTasksForUserContext(ctx, viewerID, b.board.ID, b.todo, []int64{
 			b.pending[2].ID, b.pending[1].ID, b.pending[0].ID,
 		}),
 		"move": b.storage.MoveTaskForUserContext(ctx, viewerID, task.TaskMove{
-			BoardID: b.board.ID, TaskID: ownerTask.ID, Status: task.StatusProcessing, TaskIDs: []int64{ownerTask.ID},
+			BoardID: b.board.ID, TaskID: ownerTask.ID, StatusID: b.progress, TaskIDs: []int64{ownerTask.ID},
 		}),
 	}
 	for name, err := range writes {
@@ -242,7 +241,7 @@ func TestPostgresStorageSharedBoardAccessByRole(t *testing.T) {
 	}
 
 	// An editor works on everyone's tasks.
-	editorTask := &task.Task{UserID: &editorID, BoardID: &b.board.ID, Name: "editor task", Status: task.StatusPending}
+	editorTask := &task.Task{UserID: &editorID, BoardID: b.board.ID, Name: "editor task"}
 	if err := b.storage.SaveForUserContext(ctx, editorTask); err != nil {
 		t.Fatalf("editor creating a task: %v", err)
 	}
@@ -250,12 +249,12 @@ func TestPostgresStorageSharedBoardAccessByRole(t *testing.T) {
 		t.Fatalf("editor updating the owner's task: %v", err)
 	}
 	if err := b.storage.MoveTaskForUserContext(ctx, editorID, task.TaskMove{
-		BoardID: b.board.ID, TaskID: ownerTask.ID, Status: task.StatusProcessing, TaskIDs: []int64{ownerTask.ID},
+		BoardID: b.board.ID, TaskID: ownerTask.ID, StatusID: b.progress, TaskIDs: []int64{ownerTask.ID},
 	}); err != nil {
 		t.Fatalf("editor moving the owner's task: %v", err)
 	}
 	// The owner's pending column includes the editor's task.
-	assertIDs(t, "pending column", b.column(t, task.StatusPending), []int64{b.pending[1].ID, b.pending[2].ID, editorTask.ID})
+	assertIDs(t, "pending column", b.column(t, b.todo), []int64{b.pending[1].ID, b.pending[2].ID, editorTask.ID})
 	if err := b.storage.DeleteForUserContext(ctx, b.userID, editorTask.ID); err != nil {
 		t.Fatalf("owner deleting the editor's task: %v", err)
 	}
@@ -282,10 +281,10 @@ func TestPostgresStorageConcurrentMovesByDifferentMembers(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			errs[i] = storages[i].MoveTaskForUserContext(ctx, users[i], task.TaskMove{
-				BoardID: b.board.ID,
-				TaskID:  taskIDs[i],
-				Status:  task.StatusProcessing,
-				TaskIDs: []int64{taskIDs[i]},
+				BoardID:  b.board.ID,
+				TaskID:   taskIDs[i],
+				StatusID: b.progress,
+				TaskIDs:  []int64{taskIDs[i]},
 			})
 		}(i)
 	}
@@ -305,10 +304,10 @@ func TestPostgresStorageConcurrentMovesByDifferentMembers(t *testing.T) {
 	if succeeded != 1 || conflicted != 1 {
 		t.Fatalf("succeeded=%d conflicted=%d, want 1 and 1 (errors: %v)", succeeded, conflicted, errs)
 	}
-	if processing := b.column(t, task.StatusProcessing); len(processing) != 1 {
+	if processing := b.column(t, b.progress); len(processing) != 1 {
 		t.Fatalf("processing column = %v, want exactly one task", processing)
 	}
-	if pending := b.column(t, task.StatusPending); len(pending) != 2 {
+	if pending := b.column(t, b.todo); len(pending) != 2 {
 		t.Fatalf("pending column = %v, want two tasks", pending)
 	}
 }

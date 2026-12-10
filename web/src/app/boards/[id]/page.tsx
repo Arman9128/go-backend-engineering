@@ -5,6 +5,10 @@ import { notFound, redirect } from "next/navigation";
 import { goAPI } from "@/lib/server/go-api";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import KanbanBoard from "@/components/boards/kanban-board";
+import type {
+  BoardStatus,
+  BoardTask,
+} from "@/components/boards/use-board-live-updates";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -31,25 +35,12 @@ type BoardListResponse = {
   items: BoardItem[];
 };
 
-type TaskStatus =
-  | "pending"
-  | "processing"
-  | "completed"
-  | "failed"
-  | "rejected";
-
-type TaskItem = {
-  id: number;
-  name: string;
-  description: string;
-  status: TaskStatus;
-  position: number;
-  created_at: string;
-  tags: string[];
+type StatusListResponse = {
+  items: BoardStatus[];
 };
 
 type TaskListResponse = {
-  items: TaskItem[];
+  items: BoardTask[];
   total: number;
   limit: number;
   offset: number;
@@ -99,23 +90,28 @@ async function BoardDetails({ params }: RouteContext) {
     notFound();
   }
 
-  const tasksResponse = await goAPI(
-    `/boards/${id}/tasks?limit=100&offset=0`,
-    { headers },
-  );
+  const [statusesResponse, tasksResponse] = await Promise.all([
+    goAPI(`/boards/${id}/statuses`, { headers }),
+    goAPI(`/boards/${id}/tasks?limit=100&offset=0`, { headers }),
+  ]);
 
-  if (tasksResponse.status === 401) {
+  if (statusesResponse.status === 401 || tasksResponse.status === 401) {
     redirect("/login");
   }
 
-  if (tasksResponse.status === 404) {
+  if (statusesResponse.status === 404 || tasksResponse.status === 404) {
     notFound();
+  }
+
+  if (!statusesResponse.ok) {
+    throw new Error("Unable to load board workflow");
   }
 
   if (!tasksResponse.ok) {
     throw new Error("Unable to load board tasks");
   }
 
+  const statusData = (await statusesResponse.json()) as StatusListResponse;
   const taskData = (await tasksResponse.json()) as TaskListResponse;
 
   const apiBaseUrl = process.env.GO_API_URL;
@@ -137,6 +133,7 @@ async function BoardDetails({ params }: RouteContext) {
     >
       <KanbanBoard
         board={board}
+        initialStatuses={statusData.items}
         initialTasks={taskData.items}
         total={taskData.total}
         wsUrl={websocketUrl.toString()}

@@ -117,17 +117,28 @@ The following functionality has already been implemented in the repository.
 - Member management API: `GET /boards/{id}/members`, `POST /boards/{id}/members` (`{email, role}`), `PATCH /boards/{id}/members/{userId}` (`{role}`) and `DELETE /boards/{id}/members/{userId}`. Only the owner or an administrator manages members; any member may leave a board.
 - A viewer's write attempt returns `403 Forbidden`; a board the user is not a member of returns `404 Not Found`, so its existence is not revealed.
 
+### Dynamic Workflow
+
+- Every board has its own workflow: the columns are rows in `board_statuses` (name, color, category, position, initial flag), not constants in the code.
+- A new board gets a template workflow from a database trigger: **To Do** (initial), **In Progress**, **Done**.
+- Each status has a category — `todo`, `in_progress` or `done` — that tells the dashboard what a column means, whatever its name.
+- Workflow API (owner or administrator only): `GET /boards/{id}/statuses`, `POST /boards/{id}/statuses` (`{name, color, category, is_initial}`), `PATCH /boards/{id}/statuses/{statusId}`, `PUT /boards/{id}/statuses/order` (`{status_ids}`) and `DELETE /boards/{id}/statuses/{statusId}?target_status_id=N`. Members of any role may read the workflow.
+- New tasks start in the board's initial status. A board has exactly one initial status and at most 20 statuses; names are unique per board, ignoring case.
+- Deleting a status that holds tasks moves them to the chosen target status of the same board, after its existing tasks, and records a move in each task's activity. The initial status and the last status cannot be deleted.
+- A task may move to any status of its own board.
+- Workflow editor on the Kanban page for the board owner: add, rename, recolor, recategorize, reorder, choose the initial column, and delete a column after choosing where its tasks go.
+
 ### Kanban and Task Ordering
 
-- Kanban board page with one column per task status.
+- Kanban board page with one column per status of the board's workflow, colored by the status.
 - Drag and drop between columns and within a column.
 - Persistent task positions per board and status column.
-- Atomic task move: `PATCH /boards/{id}/tasks/{taskId}/move` changes the status, saves the destination column order, closes the gap in the source column, and records the `task.moved` Outbox event and the activity entry in one transaction.
+- Atomic task move: `PATCH /boards/{id}/tasks/{taskId}/move` (`{status_id, task_ids}`) changes the status, saves the destination column order, closes the gap in the source column, and records the `task.moved` Outbox event and the activity entry in one transaction.
 - Concurrent moves on a board are serialized by a board row lock; a move built from an outdated view of the column is rejected with `409 Conflict` and changes nothing.
 
 ### Activity History
 
-- Task activity records for creation, field edits, status changes, moves, and deletion.
+- Task activity records for creation, field edits, moves (including moves caused by deleting a status), and deletion.
 - Each record stores the acting user, a timestamp, and the change details.
 - Paginated activity API (`GET /tasks/{id}/activity`) with owner and administrator access checks.
 - Activity history view in the dashboard.
@@ -143,7 +154,7 @@ The following functionality has already been implemented in the repository.
 - Dead Letter Queue.
 - Idempotent event processing.
 - Processing leases and lease renewal.
-- Atomic task completion.
+- Atomic processing mark: the worker sets `processed_at` once and never changes the task's status, which belongs to the board's workflow.
 - Pending message recovery.
 - Graceful worker and application shutdown.
 
@@ -165,9 +176,10 @@ The following functionality has already been implemented in the repository.
 - WebSocket connections.
 - Authenticated WebSocket clients.
 - Origin validation.
-- Real-time task notifications: `task.created`, `task.updated`, `task.status_changed`, `task.moved`, and `task.deleted`.
-- Membership-based event delivery: events of a board's tasks reach every member of the board; tasks without a board reach their owner. Administrators receive all events.
-- Live Kanban board: moves, status changes, edits, creations, and deletions made in another browser appear without a page refresh.
+- Real-time task notifications: `task.created`, `task.updated`, `task.moved`, and `task.deleted`.
+- Real-time workflow notifications: `board.workflow_changed` (`change` is `status_created`, `status_updated`, `statuses_reordered` or `status_deleted`).
+- Membership-based event delivery: events of a board's tasks and workflow reach every member of the board. Administrators receive all events.
+- Live Kanban board: moves, edits, creations, deletions, and workflow changes made in another browser appear without a page refresh. A workflow change makes the board reload its columns and tasks.
 - Reconciliation with the REST API after every (re)connection; events that arrive meanwhile are buffered and applied afterwards.
 - Duplicate events, and events older than one already applied to the same task, are ignored on the Kanban board and the dashboard.
 - Slow-client handling.
@@ -183,7 +195,9 @@ The following functionality has already been implemented in the repository.
 - Boards page listing boards with their task counts.
 - Pagination controls for the dashboard task list.
 - Task creation in the currently selected board.
-- Next.js API proxy routes for boards and board tasks.
+- Next.js API proxy routes for boards, board tasks, members, and workflow statuses.
+- Kanban columns rendered from the board's workflow, and the workflow editor.
+- Dashboard task statistics by status category.
 - Live connection status.
 - Real-time task updates.
 - Responsive dashboard interface.
@@ -196,6 +210,7 @@ The following functionality has already been implemented in the repository.
 - PostgreSQL and Redis integration testing.
 - Transaction rollback tests that force Outbox insert failures.
 - Concurrency test for simultaneous task moves on one board.
+- Workflow integration tests: template statuses, create and edit, permissions, reorder, and deletion that moves tasks.
 - Outbox retry tests against PostgreSQL: a failing event does not block other tasks, per-task order is kept, and retries stop after the attempt limit.
 - Go race detector.
 - `go vet` static analysis.
@@ -260,21 +275,21 @@ Introduce the board concept as the foundation for dynamic task workflows.
 
 ### Phase 3 — Dynamic Workflow Management
 
-Status: PLANNED
+Status: DONE
 
-Workflow statuses must be stored as database records rather than hardcoded Go enums.
+Workflow statuses are stored as database records rather than hardcoded Go enums.
 
-Administrators will be able to manage the columns displayed on a board.
+The board owner (and administrators) manage the columns displayed on a board.
 
-- [ ] Create workflow statuses dynamically.
-- [ ] Rename and edit statuses.
-- [ ] Delete statuses safely.
-- [ ] Configure status colors.
-- [ ] Configure the initial status for new tasks.
-- [ ] Reorder workflow columns.
-- [ ] Define behavior when deleting a status that contains tasks.
-- [ ] Validate task status transitions on the backend.
-- [ ] Restrict workflow management to authorized administrators.
+- [x] Create workflow statuses dynamically.
+- [x] Rename and edit statuses.
+- [x] Delete statuses safely.
+- [x] Configure status colors.
+- [x] Configure the initial status for new tasks.
+- [x] Reorder workflow columns.
+- [x] Define behavior when deleting a status that contains tasks: they move to a chosen status of the same board.
+- [x] Validate task status transitions on the backend: the target status must belong to the task's board; any such transition is allowed.
+- [x] Restrict workflow management to the board owner and administrators.
 
 Example workflow:
 
@@ -286,14 +301,12 @@ The workflow must remain configurable. Adding a new status must not require chan
 
 Status: IN PROGRESS
 
-The Kanban board works with the fixed task statuses. Dynamic columns depend on Phase 3.
-
-- [ ] Implement a dynamic Kanban board interface.
-- [ ] Render columns from backend workflow configuration.
+- [x] Implement a dynamic Kanban board interface.
+- [x] Render columns from backend workflow configuration.
 - [x] Display tasks inside their current status columns.
 - [x] Move tasks between columns using drag and drop.
 - [x] Reorder tasks within a column.
-- [ ] Reorder columns using drag and drop.
+- [ ] Reorder columns using drag and drop. Columns are currently reordered with buttons in the workflow editor.
 - [x] Persist task positions.
 - [x] Validate moves and permissions on the backend.
 - [x] Handle concurrent task movement safely.
@@ -313,15 +326,12 @@ Planned event types include:
 | `task.updated` | A task was edited |
 | `task.deleted` | A task was deleted |
 | `task.moved` | A task changed status or position |
-| `workflow.status.created` | A workflow status was created |
-| `workflow.status.updated` | A workflow status was modified |
-| `workflow.status.deleted` | A workflow status was deleted |
-| `workflow.reordered` | Workflow column order changed |
+| `board.workflow_changed` | A workflow status was created, modified, reordered or deleted (`change` names which) |
 
 Requirements:
 
 - [x] Broadcast task creation, editing, deletion, and movement.
-- [ ] Broadcast workflow changes.
+- [x] Broadcast workflow changes.
 - [x] Synchronize connected clients without manual page refresh.
 - [x] Validate event access and user permissions.
 - [x] Handle duplicate and out-of-order events.
@@ -501,6 +511,18 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 - **Default boards.** Each user's default board stays personal: when it is shared, other members see it as an ordinary board.
 - **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect.
 - **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column returns `409 Conflict`. An integration test runs two members' moves at the same time.
+
+### Board workflows
+
+Migration 014 replaces the fixed task statuses (`pending`, `processing`, `completed`, `failed`, `rejected`) with per-board workflows.
+
+- **Statuses are data.** `board_statuses` holds each board's columns. `tasks.status_id` references a status through a composite foreign key on `(board_id, status_id)`, so a task can never sit in another board's column. Unique indexes allow one initial status per board and one status per name (ignoring case).
+- **Categories.** Column names are free text, so code that needs a meaning — dashboard statistics, for example — uses the status category (`todo`, `in_progress`, `done`) instead of the name.
+- **Template workflow.** An `AFTER INSERT` trigger on `boards` creates To Do, In Progress and Done, so every code path that creates a board, registration included, gets the same columns. Existing boards were migrated to their old five statuses, with tasks keeping their status by name.
+- **The worker no longer changes statuses.** A status now belongs to people working on the board, so background processing only sets `tasks.processed_at`, once.
+- **Locking.** Workflow changes lock the board row, as task moves do, so deleting a column cannot race a move into it.
+- **Deleting a column.** Its tasks move to the target column in one statement, after the target's own tasks, and each gets a `moved` activity with `reason: status_deleted`. Clients learn about it from a single `board.workflow_changed` event and reload the board, instead of one event per task.
+- **Removed legacy.** Board-less tasks, the in-memory storage, the unauthenticated task routes, `PATCH /tasks/{id}/status`, and the `task.status_changed` event were removed. Migration 014 deletes tasks without a board.
 
 ## Progress Tracking
 

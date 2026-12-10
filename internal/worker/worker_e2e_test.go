@@ -1,13 +1,9 @@
 package worker
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,12 +12,12 @@ import (
 
 	"github.com/Arman9128/go-backend-engineering/internal/config"
 	"github.com/Arman9128/go-backend-engineering/internal/database"
-	"github.com/Arman9128/go-backend-engineering/internal/httpapi"
 	"github.com/Arman9128/go-backend-engineering/internal/idempotency"
 	"github.com/Arman9128/go-backend-engineering/internal/outbox"
 	"github.com/Arman9128/go-backend-engineering/internal/queue"
 	"github.com/Arman9128/go-backend-engineering/internal/storage"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -97,8 +93,8 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 13 {
-		t.Fatalf("migration files = %d, want 13", len(migrations))
+	if len(migrations) != 14 {
+		t.Fatalf("migration files = %d, want 14", len(migrations))
 	}
 
 	for _, migration := range migrations {
@@ -132,10 +128,6 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	taskStorage := storage.NewPostgresStorage(testDB)
 	taskService := task.NewService("End-to-End Test", taskStorage)
 
-	handler := httpapi.NewHandler(taskService, testDB)
-	server := httptest.NewServer(handler.Routes())
-	defer server.Close()
-
 	publisher := outbox.NewPublisher(testDB, redisClient, stream)
 	processor := NewTaskProcessor(taskService)
 	worker := NewWorker(redisClient, processor, stream, group, consumer)
@@ -145,52 +137,47 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("create consumer group: %v", err)
 	}
 
-	requestBody := []byte(`{
-		"name": "end-to-end integration task",
-		"description": "Verify description across the complete processing pipeline",
-		"tags": ["integration", "worker", "postgres"]
-	}`)
+	userID := uuid.New()
+	if _, err := testDB.ExecContext(ctx, `
+		INSERT INTO users (id, email, name) VALUES ($1, $2, 'Worker E2E')
+	`, userID, "worker-e2e-"+suffix+"@example.com"); err != nil {
+		t.Fatalf("create test user: %v", err)
+	}
 
-	request, err := http.NewRequestWithContext(
+	created, err := taskService.SubmitUserTaskWithDetailsInBoard(
 		ctx,
-		http.MethodPost,
-		server.URL+"/tasks",
-		bytes.NewReader(requestBody),
+		userID,
+		nil,
+		"end-to-end integration task",
+		"Verify description across the complete processing pipeline",
+		[]string{"integration", "worker", "postgres"},
 	)
 	if err != nil {
-		t.Fatalf("create HTTP request: %v", err)
+		t.Fatalf("submit task: %v", err)
 	}
-	request.Header.Set("Content-Type", "application/json")
-
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("POST /tasks: %v", err)
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /tasks status = %d, want %d", response.StatusCode, http.StatusCreated)
-	}
-
-	var created struct {
-		ID          int64    `json:"id"`
-		Name        string   `json:"name"`
-		Description string   `json:"description"`
-		Status      string   `json:"status"`
-		Tags        []string `json:"tags"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&created); err != nil {
-		t.Fatalf("decode create task response: %v", err)
-	}
-
 	if created.ID <= 0 {
 		t.Fatalf("created task ID = %d, want positive ID", created.ID)
 	}
-	if created.Status != task.StatusPending {
-		t.Fatalf("initial task status = %q, want pending", created.Status)
+	initialStatus := created.Status
+	if initialStatus.ID <= 0 || initialStatus.Category != task.CategoryTodo {
+		t.Fatalf("initial task status = %+v, want the board's initial to-do status", initialStatus)
 	}
-	if created.Description != "Verify description across the complete processing pipeline" {
-		t.Fatalf("created task description = %q, want description from request", created.Description)
+
+	// assertProcessed checks that the worker marked the task as processed
+	// without moving it out of its initial status.
+	assertProcessed := func(taskID int64, when string) {
+		t.Helper()
+
+		processedTask, err := taskService.GetTaskByIDContext(ctx, taskID)
+		if err != nil {
+			t.Fatalf("read task %s: %v", when, err)
+		}
+		if processedTask.ProcessedAt == nil {
+			t.Fatalf("task %d is not marked as processed %s", taskID, when)
+		}
+		if processedTask.Status.ID != initialStatus.ID {
+			t.Fatalf("task status %s = %+v, want unchanged %+v", when, processedTask.Status, initialStatus)
+		}
 	}
 
 	var eventID int64
@@ -252,16 +239,7 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 
 	worker.processMessages(ctx, messages)
 
-	var taskStatus string
-	if err := testDB.QueryRowContext(ctx,
-		"SELECT status FROM tasks WHERE id = $1",
-		created.ID,
-	).Scan(&taskStatus); err != nil {
-		t.Fatalf("read processed task status: %v", err)
-	}
-	if taskStatus != task.StatusCompleted {
-		t.Fatalf("task status after processing = %q, want completed", taskStatus)
-	}
+	assertProcessed(created.ID, "after processing")
 
 	var eventStatus string
 	if err := testDB.QueryRowContext(ctx, `
@@ -275,45 +253,12 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("processed event status = %q, want completed", eventStatus)
 	}
 
-	getRequest, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		fmt.Sprintf("%s/tasks/%d", server.URL, created.ID),
-		nil,
-	)
+	fetched, err := taskService.GetTaskByIDContext(ctx, created.ID)
 	if err != nil {
-		t.Fatalf("create GET task request: %v", err)
+		t.Fatalf("get processed task: %v", err)
 	}
-
-	getResponse, err := http.DefaultClient.Do(getRequest)
-	if err != nil {
-		t.Fatalf("GET /tasks/{id}: %v", err)
-	}
-	defer getResponse.Body.Close()
-
-	if getResponse.StatusCode != http.StatusOK {
-		t.Fatalf("GET /tasks/{id} status = %d, want %d",
-			getResponse.StatusCode, http.StatusOK)
-	}
-
-	var fetched struct {
-		ID          int64    `json:"id"`
-		Name        string   `json:"name"`
-		Description string   `json:"description"`
-		Status      string   `json:"status"`
-		Tags        []string `json:"tags"`
-	}
-	if err := json.NewDecoder(getResponse.Body).Decode(&fetched); err != nil {
-		t.Fatalf("decode GET task response: %v", err)
-	}
-	if fetched.Status != task.StatusCompleted {
-		t.Fatalf("GET task status = %q, want completed", fetched.Status)
-	}
-	if fetched.ID != created.ID || fetched.Name != created.Name {
-		t.Fatalf("GET task identity does not match created task")
-	}
-	if fetched.Description != created.Description {
-		t.Fatalf("GET task description = %q, want %q", fetched.Description, created.Description)
+	if fetched.ID != created.ID || fetched.Name != created.Name || fetched.Description != created.Description {
+		t.Fatalf("fetched task = %+v, want the created task", fetched)
 	}
 
 	if _, err := redisClient.Publish(
@@ -343,15 +288,7 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 
 	worker.processMessages(ctx, duplicates)
 
-	if err := testDB.QueryRowContext(ctx,
-		"SELECT status FROM tasks WHERE id = $1",
-		created.ID,
-	).Scan(&taskStatus); err != nil {
-		t.Fatalf("read task status after duplicate: %v", err)
-	}
-	if taskStatus != task.StatusCompleted {
-		t.Fatalf("task status after duplicate = %q, want completed", taskStatus)
-	}
+	assertProcessed(created.ID, "after the duplicate")
 
 	var processingAttempts int
 	if err := testDB.QueryRowContext(ctx, `
@@ -392,19 +329,11 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("pending messages = %d, want 0", len(pending))
 	}
 
-	// Publish the status notification created by the first task completion.
-	// The outbox publisher processes events in creation order.
-	notificationPublished, err := publisher.PublishNext(ctx)
-	if err != nil {
-		t.Fatalf("publish task status notification: %v", err)
-	}
-	if !notificationPublished {
-		t.Fatal("task status notification was not published")
-	}
-
 	// Verify recovery after the business operation succeeds but
 	// idempotency completion temporarily fails.
-	recoveryTask, err := taskService.SubmitTaskWithTags(
+	recoveryTask, err := taskService.SubmitUserTask(
+		ctx,
+		userID,
 		"idempotency recovery integration task",
 		[]string{"integration", "recovery"},
 	)
@@ -457,16 +386,7 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatal("expected the first idempotency completion to fail")
 	}
 
-	var recoveryTaskStatus string
-	if err := testDB.QueryRowContext(ctx,
-		"SELECT status FROM tasks WHERE id = $1",
-		recoveryTask.ID,
-	).Scan(&recoveryTaskStatus); err != nil {
-		t.Fatalf("read task status after simulated failure: %v", err)
-	}
-	if recoveryTaskStatus != task.StatusCompleted {
-		t.Fatalf("task status after simulated failure = %q, want completed", recoveryTaskStatus)
-	}
+	assertProcessed(recoveryTask.ID, "after the simulated failure")
 
 	var recoveryEventStatus string
 	var recoveryAttempts int
@@ -533,15 +453,7 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("attempts after recovery = %d, want 2", recoveryAttempts)
 	}
 
-	if err := testDB.QueryRowContext(ctx,
-		"SELECT status FROM tasks WHERE id = $1",
-		recoveryTask.ID,
-	).Scan(&recoveryTaskStatus); err != nil {
-		t.Fatalf("read task status after recovery: %v", err)
-	}
-	if recoveryTaskStatus != task.StatusCompleted {
-		t.Fatalf("task status after recovery = %q, want completed", recoveryTaskStatus)
-	}
+	assertProcessed(recoveryTask.ID, "after recovery")
 
 	pendingAfterRecovery, err := rawRedis.XPendingExt(ctx, &redis.XPendingExtArgs{
 		Stream: stream, Group: group, Start: "-", End: "+", Count: 10,

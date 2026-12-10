@@ -22,8 +22,6 @@ type OwnedTaskService interface {
 	GetAnyTask(ctx context.Context, id int64) (task.Task, error)
 	ListUserTasks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]task.Task, int, error)
 	ListAnyTasks(ctx context.Context, limit, offset int) ([]task.Task, int, error)
-	UpdateUserTaskStatus(ctx context.Context, userID uuid.UUID, id int64, status string) error
-	UpdateAnyTaskStatus(ctx context.Context, id int64, status string) error
 	UpdateUserTask(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
 	UpdateAnyTask(ctx context.Context, id int64, name, description string) error
 	DeleteUserTask(ctx context.Context, userID uuid.UUID, id int64) error
@@ -36,8 +34,8 @@ type OwnedTaskService interface {
 }
 
 type TaskOrderingService interface {
-	ReorderUserBoardTasks(ctx context.Context, userID uuid.UUID, boardID int64, status string, taskIDs []int64) error
-	ReorderAnyBoardTasks(ctx context.Context, boardID int64, status string, taskIDs []int64) error
+	ReorderUserBoardTasks(ctx context.Context, userID uuid.UUID, boardID, statusID int64, taskIDs []int64) error
+	ReorderAnyBoardTasks(ctx context.Context, boardID, statusID int64, taskIDs []int64) error
 }
 
 type createOwnedTaskRequest struct {
@@ -64,13 +62,13 @@ type TaskMoveService interface {
 }
 
 type moveBoardTaskRequest struct {
-	Status  string  `json:"status"`
-	TaskIDs []int64 `json:"task_ids"`
+	StatusID int64   `json:"status_id"`
+	TaskIDs  []int64 `json:"task_ids"`
 }
 
 type reorderBoardTasksRequest struct {
-	Status  string  `json:"status"`
-	TaskIDs []int64 `json:"task_ids"`
+	StatusID int64   `json:"status_id"`
+	TaskIDs  []int64 `json:"task_ids"`
 }
 
 type boardResponse struct {
@@ -100,8 +98,8 @@ type taskActivityListResponse struct {
 }
 
 func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler {
-	service, ok := h.taskService.(OwnedTaskService)
-	if !ok || identityHandler == nil {
+	service := h.taskService
+	if service == nil || identityHandler == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{
 				Error: "task service temporarily unavailable",
@@ -140,6 +138,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	if memberService, ok := service.(BoardMemberService); ok {
 		h.registerBoardMemberRoutes(mux, identityHandler, memberService)
 	}
+	if workflowService, ok := service.(WorkflowService); ok {
+		h.registerWorkflowRoutes(mux, identityHandler, workflowService)
+	}
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,12 +156,6 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	mux.Handle("GET /tasks/{id}/activity", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.listOwnedTaskActivity(w, r, service)
 	})))
-	mux.Handle("PATCH /tasks/{id}/status", validateOrigin(
-		identityHandler.allowedOrigin,
-		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.updateOwnedTaskStatus(w, r, service)
-		})),
-	))
 	mux.Handle("PATCH /tasks/{id}", validateOrigin(
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -505,9 +500,8 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	request.Status = strings.TrimSpace(request.Status)
-	if request.Status == "" || request.TaskIDs == nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status and task_ids are required"})
+	if request.StatusID <= 0 || request.TaskIDs == nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status_id and task_ids are required"})
 		return
 	}
 
@@ -518,9 +512,9 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 	}
 
 	if user.Role == identity.RoleAdmin {
-		err = orderingService.ReorderAnyBoardTasks(r.Context(), boardID, request.Status, request.TaskIDs)
+		err = orderingService.ReorderAnyBoardTasks(r.Context(), boardID, request.StatusID, request.TaskIDs)
 	} else {
-		err = orderingService.ReorderUserBoardTasks(r.Context(), user.ID, boardID, request.Status, request.TaskIDs)
+		err = orderingService.ReorderUserBoardTasks(r.Context(), user.ID, boardID, request.StatusID, request.TaskIDs)
 	}
 
 	if err != nil {
@@ -530,6 +524,10 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 		}
 		if errors.Is(err, task.ErrBoardNotFound) {
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
+			return
+		}
+		if errors.Is(err, task.ErrStatusNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "status not found on this board"})
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task order"})
@@ -572,9 +570,8 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 		return
 	}
 
-	request.Status = strings.TrimSpace(request.Status)
-	if request.Status == "" || request.TaskIDs == nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status and task_ids are required"})
+	if request.StatusID <= 0 || request.TaskIDs == nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status_id and task_ids are required"})
 		return
 	}
 
@@ -585,10 +582,10 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 	}
 
 	move := task.TaskMove{
-		BoardID: boardID,
-		TaskID:  taskID,
-		Status:  request.Status,
-		TaskIDs: request.TaskIDs,
+		BoardID:  boardID,
+		TaskID:   taskID,
+		StatusID: request.StatusID,
+		TaskIDs:  request.TaskIDs,
 	}
 	if user.Role == identity.RoleAdmin {
 		err = moveService.MoveAnyBoardTask(r.Context(), user.ID, move)
@@ -605,6 +602,8 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
 	case errors.Is(err, task.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
+	case errors.Is(err, task.ErrStatusNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "status not found on this board"})
 	case errors.Is(err, task.ErrOrderConflict):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "the board has changed; reload it and try again"})
 	case errors.Is(err, task.ErrInvalidMove):
@@ -761,8 +760,6 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
-		case errors.Is(err, task.ErrInvalidTransition):
-			writeJSON(w, http.StatusConflict, errorResponse{Error: "only pending tasks can be edited"})
 		default:
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to update task"})
 		}
@@ -804,83 +801,6 @@ func (h *Handler) deleteOwnedTask(w http.ResponseWriter, r *http.Request, servic
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
 		default:
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to delete task"})
-		}
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *Handler) updateOwnedTaskStatus(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
-	user, ok := authenticatedTaskUser(w, r)
-	if !ok {
-		return
-	}
-
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "invalid task ID",
-		})
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
-	var request updateTaskStatusRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&request); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "invalid JSON request body",
-		})
-		return
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "request body must contain a single JSON object",
-		})
-		return
-	}
-
-	if strings.TrimSpace(request.Status) == "" {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "status is required",
-		})
-		return
-	}
-
-	if user.Role == identity.RoleAdmin {
-		if actorService, ok := service.(interface {
-			UpdateAnyTaskStatusByActor(context.Context, uuid.UUID, int64, string) error
-		}); ok {
-			err = actorService.UpdateAnyTaskStatusByActor(r.Context(), user.ID, id, request.Status)
-		} else {
-			err = service.UpdateAnyTaskStatus(r.Context(), id, request.Status)
-		}
-	} else {
-		err = service.UpdateUserTaskStatus(r.Context(), user.ID, id, request.Status)
-	}
-
-	if err != nil {
-		switch {
-		case errors.Is(err, task.ErrForbidden):
-			writeForbiddenBoardRole(w)
-		case errors.Is(err, task.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, errorResponse{
-				Error: "task not found",
-			})
-		case errors.Is(err, task.ErrInvalidStatus):
-			writeJSON(w, http.StatusBadRequest, errorResponse{
-				Error: "invalid task status",
-			})
-		default:
-			writeJSON(w, http.StatusInternalServerError, errorResponse{
-				Error: "failed to update task status",
-			})
 		}
 		return
 	}

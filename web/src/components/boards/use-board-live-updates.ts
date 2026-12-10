@@ -1,20 +1,31 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
-export type TaskStatus =
-  | "pending"
-  | "processing"
-  | "completed"
-  | "failed"
-  | "rejected";
+export type StatusCategory = "todo" | "in_progress" | "done";
+
+export type TaskStatusRef = {
+  id: number;
+  name: string;
+  category: StatusCategory;
+  color: string;
+};
+
+// BoardStatus is one column of a board's workflow.
+export type BoardStatus = TaskStatusRef & {
+  board_id: number;
+  position: number;
+  is_initial: boolean;
+  task_count: number;
+};
 
 export type BoardTask = {
   id: number;
   name: string;
   description: string;
-  status: TaskStatus;
+  status_id: number;
+  status: TaskStatusRef;
   position: number;
   created_at: string;
   tags: string[];
@@ -30,19 +41,11 @@ export type ConnectionState =
 // KanbanBoard.
 export const BOARD_TASK_LIMIT = 100;
 
-const validStatuses: TaskStatus[] = [
-  "pending",
-  "processing",
-  "completed",
-  "failed",
-  "rejected",
-];
-
 type BoardEvent =
   | {
       event_id: number;
       event_type: "task.created";
-      payload: { id: number; board_id: number | null };
+      payload: { id: number; board_id: number };
     }
   | {
       event_id: number;
@@ -50,14 +53,14 @@ type BoardEvent =
       payload: {
         id: number;
         board_id: number;
-        new_status: TaskStatus;
+        new_status_id: number;
         task_ids: number[];
       };
     }
   | {
       event_id: number;
-      event_type: "task.status_changed";
-      payload: { id: number; new_status: TaskStatus };
+      event_type: "board.workflow_changed";
+      payload: { board_id: number };
     }
   | {
       event_id: number;
@@ -72,10 +75,6 @@ type BoardEvent =
 
 function isPositiveInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
-}
-
-function isStatus(value: unknown): value is TaskStatus {
-  return validStatuses.includes(value as TaskStatus);
 }
 
 // parseBoardEvent validates an untrusted WebSocket message and returns the
@@ -100,26 +99,27 @@ function parseBoardEvent(data: string): BoardEvent | null {
   if (
     !isPositiveInteger(event.event_id) ||
     typeof payload !== "object" ||
-    payload === null ||
-    !isPositiveInteger(payload.id)
+    payload === null
   ) {
     return null;
   }
 
+  // Workflow events concern a board, not a task.
+  if (event.event_type === "board.workflow_changed") {
+    return isPositiveInteger(payload.board_id) ? (event as BoardEvent) : null;
+  }
+  if (!isPositiveInteger(payload.id)) return null;
+
   switch (event.event_type) {
     case "task.created":
-      return payload.board_id === null || isPositiveInteger(payload.board_id)
-        ? (event as BoardEvent)
-        : null;
+      return isPositiveInteger(payload.board_id) ? (event as BoardEvent) : null;
     case "task.moved":
       return isPositiveInteger(payload.board_id) &&
-        isStatus(payload.new_status) &&
+        isPositiveInteger(payload.new_status_id) &&
         Array.isArray(payload.task_ids) &&
         payload.task_ids.every(isPositiveInteger)
         ? (event as BoardEvent)
         : null;
-    case "task.status_changed":
-      return isStatus(payload.new_status) ? (event as BoardEvent) : null;
     case "task.updated":
       return typeof payload.name === "string" &&
         typeof payload.description === "string"
@@ -137,37 +137,52 @@ type TaskListResponse = {
   total: number;
 };
 
+type StatusListResponse = {
+  items: BoardStatus[];
+};
+
 /**
- * useBoardLiveUpdates keeps a board's tasks in sync with changes made in
- * other browsers. After every (re)connection it reloads the board through
- * the REST API, buffering events that arrive meanwhile; it then applies
- * events as they come. Duplicate events, and events older than one already
- * applied to the same task, are ignored.
+ * useBoardLiveUpdates keeps a board's columns and tasks in sync with
+ * changes made in other browsers. After every (re)connection, and after
+ * every change to the board's workflow, it reloads the board through the
+ * REST API, buffering events that arrive meanwhile; it then applies events
+ * as they come. Duplicate events, and events older than one already applied
+ * to the same task, are ignored.
+ *
+ * The returned resync function reloads the board on demand, for example
+ * after this browser changed the workflow.
  */
 export function useBoardLiveUpdates({
   boardId,
   wsUrl,
   tasks,
+  statuses,
   setTasks,
   setTotal,
+  setStatuses,
   onUnauthorized,
 }: {
   boardId: number;
   wsUrl: string;
   tasks: BoardTask[];
+  statuses: BoardStatus[];
   setTasks: Dispatch<SetStateAction<BoardTask[]>>;
   setTotal: Dispatch<SetStateAction<number>>;
+  setStatuses: Dispatch<SetStateAction<BoardStatus[]>>;
   onUnauthorized: () => void;
-}): ConnectionState {
+}): { connectionState: ConnectionState; resync: () => void } {
   const [connectionState, setConnectionState] =
     useState<ConnectionState>("connecting");
+  const resyncRef = useRef<() => void>(() => {});
 
   // Event handlers run outside React's render cycle and read the latest
   // tasks through these refs.
   const tasksRef = useRef(tasks);
+  const statusesRef = useRef(statuses);
   const onUnauthorizedRef = useRef(onUnauthorized);
   useEffect(() => {
     tasksRef.current = tasks;
+    statusesRef.current = statuses;
     onUnauthorizedRef.current = onUnauthorized;
   });
 
@@ -189,6 +204,10 @@ export function useBoardLiveUpdates({
 
     function isStale(event: BoardEvent): boolean {
       if (appliedEventIDs.has(event.event_id)) return true;
+      if (event.event_type === "board.workflow_changed") {
+        appliedEventIDs.add(event.event_id);
+        return false;
+      }
 
       const last = lastEventByTask.get(event.payload.id);
       if (last !== undefined && event.event_id < last) return true;
@@ -224,13 +243,29 @@ export function useBoardLiveUpdates({
           const positions = new Map(
             event.payload.task_ids.map((id, index) => [id, index]),
           );
-          const { id, new_status: newStatus } = event.payload;
+          const { id, new_status_id: statusId } = event.payload;
+          const status = statusesRef.current.find((item) => item.id === statusId);
+          if (!status) {
+            // A column this page does not know yet: reload the board.
+            requestResync();
+            return;
+          }
 
           setTasks((current) =>
             current.map((task) => {
               const position = positions.get(task.id);
               if (task.id === id) {
-                return { ...task, status: newStatus, position: position ?? task.position };
+                return {
+                  ...task,
+                  status_id: status.id,
+                  status: {
+                    id: status.id,
+                    name: status.name,
+                    category: status.category,
+                    color: status.color,
+                  },
+                  position: position ?? task.position,
+                };
               }
               return position === undefined ? task : { ...task, position };
             }),
@@ -238,15 +273,11 @@ export function useBoardLiveUpdates({
           return;
         }
 
-        case "task.status_changed": {
-          const { id, new_status: newStatus } = event.payload;
-          setTasks((current) =>
-            current.map((task) =>
-              task.id === id ? { ...task, status: newStatus } : task,
-            ),
-          );
+        case "board.workflow_changed":
+          // Columns were added, changed, reordered or removed, and tasks
+          // may have moved with them: reload both.
+          if (event.payload.board_id === boardId) requestResync();
           return;
-        }
 
         case "task.updated": {
           const { id, name, description } = event.payload;
@@ -274,22 +305,33 @@ export function useBoardLiveUpdates({
       syncController = controller;
 
       try {
-        const response = await fetch(
-          `/api/boards/${boardId}/tasks?limit=${BOARD_TASK_LIMIT}&offset=0`,
-          { cache: "no-store", signal: controller.signal },
-        );
+        const [statusResponse, taskResponse] = await Promise.all([
+          fetch(`/api/boards/${boardId}/statuses`, {
+            cache: "no-store",
+            signal: controller.signal,
+          }),
+          fetch(
+            `/api/boards/${boardId}/tasks?limit=${BOARD_TASK_LIMIT}&offset=0`,
+            { cache: "no-store", signal: controller.signal },
+          ),
+        ]);
 
-        if (response.status === 401) {
+        if (statusResponse.status === 401 || taskResponse.status === 401) {
           onUnauthorizedRef.current();
           return;
         }
-        if (!response.ok) {
-          throw new Error(`Board synchronization failed: ${response.status}`);
+        if (!statusResponse.ok || !taskResponse.ok) {
+          throw new Error(
+            `Board synchronization failed: ${statusResponse.status}/${taskResponse.status}`,
+          );
         }
 
-        const data = (await response.json()) as TaskListResponse;
+        const statusData = (await statusResponse.json()) as StatusListResponse;
+        const data = (await taskResponse.json()) as TaskListResponse;
         if (!active || controller.signal.aborted) return;
 
+        statusesRef.current = statusData.items;
+        setStatuses(statusData.items);
         tasksRef.current = data.items;
         setTasks(data.items);
         setTotal(data.total);
@@ -373,6 +415,10 @@ export function useBoardLiveUpdates({
       current.onerror = () => current.close();
     }
 
+    resyncRef.current = () => {
+      if (active && socket?.readyState === WebSocket.OPEN) requestResync();
+    };
+
     connect();
 
     return () => {
@@ -381,7 +427,8 @@ export function useBoardLiveUpdates({
       syncController?.abort();
       socket?.close();
     };
-  }, [boardId, wsUrl, setTasks, setTotal]);
+  }, [boardId, wsUrl, setTasks, setTotal, setStatuses]);
 
-  return connectionState;
+  const resync = useCallback(() => resyncRef.current(), []);
+  return { connectionState, resync };
 }

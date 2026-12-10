@@ -2311,12 +2311,16 @@ h1 span {
   color: #946b21;
 }
 
+/* One column per workflow status, as many as the board has. */
 .kanban-columns {
   display: grid;
-  grid-template-columns: repeat(5, minmax(225px, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(225px, 1fr);
   align-items: start;
   gap: 15px;
   min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 12px;
 }
 
 .kanban-column {
@@ -2379,25 +2383,10 @@ h1 span {
   font-size: 10px;
 }
 
-.kanban-column-pending .kanban-status-indicator {
-  background: #929daf;
-}
 
-.kanban-column-processing .kanban-status-indicator {
-  background: #6386ed;
-}
 
-.kanban-column-completed .kanban-status-indicator {
-  background: #35ad82;
-}
 
-.kanban-column-failed .kanban-status-indicator {
-  background: #e17b70;
-}
 
-.kanban-column-rejected .kanban-status-indicator {
-  background: #a17bc9;
-}
 
 .kanban-column-body {
   display: flex;
@@ -2541,15 +2530,13 @@ h1 span {
 
 @media (max-width: 1500px) {
   .kanban-columns {
-    grid-template-columns: repeat(5, minmax(215px, 1fr));
-    overflow-x: auto;
-    padding-bottom: 12px;
+    grid-auto-columns: minmax(215px, 1fr);
   }
 }
 
 @media (max-width: 1100px) {
   .kanban-columns {
-    grid-template-columns: repeat(5, minmax(235px, 1fr));
+    grid-auto-columns: minmax(235px, 1fr);
   }
 }
 
@@ -2567,7 +2554,7 @@ h1 span {
   }
 
   .kanban-columns {
-    grid-template-columns: repeat(5, minmax(260px, 82vw));
+    grid-auto-columns: minmax(260px, 82vw);
   }
 }
 
@@ -2725,6 +2712,16 @@ h1 span {
   border-radius: 7px;
 }
 
+/* Each column sets --status-color to its workflow status color. */
+.kanban-column .kanban-status-indicator {
+  background: color-mix(in srgb, var(--status-color, #8490a3) 14%, #fff);
+  color: var(--status-color, #8490a3);
+}
+
+.kanban-column {
+  border-top: 3px solid var(--status-color, #e9edf4);
+}
+
 .kanban-status-indicator svg {
   width: 14px;
   height: 14px;
@@ -2735,30 +2732,10 @@ h1 span {
   stroke-linejoin: round;
 }
 
-.kanban-column-pending .kanban-status-indicator {
-  background: #e9edf3;
-  color: #778397;
-}
 
-.kanban-column-processing .kanban-status-indicator {
-  background: #eaf0ff;
-  color: #6386ed;
-}
 
-.kanban-column-completed .kanban-status-indicator {
-  background: #e7f7f0;
-  color: #35ad82;
-}
 
-.kanban-column-failed .kanban-status-indicator {
-  background: #fff0ee;
-  color: #e17b70;
-}
 
-.kanban-column-rejected .kanban-status-indicator {
-  background: #f3edfa;
-  color: #a17bc9;
-}
 
 .kanban-drag-hint {
   display: grid;
@@ -2971,4 +2948,101 @@ h1 span {
 .board-members-empty {
   margin: 0;
   font-size: 13px;
+}
+
+/* =========================================================
+   Board workflow editor
+   ========================================================= */
+
+.board-workflow-hint {
+  margin: -4px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.board-workflow-list li {
+  flex-wrap: wrap;
+}
+
+.board-workflow-list input.board-workflow-name {
+  flex: 1;
+  min-width: 140px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.board-workflow-color {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.board-workflow-count {
+  min-width: 56px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-workflow-initial {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #eef0fd;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.board-workflow-order {
+  display: flex;
+  gap: 4px;
+}
+
+.board-workflow-order button {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.board-workflow-order button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.board-workflow-delete {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.board-workflow-delete label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-workflow-form {
+  margin: 14px 0 0;
+}
+
+/* Task status pill colored by its workflow status (--status-color). */
+.status[style*="--status-color"] {
+  border-color: color-mix(in srgb, var(--status-color) 22%, #fff);
+  background: color-mix(in srgb, var(--status-color) 10%, #fff);
+  color: color-mix(in srgb, var(--status-color) 85%, #000);
 }

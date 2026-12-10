@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,35 +16,25 @@ type mockTaskService struct {
 	err             error
 	id              int64
 	calls           int
+	receivedCtx     context.Context
 	completionErr   error
 	completionID    int64
 	completionCalls int
 	completionCtx   context.Context
 }
 
-func (m *mockTaskService) GetTaskByID(id int64) (task.Task, error) {
-	m.id = id
-	m.calls++
-	return m.task, m.err
-}
-
-func (m *mockTaskService) CompleteTaskContext(ctx context.Context, id int64) error {
-	m.completionCtx = ctx
-	m.completionID = id
-	m.completionCalls++
-	return m.completionErr
-}
-
-type contextAwareMockTaskService struct {
-	mockTaskService
-	receivedCtx context.Context
-}
-
-func (m *contextAwareMockTaskService) GetTaskByIDContext(ctx context.Context, id int64) (task.Task, error) {
+func (m *mockTaskService) GetTaskByIDContext(ctx context.Context, id int64) (task.Task, error) {
 	m.receivedCtx = ctx
 	m.id = id
 	m.calls++
 	return m.task, m.err
+}
+
+func (m *mockTaskService) MarkTaskProcessed(ctx context.Context, id int64) error {
+	m.completionCtx = ctx
+	m.completionID = id
+	m.completionCalls++
+	return m.completionErr
 }
 
 func TestTaskProcessorPassesContextToTaskService(t *testing.T) {
@@ -55,19 +44,15 @@ func TestTaskProcessorPassesContextToTaskService(t *testing.T) {
 		ID:          10,
 		Name:        "test-task",
 		Description: "Test description",
-		Status:      task.StatusPending,
 		CreatedAt:   createdAt,
 	}
 
-	service := &contextAwareMockTaskService{
-		mockTaskService: mockTaskService{
-			task: task.Task{
-				ID:          event.ID,
-				Name:        event.Name,
-				Description: event.Description,
-				Status:      event.Status,
-				CreatedAt:   event.CreatedAt,
-			},
+	service := &mockTaskService{
+		task: task.Task{
+			ID:          event.ID,
+			Name:        event.Name,
+			Description: event.Description,
+			CreatedAt:   event.CreatedAt,
 		},
 	}
 
@@ -103,15 +88,15 @@ func TestTaskProcessorPassesContextToTaskService(t *testing.T) {
 	}
 
 	if service.completionCalls != 1 {
-		t.Fatalf("CompleteTaskContext() calls = %d, want 1", service.completionCalls)
+		t.Fatalf("MarkTaskProcessed() calls = %d, want 1", service.completionCalls)
 	}
 
 	if service.completionID != event.ID {
-		t.Fatalf("CompleteTaskContext() ID = %d, want %d", service.completionID, event.ID)
+		t.Fatalf("MarkTaskProcessed() ID = %d, want %d", service.completionID, event.ID)
 	}
 
 	if service.completionCtx != ctx {
-		t.Fatal("TaskProcessor did not pass the original context to CompleteTaskContext")
+		t.Fatal("TaskProcessor did not pass the original context to MarkTaskProcessed")
 	}
 }
 
@@ -122,7 +107,6 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 		ID:          10,
 		Name:        "test-task",
 		Description: "Test description",
-		Status:      task.StatusPending,
 		CreatedAt:   createdAt,
 		Tags:        []string{"go", "redis"},
 	}
@@ -137,7 +121,6 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 			ID:          event.ID,
 			Name:        event.Name,
 			Description: event.Description,
-			Status:      task.StatusPending,
 			CreatedAt:   event.CreatedAt,
 			Tags:        event.Tags,
 		},
@@ -166,15 +149,15 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 	}
 
 	if service.completionCalls != 1 {
-		t.Fatalf("CompleteTaskContext() calls = %d, want 1", service.completionCalls)
+		t.Fatalf("MarkTaskProcessed() calls = %d, want 1", service.completionCalls)
 	}
 
 	if service.completionID != event.ID {
-		t.Fatalf("CompleteTaskContext() ID = %d, want %d", service.completionID, event.ID)
+		t.Fatalf("MarkTaskProcessed() ID = %d, want %d", service.completionID, event.ID)
 	}
 
 	if service.completionCtx != ctx {
-		t.Fatal("TaskProcessor did not pass the original context to CompleteTaskContext")
+		t.Fatal("TaskProcessor did not pass the original context to MarkTaskProcessed")
 	}
 }
 
@@ -224,7 +207,6 @@ func TestTaskProcessorProcessTaskServiceError(t *testing.T) {
 		ID:          10,
 		Name:        "test-task",
 		Description: "Test description",
-		Status:      task.StatusPending,
 		CreatedAt:   createdAt,
 	})
 	if err != nil {
@@ -253,7 +235,6 @@ func TestTaskProcessorProcessMismatchedTask(t *testing.T) {
 	payload, err := json.Marshal(TaskCreatedEvent{
 		ID:        10,
 		Name:      "event-task",
-		Status:    task.StatusPending,
 		CreatedAt: createdAt,
 	})
 	if err != nil {
@@ -288,7 +269,6 @@ func TestTaskProcessorProcessCompletionError(t *testing.T) {
 		ID:          10,
 		Name:        "test-task",
 		Description: "Test description",
-		Status:      task.StatusPending,
 		CreatedAt:   createdAt,
 	}
 
@@ -303,7 +283,6 @@ func TestTaskProcessorProcessCompletionError(t *testing.T) {
 			ID:          event.ID,
 			Name:        event.Name,
 			Description: event.Description,
-			Status:      task.StatusPending,
 			CreatedAt:   event.CreatedAt,
 		},
 		completionErr: completionErr,
@@ -324,113 +303,11 @@ func TestTaskProcessorProcessCompletionError(t *testing.T) {
 	}
 
 	if service.completionCalls != 1 {
-		t.Fatalf("CompleteTaskContext() calls = %d, want 1", service.completionCalls)
+		t.Fatalf("MarkTaskProcessed() calls = %d, want 1", service.completionCalls)
 	}
 
 	if service.completionID != event.ID {
-		t.Fatalf("CompleteTaskContext() ID = %d, want %d", service.completionID, event.ID)
-	}
-}
-
-type legacyTaskService struct {
-	task  task.Task
-	calls int
-}
-
-func (m *legacyTaskService) GetTaskByID(id int64) (task.Task, error) {
-	m.calls++
-	return m.task, nil
-}
-
-func TestTaskProcessorProcessWithoutCompletionSupport(t *testing.T) {
-	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-
-	event := TaskCreatedEvent{
-		ID:          10,
-		Name:        "test-task",
-		Description: "Test description",
-		Status:      task.StatusPending,
-		CreatedAt:   createdAt,
-	}
-
-	payload, err := json.Marshal(event)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	service := &legacyTaskService{
-		task: task.Task{
-			ID:          event.ID,
-			Name:        event.Name,
-			Description: event.Description,
-			Status:      event.Status,
-			CreatedAt:   event.CreatedAt,
-		},
-	}
-
-	processor := NewTaskProcessor(service)
-
-	message := queue.Message{
-		ID:        "1-0",
-		EventID:   1,
-		EventType: "task.created",
-		Payload:   payload,
-	}
-
-	err = processor.Process(context.Background(), message)
-	if err == nil {
-		t.Fatal("Process() error = nil, want completion support error")
-	}
-
-	if service.calls != 1 {
-		t.Fatalf("GetTaskByID() calls = %d, want 1", service.calls)
-	}
-
-	if !strings.Contains(err.Error(), "does not support completion") {
-		t.Fatalf("Process() error = %v, want completion support error", err)
-	}
-}
-
-func TestTaskProcessorProcessInvalidInitialStatus(t *testing.T) {
-	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-
-	event := TaskCreatedEvent{
-		ID:        10,
-		Name:      "test-task",
-		Status:    task.StatusCompleted,
-		CreatedAt: createdAt,
-	}
-
-	payload, err := json.Marshal(event)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	service := &mockTaskService{}
-	processor := NewTaskProcessor(service)
-
-	message := queue.Message{
-		ID:        "1-0",
-		EventID:   1,
-		EventType: "task.created",
-		Payload:   payload,
-	}
-
-	err = processor.Process(context.Background(), message)
-	if err == nil {
-		t.Fatal("Process() error = nil, want invalid initial status error")
-	}
-
-	if !strings.Contains(err.Error(), "invalid initial status") {
-		t.Fatalf("Process() error = %v, want invalid initial status error", err)
-	}
-
-	if service.calls != 0 {
-		t.Fatalf("GetTaskByID() calls = %d, want 0", service.calls)
-	}
-
-	if service.completionCalls != 0 {
-		t.Fatalf("CompleteTaskContext() calls = %d, want 0", service.completionCalls)
+		t.Fatalf("MarkTaskProcessed() ID = %d, want %d", service.completionID, event.ID)
 	}
 }
 
@@ -441,7 +318,6 @@ func TestTaskProcessorTreatsDeletedTaskAsSuccessfullyProcessed(t *testing.T) {
 		ID:          10,
 		Name:        "deleted-task",
 		Description: "Task deleted before processing",
-		Status:      task.StatusPending,
 		CreatedAt:   createdAt,
 	})
 	if err != nil {
@@ -468,6 +344,6 @@ func TestTaskProcessorTreatsDeletedTaskAsSuccessfullyProcessed(t *testing.T) {
 	}
 
 	if service.completionCalls != 0 {
-		t.Fatalf("CompleteTaskContext() calls = %d, want 0", service.completionCalls)
+		t.Fatalf("MarkTaskProcessed() calls = %d, want 0", service.completionCalls)
 	}
 }

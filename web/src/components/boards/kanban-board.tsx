@@ -6,14 +6,18 @@ import { useRouter } from "next/navigation";
 import {
   BOARD_TASK_LIMIT,
   useBoardLiveUpdates,
+  type BoardStatus,
   type BoardTask as TaskItem,
   type ConnectionState,
-  type TaskStatus,
+  type StatusCategory,
 } from "@/components/boards/use-board-live-updates";
 import BoardMembers, {
   roleLabels,
   type BoardRole,
 } from "@/components/boards/board-members";
+import BoardWorkflow, {
+  categoryLabels,
+} from "@/components/boards/board-workflow";
 
 type BoardItem = {
   id: number;
@@ -27,6 +31,7 @@ type BoardItem = {
 
 type KanbanBoardProps = {
   board: BoardItem;
+  initialStatuses: BoardStatus[];
   initialTasks: TaskItem[];
   total: number;
   wsUrl: string;
@@ -40,18 +45,6 @@ const connectionLabels: Record<ConnectionState, string> = {
   reconnecting: "Reconnecting…",
 };
 
-const columns: {
-  status: TaskStatus;
-  title: string;
-  description: string;
-}[] = [
-  { status: "pending", title: "Pending", description: "Waiting to be started" },
-  { status: "processing", title: "In progress", description: "Currently being worked on" },
-  { status: "completed", title: "Completed", description: "Successfully finished" },
-  { status: "failed", title: "Failed", description: "Needs attention" },
-  { status: "rejected", title: "Rejected", description: "Not approved" },
-];
-
 function BackIcon() {
   return (
     <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -60,7 +53,7 @@ function BackIcon() {
   );
 }
 
-function StatusIcon({ status }: { status: TaskStatus }) {
+function StatusIcon({ category }: { category: StatusCategory }) {
   const common = {
     fill: "none",
     stroke: "currentColor",
@@ -70,15 +63,15 @@ function StatusIcon({ status }: { status: TaskStatus }) {
     "aria-hidden": true as const,
   };
 
-  switch (status) {
-    case "pending":
+  switch (category) {
+    case "todo":
       return (
         <svg viewBox="0 0 20 20" {...common}>
           <circle cx="10" cy="10" r="7" />
           <path d="M10 6v4l2.5 1.5" />
         </svg>
       );
-    case "processing":
+    case "in_progress":
       return (
         <svg viewBox="0 0 20 20" {...common}>
           <path d="M16.2 8A6.5 6.5 0 0 0 5 5.1L3.5 7" />
@@ -87,24 +80,10 @@ function StatusIcon({ status }: { status: TaskStatus }) {
           <path d="M16.5 16.5V13H13" />
         </svg>
       );
-    case "completed":
+    case "done":
       return (
         <svg viewBox="0 0 20 20" {...common}>
           <path d="m4.5 10.5 3.5 3.5 7.5-8" />
-        </svg>
-      );
-    case "failed":
-      return (
-        <svg viewBox="0 0 20 20" {...common}>
-          <path d="M10 2.8 18 17H2z" />
-          <path d="M10 7v4.5M10 14.5h.01" />
-        </svg>
-      );
-    case "rejected":
-      return (
-        <svg viewBox="0 0 20 20" {...common}>
-          <circle cx="10" cy="10" r="7" />
-          <path d="m7 7 6 6m0-6-6 6" />
         </svg>
       );
   }
@@ -147,6 +126,7 @@ function formatDate(value: string): string {
 
 export default function KanbanBoard({
   board,
+  initialStatuses,
   initialTasks,
   total: initialTotal,
   wsUrl,
@@ -156,7 +136,10 @@ export default function KanbanBoard({
   // Viewers see the board live but cannot change it; the API enforces the
   // same rule.
   const canEdit = board.role !== "viewer";
-  const [membersOpen, setMembersOpen] = useState(false);
+  // Only the owner (and admins) shape the workflow; the API enforces it.
+  const canManageWorkflow = board.role === "owner" || board.role === "admin";
+  const [panel, setPanel] = useState<"members" | "workflow" | null>(null);
+  const [statuses, setStatuses] = useState(initialStatuses);
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
@@ -165,29 +148,41 @@ export default function KanbanBoard({
 
   // Take fresh server data after router.refresh() without an extra render
   // pass: https://react.dev/learn/you-might-not-need-an-effect
-  const [serverData, setServerData] = useState({ initialTasks, initialTotal });
+  const [serverData, setServerData] = useState({
+    initialStatuses,
+    initialTasks,
+    initialTotal,
+  });
   if (
+    serverData.initialStatuses !== initialStatuses ||
     serverData.initialTasks !== initialTasks ||
     serverData.initialTotal !== initialTotal
   ) {
-    setServerData({ initialTasks, initialTotal });
+    setServerData({ initialStatuses, initialTasks, initialTotal });
+    setStatuses(initialStatuses);
     setTasks(initialTasks);
     setTotal(initialTotal);
   }
 
   const redirectToLogin = useCallback(() => router.replace("/login"), [router]);
-  const connectionState = useBoardLiveUpdates({
+  const { connectionState, resync } = useBoardLiveUpdates({
     boardId: board.id,
     wsUrl,
     tasks,
+    statuses,
     setTasks,
     setTotal,
+    setStatuses,
     onUnauthorized: redirectToLogin,
   });
 
+  const columns = [...statuses].sort(
+    (a, b) => a.position - b.position || a.id - b.id,
+  );
+
   async function handleDrop(
     event: React.DragEvent<HTMLElement>,
-    status: TaskStatus,
+    status: BoardStatus,
     targetTaskId?: number,
   ) {
     event.preventDefault();
@@ -221,7 +216,7 @@ export default function KanbanBoard({
     }
 
     const destinationTasks = tasks
-      .filter((item) => item.status === status && item.id !== taskId)
+      .filter((item) => item.status_id === status.id && item.id !== taskId)
       .sort((a, b) => a.position - b.position || a.id - b.id);
 
     const orderedIds = destinationTasks.map((item) => item.id);
@@ -238,9 +233,9 @@ export default function KanbanBoard({
     orderedIds.splice(insertIndex, 0, taskId);
 
     if (
-      task.status === status &&
+      task.status_id === status.id &&
       tasks
-        .filter((item) => item.status === status)
+        .filter((item) => item.status_id === status.id)
         .sort((a, b) => a.position - b.position || a.id - b.id)
         .every((item, index) => item.id === orderedIds[index])
     ) {
@@ -260,7 +255,7 @@ export default function KanbanBoard({
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            status,
+            status_id: status.id,
             task_ids: orderedIds,
           }),
         },
@@ -271,7 +266,7 @@ export default function KanbanBoard({
         return;
       }
 
-      if (moveResponse.status === 409) {
+      if (moveResponse.status === 409 || moveResponse.status === 404) {
         throw new Error(
           "The board was changed elsewhere. It has been reloaded; try the move again.",
         );
@@ -295,7 +290,17 @@ export default function KanbanBoard({
             return item;
           }
 
-          return { ...item, status, position };
+          return {
+            ...item,
+            status_id: status.id,
+            status: {
+              id: status.id,
+              name: status.name,
+              category: status.category,
+              color: status.color,
+            },
+            position,
+          };
         }),
       );
     } catch (moveError) {
@@ -330,11 +335,25 @@ export default function KanbanBoard({
             <button
               type="button"
               className="board-members-toggle"
-              onClick={() => setMembersOpen((open) => !open)}
-              aria-expanded={membersOpen}
+              onClick={() =>
+                setPanel((open) => (open === "members" ? null : "members"))
+              }
+              aria-expanded={panel === "members"}
             >
               Members
             </button>
+            {canManageWorkflow && (
+              <button
+                type="button"
+                className="board-members-toggle"
+                onClick={() =>
+                  setPanel((open) => (open === "workflow" ? null : "workflow"))
+                }
+                aria-expanded={panel === "workflow"}
+              >
+                Workflow
+              </button>
+            )}
           </div>
 
           <p className="kanban-subtitle">
@@ -354,12 +373,21 @@ export default function KanbanBoard({
         </div>
       </div>
 
-      {membersOpen && (
+      {panel === "members" && (
         <BoardMembers
           boardId={board.id}
           role={board.role}
           currentUserId={currentUserId}
-          onClose={() => setMembersOpen(false)}
+          onClose={() => setPanel(null)}
+        />
+      )}
+
+      {panel === "workflow" && canManageWorkflow && (
+        <BoardWorkflow
+          boardId={board.id}
+          statuses={statuses}
+          onChanged={resync}
+          onClose={() => setPanel(null)}
         />
       )}
 
@@ -378,26 +406,30 @@ export default function KanbanBoard({
       <div className="kanban-columns">
         {columns.map((column) => {
           const columnTasks = tasks
-            .filter((task) => task.status === column.status)
+            .filter((task) => task.status_id === column.id)
             .sort((a, b) => a.position - b.position || a.id - b.id);
 
           return (
             <section
-              className={`kanban-column kanban-column-${column.status}`}
-              key={column.status}
+              className="kanban-column"
+              key={column.id}
+              style={{ "--status-color": column.color } as React.CSSProperties}
               onDragOver={canEdit ? (event) => event.preventDefault() : undefined}
-              onDrop={canEdit ? (event) => handleDrop(event, column.status) : undefined}
-              aria-label={`${column.title} tasks`}
+              onDrop={canEdit ? (event) => handleDrop(event, column) : undefined}
+              aria-label={`${column.name} tasks`}
             >
               <header className="kanban-column-header">
                 <div className="kanban-column-title-wrap">
-                  <span className="kanban-status-indicator"><StatusIcon status={column.status} /></span>
-                  <h2>{column.title}</h2>
+                  <span className="kanban-status-indicator"><StatusIcon category={column.category} /></span>
+                  <h2>{column.name}</h2>
                   <span className="kanban-column-count">
                     {columnTasks.length}
                   </span>
                 </div>
-                <p>{column.description}</p>
+                <p>
+                  {categoryLabels[column.category]}
+                  {column.is_initial && " · new tasks start here"}
+                </p>
               </header>
 
               <div className="kanban-column-body">
@@ -420,7 +452,7 @@ export default function KanbanBoard({
                       onDragOver={canEdit ? (event) => event.preventDefault() : undefined}
                       onDrop={
                         canEdit
-                          ? (event) => void handleDrop(event, column.status, task.id)
+                          ? (event) => void handleDrop(event, column, task.id)
                           : undefined
                       }
                       onDragEnd={() => setDraggedTaskId(null)}

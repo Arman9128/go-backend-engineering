@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Arman9128/go-backend-engineering/internal/identity"
-	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
 const (
@@ -36,21 +35,19 @@ type WebSocketClient struct {
 	send   chan []byte
 }
 
-type taskStatusChangedPayload struct {
-	ID        int64      `json:"id"`
-	UserID    *uuid.UUID `json:"user_id"`
-	BoardID   *int64     `json:"board_id"`
-	OldStatus string     `json:"old_status"`
-	NewStatus string     `json:"new_status"`
+type taskMovedPayload struct {
+	ID          int64      `json:"id"`
+	UserID      *uuid.UUID `json:"user_id"`
+	BoardID     int64      `json:"board_id"`
+	OldStatusID int64      `json:"old_status_id"`
+	NewStatusID int64      `json:"new_status_id"`
+	TaskIDs     []int64    `json:"task_ids"`
 }
 
-type taskMovedPayload struct {
-	ID        int64      `json:"id"`
-	UserID    *uuid.UUID `json:"user_id"`
-	BoardID   int64      `json:"board_id"`
-	OldStatus string     `json:"old_status"`
-	NewStatus string     `json:"new_status"`
-	TaskIDs   []int64    `json:"task_ids"`
+type workflowChangedPayload struct {
+	BoardID int64     `json:"board_id"`
+	ActorID uuid.UUID `json:"actor_id"`
+	Change  string    `json:"change"`
 }
 
 type taskCreatedPayload struct {
@@ -59,7 +56,7 @@ type taskCreatedPayload struct {
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 	BoardID     *int64     `json:"board_id"`
-	Status      string     `json:"status"`
+	StatusID    int64      `json:"status_id"`
 	CreatedAt   time.Time  `json:"created_at"`
 	Tags        []string   `json:"tags"`
 }
@@ -149,17 +146,6 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 	)
 
 	switch eventType {
-	case "task.status_changed":
-		var status taskStatusChangedPayload
-		if err := json.Unmarshal(payload, &status); err != nil {
-			return fmt.Errorf("decode task status notification: %w", err)
-		}
-		if status.ID <= 0 || status.OldStatus == "" || status.NewStatus == "" {
-			return fmt.Errorf("broadcast status notification: incomplete task status payload")
-		}
-		userID = status.UserID
-		boardID = status.BoardID
-
 	case "task.moved":
 		var moved taskMovedPayload
 		if err := json.Unmarshal(payload, &moved); err != nil {
@@ -168,8 +154,8 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		if moved.ID <= 0 ||
 			moved.BoardID <= 0 ||
 			(moved.UserID != nil && *moved.UserID == uuid.Nil) ||
-			!task.IsValidStatus(moved.OldStatus) ||
-			!task.IsValidStatus(moved.NewStatus) ||
+			moved.OldStatusID <= 0 ||
+			moved.NewStatusID <= 0 ||
 			!slices.Contains(moved.TaskIDs, moved.ID) {
 			return fmt.Errorf("broadcast task moved notification: incomplete or invalid payload")
 		}
@@ -184,7 +170,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		if created.ID <= 0 ||
 			(created.UserID != nil && *created.UserID == uuid.Nil) ||
 			strings.TrimSpace(created.Name) == "" ||
-			!task.IsValidStatus(created.Status) ||
+			created.StatusID <= 0 ||
 			created.CreatedAt.IsZero() ||
 			created.Tags == nil {
 			return fmt.Errorf("broadcast task created notification: incomplete or invalid payload")
@@ -216,6 +202,17 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		}
 		userID = deleted.UserID
 		boardID = deleted.BoardID
+
+	case "board.workflow_changed":
+		// Board events have no task owner: they reach the board's members.
+		var workflow workflowChangedPayload
+		if err := json.Unmarshal(payload, &workflow); err != nil {
+			return fmt.Errorf("decode workflow notification: %w", err)
+		}
+		if workflow.BoardID <= 0 || workflow.Change == "" {
+			return fmt.Errorf("broadcast workflow notification: incomplete or invalid payload")
+		}
+		boardID = &workflow.BoardID
 
 	default:
 		return fmt.Errorf("broadcast task notification: unsupported event type %q", eventType)

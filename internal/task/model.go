@@ -8,11 +8,9 @@ import (
 )
 
 var (
-	ErrNotFound          = errors.New("task not found")
-	ErrBoardNotFound     = errors.New("board not found")
-	ErrInvalidStatus     = errors.New("invalid task status")
-	ErrInvalidTransition = errors.New("invalid task status transition")
-	ErrInvalidMove       = errors.New("invalid task move")
+	ErrNotFound      = errors.New("task not found")
+	ErrBoardNotFound = errors.New("board not found")
+	ErrInvalidMove   = errors.New("invalid task move")
 	// ErrOrderConflict means the client's view of a column is out of date:
 	// the task IDs it sent no longer match the column contents.
 	ErrOrderConflict = errors.New("task order is out of date")
@@ -23,7 +21,76 @@ var (
 	ErrMemberExists     = errors.New("user is already a board member")
 	ErrMemberNotFound   = errors.New("board member not found")
 	ErrInvalidBoardRole = errors.New("invalid board role")
+	// ErrStatusNotFound means the status does not exist on the board.
+	ErrStatusNotFound = errors.New("status not found on this board")
+	// ErrInvalidStatus means a status's name, color or category is invalid.
+	ErrInvalidStatus = errors.New("invalid status")
+	// ErrStatusExists means the board already has a status with that name.
+	ErrStatusExists = errors.New("a status with this name already exists on the board")
+	// ErrWorkflowConflict means a workflow change would leave the board in an
+	// unusable state, such as deleting its last or initial status.
+	ErrWorkflowConflict = errors.New("workflow change is not allowed")
 )
+
+// Status categories group a board's statuses for statistics: work that has
+// not started, work in progress, and finished work.
+const (
+	CategoryTodo       = "todo"
+	CategoryInProgress = "in_progress"
+	CategoryDone       = "done"
+)
+
+func IsValidCategory(category string) bool {
+	switch category {
+	case CategoryTodo, CategoryInProgress, CategoryDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// MaxBoardStatuses bounds the number of columns a board can have.
+const MaxBoardStatuses = 20
+
+// BoardStatus is one workflow column of a board. Exactly one status of a
+// board is initial: new tasks start there.
+type BoardStatus struct {
+	ID        int64
+	BoardID   int64
+	Name      string
+	Color     string
+	Category  string
+	Position  int
+	IsInitial bool
+	TaskCount int
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// StatusRef is the status of a task as tasks report it.
+type StatusRef struct {
+	ID       int64
+	Name     string
+	Category string
+	Color    string
+}
+
+// StatusDraft holds the editable fields of a status. A nil field is left
+// unchanged by an update.
+type StatusDraft struct {
+	Name      *string
+	Color     *string
+	Category  *string
+	IsInitial *bool
+}
+
+// StatusDeletion deletes a status; tasks still in it move to the end of
+// TargetStatusID, which is required only when the status is not empty.
+type StatusDeletion struct {
+	BoardID        int64
+	StatusID       int64
+	TargetStatusID int64
+}
 
 // Board roles. The owner manages the board and its members, an editor
 // changes tasks, and a viewer only reads.
@@ -64,10 +131,10 @@ type BoardMember struct {
 // of that column in a single step. TaskIDs is the complete destination
 // column after the move, in display order, and must include TaskID.
 type TaskMove struct {
-	BoardID int64
-	TaskID  int64
-	Status  string
-	TaskIDs []int64
+	BoardID  int64
+	TaskID   int64
+	StatusID int64
+	TaskIDs  []int64
 }
 
 type Board struct {
@@ -86,12 +153,14 @@ type Board struct {
 type Task struct {
 	ID          int64
 	UserID      *uuid.UUID
-	BoardID     *int64
+	BoardID     int64
 	Name        string
 	Description string
-	Status      string
+	Status      StatusRef
 	Position    int64
 	CreatedAt   time.Time
+	// ProcessedAt is set once the background worker has handled the task.
+	ProcessedAt *time.Time
 	Tags        []string
 }
 
@@ -105,26 +174,8 @@ type Activity struct {
 }
 
 const (
-	ActivityCreated       = "created"
-	ActivityUpdated       = "updated"
-	ActivityStatusChanged = "status_changed"
-	ActivityMoved         = "moved"
-	ActivityDeleted       = "deleted"
+	ActivityCreated = "created"
+	ActivityUpdated = "updated"
+	ActivityMoved   = "moved"
+	ActivityDeleted = "deleted"
 )
-
-const (
-	StatusPending    = "pending"
-	StatusProcessing = "processing"
-	StatusCompleted  = "completed"
-	StatusFailed     = "failed"
-	StatusRejected   = "rejected"
-)
-
-func IsValidStatus(status string) bool {
-	switch status {
-	case StatusPending, StatusProcessing, StatusCompleted, StatusFailed, StatusRejected:
-		return true
-	default:
-		return false
-	}
-}

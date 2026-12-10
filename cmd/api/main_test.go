@@ -86,10 +86,9 @@ func TestRunStatusNotifications(t *testing.T) {
 	defer hub.Unregister(client)
 
 	payload, err := json.Marshal(map[string]any{
-		"id":         42,
-		"user_id":    userID,
-		"old_status": "pending",
-		"new_status": "completed",
+		"id":      42,
+		"user_id": userID,
+		"name":    "renamed",
 	})
 	if err != nil {
 		t.Fatalf("marshal status payload: %v", err)
@@ -97,7 +96,7 @@ func TestRunStatusNotifications(t *testing.T) {
 
 	event, err := json.Marshal(map[string]any{
 		"event_id":   123,
-		"event_type": "task.status_changed",
+		"event_type": "task.updated",
 		"payload":    json.RawMessage(payload),
 	})
 	if err != nil {
@@ -138,15 +137,14 @@ func TestRunStatusNotifications(t *testing.T) {
 		if got.EventID != 123 {
 			t.Errorf("event ID = %d, want 123", got.EventID)
 		}
-		if got.EventType != "task.status_changed" {
-			t.Errorf("event type = %q, want task.status_changed", got.EventType)
+		if got.EventType != "task.updated" {
+			t.Errorf("event type = %q, want task.updated", got.EventType)
 		}
 
 		var gotPayload struct {
-			ID        int64  `json:"id"`
-			UserID    string `json:"user_id"`
-			OldStatus string `json:"old_status"`
-			NewStatus string `json:"new_status"`
+			ID     int64  `json:"id"`
+			UserID string `json:"user_id"`
+			Name   string `json:"name"`
 		}
 		if err := json.Unmarshal(got.Payload, &gotPayload); err != nil {
 			t.Fatalf("decode WebSocket payload: %v", err)
@@ -158,12 +156,8 @@ func TestRunStatusNotifications(t *testing.T) {
 		if gotPayload.UserID != userID.String() {
 			t.Errorf("user ID = %q, want %q", gotPayload.UserID, userID)
 		}
-		if gotPayload.OldStatus != "pending" || gotPayload.NewStatus != "completed" {
-			t.Errorf(
-				"status transition = %q -> %q, want pending -> completed",
-				gotPayload.OldStatus,
-				gotPayload.NewStatus,
-			)
+		if gotPayload.Name != "renamed" {
+			t.Errorf("task name = %q, want renamed", gotPayload.Name)
 		}
 
 	case <-time.After(time.Second):

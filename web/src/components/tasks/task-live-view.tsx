@@ -3,14 +3,17 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import CreateTaskForm from "@/components/tasks/create-task-form";
-
-type TaskStatus = "pending" | "processing" | "completed" | "failed" | "rejected";
+import type {
+  StatusCategory,
+  TaskStatusRef,
+} from "@/components/boards/use-board-live-updates";
 
 type TaskItem = {
   id: number;
   name: string;
   description: string;
-  status: TaskStatus;
+  status_id: number;
+  status: TaskStatusRef;
   created_at: string;
   tags: string[];
 };
@@ -34,7 +37,7 @@ type TaskActivity = {
   id: number;
   task_id: number;
   actor_id: string | null;
-  action: "created" | "updated" | "status_changed" | "moved" | "deleted";
+  action: "created" | "updated" | "moved" | "deleted";
   details: Record<string, unknown>;
   created_at: string;
 };
@@ -47,6 +50,12 @@ type TaskActivityListResponse = {
 };
 
 const ACTIVITY_PAGE_SIZE = 10;
+
+const categoryLabels: Record<StatusCategory, string> = {
+  todo: "To do",
+  in_progress: "In progress",
+  done: "Done",
+};
 
 function activityDescription(activity: TaskActivity): string {
   const details = activity.details;
@@ -79,27 +88,17 @@ function activityDescription(activity: TaskActivity): string {
 
       return changes.length > 0 ? changes.join(" · ") : "Task updated.";
     }
-    case "status_changed":
-      return `Status changed: ${value("old_status")} → ${value("new_status")}.`;
     case "moved":
-      return value("old_status") === value("new_status")
+      if (value("reason") === "status_deleted") {
+        return `Moved: ${value("old_status")} → ${value("new_status")} (column "${value("old_status")}" was deleted).`;
+      }
+      return details.old_status_id === details.new_status_id
         ? `Reordered within ${value("new_status")}.`
         : `Moved: ${value("old_status")} → ${value("new_status")}.`;
     case "deleted":
       return `Deleted task "${value("name")}".`;
   }
 }
-
-type TaskStatusChangedEvent = {
-  event_id: number;
-  event_type: "task.status_changed";
-  payload: {
-    id: number;
-    user_id: string | null;
-    old_status: TaskStatus;
-    new_status: TaskStatus;
-  };
-};
 
 type TaskMovedEvent = {
   event_id: number;
@@ -108,9 +107,19 @@ type TaskMovedEvent = {
     id: number;
     user_id: string | null;
     board_id: number;
-    old_status: TaskStatus;
-    new_status: TaskStatus;
+    old_status_id: number;
+    new_status_id: number;
     task_ids: number[];
+  };
+};
+
+// WorkflowChangedEvent reports a change to a board's columns; it concerns
+// the board, not one task.
+type WorkflowChangedEvent = {
+  event_id: number;
+  event_type: "board.workflow_changed";
+  payload: {
+    board_id: number;
   };
 };
 
@@ -143,7 +152,6 @@ type TaskDeletedEvent = {
 };
 
 type TaskEvent =
-  | TaskStatusChangedEvent
   | TaskMovedEvent
   | TaskCreatedEvent
   | TaskUpdatedEvent
@@ -153,30 +161,20 @@ type ConnectionState = "connecting" | "connected" | "syncing" | "reconnecting";
 
 const TASKS_PAGE_SIZE = 20;
 
-const validStatuses: TaskStatus[] = [
-  "pending",
-  "processing",
-  "completed",
-  "failed",
-  "rejected",
-];
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
 
-function isTaskStatusChangedEvent(value: unknown): value is TaskStatusChangedEvent {
+function isWorkflowChangedEvent(value: unknown): value is WorkflowChangedEvent {
   if (typeof value !== "object" || value === null) return false;
 
-  const event = value as Partial<TaskStatusChangedEvent>;
-  const payload = event.payload;
-
+  const event = value as Partial<WorkflowChangedEvent>;
   return (
-    Number.isSafeInteger(event.event_id) &&
-    (event.event_id ?? 0) > 0 &&
-    event.event_type === "task.status_changed" &&
-    typeof payload === "object" &&
-    payload !== null &&
-    Number.isSafeInteger(payload.id) &&
-    (payload.id ?? 0) > 0 &&
-    validStatuses.includes(payload.old_status) &&
-    validStatuses.includes(payload.new_status)
+    isPositiveInteger(event.event_id) &&
+    event.event_type === "board.workflow_changed" &&
+    typeof event.payload === "object" &&
+    event.payload !== null &&
+    isPositiveInteger(event.payload.board_id)
   );
 }
 
@@ -196,8 +194,8 @@ function isTaskMovedEvent(value: unknown): value is TaskMovedEvent {
     (payload.id ?? 0) > 0 &&
     Number.isSafeInteger(payload.board_id) &&
     (payload.board_id ?? 0) > 0 &&
-    validStatuses.includes(payload.old_status) &&
-    validStatuses.includes(payload.new_status) &&
+    isPositiveInteger(payload.old_status_id) &&
+    isPositiveInteger(payload.new_status_id) &&
     Array.isArray(payload.task_ids) &&
     payload.task_ids.every((id) => Number.isSafeInteger(id) && id > 0)
   );
@@ -221,7 +219,10 @@ function isTaskCreatedEvent(value: unknown): value is TaskCreatedEvent {
     typeof payload.name === "string" &&
     payload.name.trim().length > 0 &&
     typeof payload.description === "string" &&
-    validStatuses.includes(payload.status) &&
+    isPositiveInteger(payload.status_id) &&
+    typeof payload.status === "object" &&
+    payload.status !== null &&
+    typeof payload.status.name === "string" &&
     typeof payload.created_at === "string" &&
     Number.isFinite(Date.parse(payload.created_at)) &&
     Array.isArray(payload.tags) &&
@@ -271,15 +272,15 @@ function isTaskDeletedEvent(value: unknown): value is TaskDeletedEvent {
 function isTaskEvent(value: unknown): value is TaskEvent {
   return (
     isTaskCreatedEvent(value) ||
-    isTaskStatusChangedEvent(value) ||
     isTaskMovedEvent(value) ||
     isTaskUpdatedEvent(value) ||
     isTaskDeletedEvent(value)
   );
 }
 
-function Icon({ name }: { name: "grid" | "clock" | "check" | "alert" }) {
+function Icon({ name }: { name: "grid" | "clock" | "check" | "alert" | "list" }) {
   const paths = {
+    list: "M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01",
     grid: "M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z",
     clock: "M12 8v4l3 2 M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0",
     check: "M20 6 9 17l-5-5",
@@ -449,15 +450,11 @@ export default function TaskLiveView({
 
     const editingTask = tasks.find((task) => task.id === editingTaskID);
 
-    if (!editingTask || editingTask.status !== "pending") {
+    if (!editingTask) {
       setEditingTaskID(null);
       setEditName("");
       setEditDescription("");
-      setMutationError(
-        editingTask
-          ? "Only pending tasks can be edited."
-          : "This task is no longer available.",
-      );
+      setMutationError("This task is no longer available.");
     }
   }, [tasks, editingTaskID]);
 
@@ -489,11 +486,9 @@ export default function TaskLiveView({
 
       if (!response.ok) {
         setMutationError(
-          response.status === 409
-            ? "Only pending tasks can be edited."
-            : response.status === 404
-              ? "Task not found."
-              : `Unable to update task (${response.status}).`,
+          response.status === 404
+            ? "Task not found."
+            : `Unable to update task (${response.status}).`,
         );
         return;
       }
@@ -615,13 +610,16 @@ export default function TaskLiveView({
         return;
       }
 
-      setTasks((current) =>
-        current.map((task) =>
-          task.id === event.payload.id
-            ? { ...task, status: event.payload.new_status }
-            : task,
-        ),
-      );
+      // task.moved carries only status IDs; reload to get the new column.
+      if (knownTaskIDs.has(event.payload.id)) reloadTasks();
+    }
+
+    function reloadTasks() {
+      if (syncing) {
+        refreshAfterSync = true;
+      } else {
+        requestReconcile();
+      }
     }
 
     async function reconcile() {
@@ -740,6 +738,13 @@ export default function TaskLiveView({
           return;
         }
 
+        // Renamed, recolored or deleted columns change how the selected
+        // board's tasks look: reload them.
+        if (isWorkflowChangedEvent(event)) {
+          if (event.payload.board_id === selectedBoardId) reloadTasks();
+          return;
+        }
+
         if (!isTaskEvent(event)) return;
 
         if (syncing) {
@@ -778,6 +783,11 @@ export default function TaskLiveView({
     };
   }, [router, wsUrl, selectedBoardId]);
 
+  // Columns are per board, so the dashboard groups tasks by category.
+  function countByCategory(category: StatusCategory): number {
+    return tasks.filter((task) => task.status.category === category).length;
+  }
+
   const stats = [
     {
       label: "Total tasks",
@@ -787,25 +797,25 @@ export default function TaskLiveView({
       color: "blue",
     },
     {
+      label: "To do",
+      value: String(countByCategory("todo")),
+      note: `of latest ${tasks.length} tasks`,
+      icon: "list" as const,
+      color: "red",
+    },
+    {
       label: "In progress",
-      value: String(tasks.filter((task) => task.status === "processing").length),
+      value: String(countByCategory("in_progress")),
       note: `of latest ${tasks.length} tasks`,
       icon: "clock" as const,
       color: "orange",
     },
     {
-      label: "Completed",
-      value: String(tasks.filter((task) => task.status === "completed").length),
+      label: "Done",
+      value: String(countByCategory("done")),
       note: `of latest ${tasks.length} tasks`,
       icon: "check" as const,
       color: "green",
-    },
-    {
-      label: "Failed tasks",
-      value: String(tasks.filter((task) => task.status === "failed").length),
-      note: `of latest ${tasks.length} tasks`,
-      icon: "alert" as const,
-      color: "red",
     },
   ];
 
@@ -936,8 +946,12 @@ export default function TaskLiveView({
                         </div>
                       </td>
                       <td>
-                        <span className={`status status-${task.status}`}>
-                          <i />{task.status.charAt(0).toUpperCase() + task.status.slice(1)}
+                        <span
+                          className="status"
+                          style={{ "--status-color": task.status.color } as React.CSSProperties}
+                          title={categoryLabels[task.status.category]}
+                        >
+                          <i />{task.status.name}
                         </span>
                       </td>
                       <td className="date-cell">
@@ -959,7 +973,7 @@ export default function TaskLiveView({
                           >
                             {activityTaskID === task.id ? "Hide activity" : "Activity"}
                           </button>
-                          {isEditing && task.status === "pending" ? (
+                          {isEditing ? (
                             <>
                               <button
                                 type="button"
@@ -984,7 +998,7 @@ export default function TaskLiveView({
                                 type="button"
                                 className="task-action-button"
                                 onClick={() => startEditing(task)}
-                                disabled={task.status !== "pending" || busyTaskID !== null}
+                                disabled={busyTaskID !== null}
                               >
                                 Edit
                               </button>
@@ -1027,7 +1041,7 @@ export default function TaskLiveView({
                                       <strong>
                                         {activity.action === "created" ? "Created" :
                                           activity.action === "updated" ? "Updated" :
-                                          activity.action === "status_changed" ? "Status changed" :
+                                          activity.action === "moved" ? "Moved" :
                                           "Deleted"}
                                       </strong>
                                       <span>

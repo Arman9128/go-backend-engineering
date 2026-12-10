@@ -23,9 +23,12 @@ type moveTestBoard struct {
 	userID  uuid.UUID
 	board   task.Board
 	pending []*task.Task
+	// The board's template statuses.
+	todo, progress, done int64
 }
 
-// newMoveTestBoard creates a user, a board and three pending tasks on it.
+// newMoveTestBoard creates a user, a board and three tasks in its initial
+// "To Do" status.
 func newMoveTestBoard(t *testing.T) *moveTestBoard {
 	t.Helper()
 
@@ -50,31 +53,38 @@ func newMoveTestBoard(t *testing.T) *moveTestBoard {
 	for i := range pending {
 		pending[i] = &task.Task{
 			UserID:  &userID,
-			BoardID: &board.ID,
+			BoardID: board.ID,
 			Name:    fmt.Sprintf("move-task-%d", i),
-			Status:  task.StatusPending,
 		}
 		if err := storage.SaveForUserContext(ctx, pending[i]); err != nil {
 			t.Fatalf("save task %d: %v", i, err)
 		}
 	}
 
-	return &moveTestBoard{db: db, storage: storage, userID: userID, board: board, pending: pending}
+	statuses, err := listBoardStatuses(ctx, db, board.ID)
+	if err != nil || len(statuses) != 3 {
+		t.Fatalf("list template statuses: %v (%d)", err, len(statuses))
+	}
+
+	return &moveTestBoard{
+		db: db, storage: storage, userID: userID, board: board, pending: pending,
+		todo: statuses[0].ID, progress: statuses[1].ID, done: statuses[2].ID,
+	}
 }
 
 // column returns the IDs of a status column in display order and fails if
 // the positions are not 0..n-1.
-func (b *moveTestBoard) column(t *testing.T, status string) []int64 {
+func (b *moveTestBoard) column(t *testing.T, status int64) []int64 {
 	t.Helper()
 
 	rows, err := b.db.QueryContext(context.Background(), `
 		SELECT id, position
 		FROM tasks
-		WHERE board_id = $1 AND status = $2
+		WHERE board_id = $1 AND status_id = $2
 		ORDER BY position ASC, id ASC
 	`, b.board.ID, status)
 	if err != nil {
-		t.Fatalf("query column %q: %v", status, err)
+		t.Fatalf("query column %d: %v", status, err)
 	}
 	defer rows.Close()
 
@@ -82,15 +92,15 @@ func (b *moveTestBoard) column(t *testing.T, status string) []int64 {
 	for rows.Next() {
 		var id, position int64
 		if err := rows.Scan(&id, &position); err != nil {
-			t.Fatalf("scan column %q: %v", status, err)
+			t.Fatalf("scan column %d: %v", status, err)
 		}
 		if position != int64(len(ids)) {
-			t.Errorf("column %q: task %d position = %d, want %d", status, id, position, len(ids))
+			t.Errorf("column %d: task %d position = %d, want %d", status, id, position, len(ids))
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate column %q: %v", status, err)
+		t.Fatalf("iterate column %d: %v", status, err)
 	}
 	return ids
 }
@@ -138,28 +148,28 @@ func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
 
 	// Move the first task to the empty processing column.
 	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-		BoardID: b.board.ID,
-		TaskID:  first.ID,
-		Status:  task.StatusProcessing,
-		TaskIDs: []int64{first.ID},
+		BoardID:  b.board.ID,
+		TaskID:   first.ID,
+		StatusID: b.progress,
+		TaskIDs:  []int64{first.ID},
 	}); err != nil {
 		t.Fatalf("move task to processing: %v", err)
 	}
-	assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{first.ID})
+	assertIDs(t, "processing column", b.column(t, b.progress), []int64{first.ID})
 
 	// Move the third task above it: both rows change in one request.
 	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-		BoardID: b.board.ID,
-		TaskID:  third.ID,
-		Status:  task.StatusProcessing,
-		TaskIDs: []int64{third.ID, first.ID},
+		BoardID:  b.board.ID,
+		TaskID:   third.ID,
+		StatusID: b.progress,
+		TaskIDs:  []int64{third.ID, first.ID},
 	}); err != nil {
 		t.Fatalf("move second task to processing: %v", err)
 	}
-	assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{third.ID, first.ID})
+	assertIDs(t, "processing column", b.column(t, b.progress), []int64{third.ID, first.ID})
 
 	var pendingLeft []int64
-	for _, id := range b.column(t, task.StatusPending) {
+	for _, id := range b.column(t, b.todo) {
 		pendingLeft = append(pendingLeft, id)
 	}
 	if len(pendingLeft) != 1 || pendingLeft[0] != second.ID {
@@ -177,8 +187,8 @@ func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
 		ID          int64   `json:"id"`
 		UserID      string  `json:"user_id"`
 		BoardID     int64   `json:"board_id"`
-		OldStatus   string  `json:"old_status"`
-		NewStatus   string  `json:"new_status"`
+		OldStatusID int64   `json:"old_status_id"`
+		NewStatusID int64   `json:"new_status_id"`
 		NewPosition int64   `json:"new_position"`
 		TaskIDs     []int64 `json:"task_ids"`
 	}
@@ -186,7 +196,7 @@ func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
 		t.Fatalf("decode task.moved event: %v", err)
 	}
 	if event.ID != third.ID || event.UserID != b.userID.String() || event.BoardID != b.board.ID ||
-		event.OldStatus != task.StatusPending || event.NewStatus != task.StatusProcessing ||
+		event.OldStatusID != b.todo || event.NewStatusID != b.progress ||
 		event.NewPosition != 0 {
 		t.Errorf("task.moved event = %+v", event)
 	}
@@ -202,8 +212,8 @@ func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
 	if activities[0].ActorID == nil || *activities[0].ActorID != b.userID {
 		t.Errorf("moved activity actor = %v, want %s", activities[0].ActorID, b.userID)
 	}
-	if activities[0].Details["old_status"] != task.StatusPending ||
-		activities[0].Details["new_status"] != task.StatusProcessing {
+	if activities[0].Details["old_status"] != "To Do" ||
+		activities[0].Details["new_status"] != "In Progress" {
 		t.Errorf("moved activity details = %v", activities[0].Details)
 	}
 }
@@ -217,12 +227,12 @@ func TestPostgresStorageMoveTaskWithinColumn(t *testing.T) {
 	ctx := context.Background()
 	first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
 
-	initial := b.column(t, task.StatusPending)
+	initial := b.column(t, b.todo)
 	assertIDs(t, "initial pending column", initial, []int64{first, second, third})
 
 	// Keeping the order is a no-op: no event, no activity.
 	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-		BoardID: b.board.ID, TaskID: first, Status: task.StatusPending, TaskIDs: initial,
+		BoardID: b.board.ID, TaskID: first, StatusID: b.todo, TaskIDs: initial,
 	}); err != nil {
 		t.Fatalf("no-op move: %v", err)
 	}
@@ -232,11 +242,11 @@ func TestPostgresStorageMoveTaskWithinColumn(t *testing.T) {
 
 	reordered := []int64{second, third, first}
 	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-		BoardID: b.board.ID, TaskID: first, Status: task.StatusPending, TaskIDs: reordered,
+		BoardID: b.board.ID, TaskID: first, StatusID: b.todo, TaskIDs: reordered,
 	}); err != nil {
 		t.Fatalf("reorder move: %v", err)
 	}
-	assertIDs(t, "pending column", b.column(t, task.StatusPending), reordered)
+	assertIDs(t, "pending column", b.column(t, b.todo), reordered)
 	if events, activities := b.countMoves(t, first); events != 1 || activities != 1 {
 		t.Fatalf("reorder move recorded events=%d activities=%d, want 1", events, activities)
 	}
@@ -252,7 +262,7 @@ func TestPostgresStorageMoveTaskRejectsStaleOrderWithoutChanges(t *testing.T) {
 	first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
 
 	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-		BoardID: b.board.ID, TaskID: second, Status: task.StatusProcessing, TaskIDs: []int64{second},
+		BoardID: b.board.ID, TaskID: second, StatusID: b.progress, TaskIDs: []int64{second},
 	}); err != nil {
 		t.Fatalf("prepare processing column: %v", err)
 	}
@@ -263,19 +273,19 @@ func TestPostgresStorageMoveTaskRejectsStaleOrderWithoutChanges(t *testing.T) {
 	}{
 		{
 			name: "destination misses a task",
-			move: task.TaskMove{TaskID: first, Status: task.StatusProcessing, TaskIDs: []int64{first}},
+			move: task.TaskMove{TaskID: first, StatusID: b.progress, TaskIDs: []int64{first}},
 		},
 		{
 			name: "destination has a foreign column task",
-			move: task.TaskMove{TaskID: first, Status: task.StatusProcessing, TaskIDs: []int64{first, second, third}},
+			move: task.TaskMove{TaskID: first, StatusID: b.progress, TaskIDs: []int64{first, second, third}},
 		},
 		{
 			name: "same column misses a task",
-			move: task.TaskMove{TaskID: first, Status: task.StatusPending, TaskIDs: []int64{first}},
+			move: task.TaskMove{TaskID: first, StatusID: b.todo, TaskIDs: []int64{first}},
 		},
 		{
 			name: "duplicate ID",
-			move: task.TaskMove{TaskID: first, Status: task.StatusProcessing, TaskIDs: []int64{first, first}},
+			move: task.TaskMove{TaskID: first, StatusID: b.progress, TaskIDs: []int64{first, first}},
 		},
 	}
 
@@ -289,8 +299,8 @@ func TestPostgresStorageMoveTaskRejectsStaleOrderWithoutChanges(t *testing.T) {
 				t.Fatalf("move error = %v, want %v", err, task.ErrOrderConflict)
 			}
 
-			assertIDs(t, "pending column", b.column(t, task.StatusPending), []int64{first, third})
-			assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{second})
+			assertIDs(t, "pending column", b.column(t, b.todo), []int64{first, third})
+			assertIDs(t, "processing column", b.column(t, b.progress), []int64{second})
 			if events, activities := b.countMoves(t, first); events != 0 || activities != 0 {
 				t.Fatalf("rejected move recorded events=%d activities=%d, want 0", events, activities)
 			}
@@ -327,15 +337,15 @@ func TestPostgresStorageMoveTaskRollsBackWhenOutboxInsertFails(t *testing.T) {
 	}
 
 	err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-		BoardID: b.board.ID, TaskID: third, Status: task.StatusCompleted, TaskIDs: []int64{third},
+		BoardID: b.board.ID, TaskID: third, StatusID: b.done, TaskIDs: []int64{third},
 	})
 	if err == nil {
 		t.Fatal("expected move to fail when the outbox insert fails")
 	}
 
 	// Neither the status nor any position may change.
-	assertIDs(t, "pending column", b.column(t, task.StatusPending), []int64{first, second, third})
-	if completed := b.column(t, task.StatusCompleted); len(completed) != 0 {
+	assertIDs(t, "pending column", b.column(t, b.todo), []int64{first, second, third})
+	if completed := b.column(t, b.done); len(completed) != 0 {
 		t.Fatalf("completed column = %v, want empty", completed)
 	}
 	if events, activities := b.countMoves(t, third); events != 0 || activities != 0 {
@@ -365,7 +375,7 @@ func TestPostgresStorageMoveTaskAccessChecks(t *testing.T) {
 	}
 
 	move := task.TaskMove{
-		BoardID: b.board.ID, TaskID: taskID, Status: task.StatusProcessing, TaskIDs: []int64{taskID},
+		BoardID: b.board.ID, TaskID: taskID, StatusID: b.progress, TaskIDs: []int64{taskID},
 	}
 
 	if err := b.storage.MoveTaskForUserContext(ctx, otherUser, move); !errors.Is(err, task.ErrBoardNotFound) {
@@ -385,7 +395,7 @@ func TestPostgresStorageMoveTaskAccessChecks(t *testing.T) {
 		t.Fatalf("missing task move error = %v, want %v", err, task.ErrNotFound)
 	}
 
-	assertIDs(t, "pending column", b.column(t, task.StatusPending),
+	assertIDs(t, "pending column", b.column(t, b.todo),
 		[]int64{b.pending[0].ID, b.pending[1].ID, b.pending[2].ID})
 
 	adminID := uuid.New()
@@ -398,7 +408,7 @@ func TestPostgresStorageMoveTaskAccessChecks(t *testing.T) {
 	if err := b.storage.MoveTaskForAdminContext(ctx, adminID, move); err != nil {
 		t.Fatalf("admin move: %v", err)
 	}
-	assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{taskID})
+	assertIDs(t, "processing column", b.column(t, b.progress), []int64{taskID})
 
 	activities, _, err := b.storage.ListActivityForAdminContext(ctx, taskID, 10, 0)
 	if err != nil {
@@ -433,10 +443,10 @@ func TestPostgresStorageConcurrentMovesFromSameView(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			errs[i] = storages[i].MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
-				BoardID: b.board.ID,
-				TaskID:  taskIDs[i],
-				Status:  task.StatusProcessing,
-				TaskIDs: []int64{taskIDs[i]},
+				BoardID:  b.board.ID,
+				TaskID:   taskIDs[i],
+				StatusID: b.progress,
+				TaskIDs:  []int64{taskIDs[i]},
 			})
 		}(i)
 	}
@@ -457,10 +467,10 @@ func TestPostgresStorageConcurrentMovesFromSameView(t *testing.T) {
 		t.Fatalf("succeeded=%d conflicted=%d, want 1 and 1 (errors: %v)", succeeded, conflicted, errs)
 	}
 
-	if processing := b.column(t, task.StatusProcessing); len(processing) != 1 {
+	if processing := b.column(t, b.progress); len(processing) != 1 {
 		t.Fatalf("processing column = %v, want exactly one task", processing)
 	}
-	if pending := b.column(t, task.StatusPending); len(pending) != 2 {
+	if pending := b.column(t, b.todo); len(pending) != 2 {
 		t.Fatalf("pending column = %v, want two tasks", pending)
 	}
 }

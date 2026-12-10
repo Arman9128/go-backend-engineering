@@ -1,0 +1,420 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/Arman9128/go-backend-engineering/internal/task"
+)
+
+var _ task.WorkflowStorage = (*PostgresStorage)(nil)
+
+// workflowChangedEvent is published after every change to a board's
+// statuses; clients reload the board's columns and tasks when they get it.
+const workflowChangedEvent = "board.workflow_changed"
+
+const boardStatusSelect = `
+	SELECT s.id, s.board_id, s.name, s.color, s.category, s.position, s.is_initial,
+	       (SELECT COUNT(*) FROM tasks AS t WHERE t.status_id = s.id),
+	       s.created_at, s.updated_at
+	FROM board_statuses AS s
+`
+
+func scanBoardStatus(row rowScanner) (task.BoardStatus, error) {
+	var status task.BoardStatus
+	err := row.Scan(
+		&status.ID,
+		&status.BoardID,
+		&status.Name,
+		&status.Color,
+		&status.Category,
+		&status.Position,
+		&status.IsInitial,
+		&status.TaskCount,
+		&status.CreatedAt,
+		&status.UpdatedAt,
+	)
+	return status, err
+}
+
+func listBoardStatuses(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, boardID int64) ([]task.BoardStatus, error) {
+	rows, err := q.QueryContext(ctx, boardStatusSelect+`
+		WHERE s.board_id = $1
+		ORDER BY s.position ASC, s.id ASC
+	`, boardID)
+	if err != nil {
+		return nil, fmt.Errorf("list statuses of board %d: %w", boardID, err)
+	}
+	defer rows.Close()
+
+	statuses := make([]task.BoardStatus, 0)
+	for rows.Next() {
+		status, err := scanBoardStatus(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan status of board %d: %w", boardID, err)
+		}
+		statuses = append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate statuses of board %d: %w", boardID, err)
+	}
+	return statuses, nil
+}
+
+func (s *PostgresStorage) ListBoardStatusesContext(
+	ctx context.Context,
+	actor task.Actor,
+	boardID int64,
+) ([]task.BoardStatus, error) {
+	if _, err := boardAccess(ctx, s.db, boardID, actor); err != nil {
+		return nil, err
+	}
+	return listBoardStatuses(ctx, s.db, boardID)
+}
+
+func (s *PostgresStorage) CreateBoardStatusContext(
+	ctx context.Context,
+	actor task.Actor,
+	boardID int64,
+	draft task.StatusDraft,
+) (task.BoardStatus, error) {
+	if draft.Name == nil || draft.Color == nil || draft.Category == nil {
+		return task.BoardStatus{}, fmt.Errorf("create board status: %w", task.ErrInvalidStatus)
+	}
+
+	var created task.BoardStatus
+	err := s.withTx(ctx, "status creation", func(tx *sql.Tx) error {
+		if err := lockBoardAsOwner(ctx, tx, boardID, actor); err != nil {
+			return err
+		}
+
+		var count int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM board_statuses WHERE board_id = $1
+		`, boardID).Scan(&count); err != nil {
+			return fmt.Errorf("count statuses of board %d: %w", boardID, err)
+		}
+		if count >= task.MaxBoardStatuses {
+			return fmt.Errorf("board %d already has %d statuses: %w", boardID, count, task.ErrWorkflowConflict)
+		}
+
+		initial := draft.IsInitial != nil && *draft.IsInitial
+		if initial {
+			if err := clearInitialStatus(ctx, tx, boardID); err != nil {
+				return err
+			}
+		}
+
+		var id int64
+		err := tx.QueryRowContext(ctx, `
+			INSERT INTO board_statuses (board_id, name, color, category, position, is_initial)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id
+		`, boardID, *draft.Name, *draft.Color, *draft.Category, count, initial).Scan(&id)
+		if err != nil {
+			return statusWriteError(boardID, err)
+		}
+
+		if created, err = getBoardStatus(ctx, tx, boardID, id); err != nil {
+			return err
+		}
+		return recordWorkflowChange(ctx, tx, boardID, actor, "status_created", created.ID)
+	})
+	if err != nil {
+		return task.BoardStatus{}, err
+	}
+	return created, nil
+}
+
+func (s *PostgresStorage) UpdateBoardStatusContext(
+	ctx context.Context,
+	actor task.Actor,
+	boardID, statusID int64,
+	draft task.StatusDraft,
+) (task.BoardStatus, error) {
+	var updated task.BoardStatus
+	err := s.withTx(ctx, "status update", func(tx *sql.Tx) error {
+		if err := lockBoardAsOwner(ctx, tx, boardID, actor); err != nil {
+			return err
+		}
+		if _, err := boardStatusName(ctx, tx, boardID, statusID); err != nil {
+			return err
+		}
+
+		if draft.IsInitial != nil && *draft.IsInitial {
+			if err := clearInitialStatus(ctx, tx, boardID); err != nil {
+				return err
+			}
+		}
+
+		// A nil field keeps its value. IsInitial can only be set to true:
+		// the service rejects false.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE board_statuses
+			SET name = COALESCE($3, name),
+			    color = COALESCE($4, color),
+			    category = COALESCE($5, category),
+			    is_initial = is_initial OR COALESCE($6, FALSE),
+			    updated_at = NOW()
+			WHERE id = $1 AND board_id = $2
+		`, statusID, boardID, draft.Name, draft.Color, draft.Category, draft.IsInitial); err != nil {
+			return statusWriteError(boardID, err)
+		}
+
+		var err error
+		if updated, err = getBoardStatus(ctx, tx, boardID, statusID); err != nil {
+			return err
+		}
+		return recordWorkflowChange(ctx, tx, boardID, actor, "status_updated", statusID)
+	})
+	if err != nil {
+		return task.BoardStatus{}, err
+	}
+	return updated, nil
+}
+
+// ReorderBoardStatusesContext sets the column order. statusIDs must list
+// every status of the board exactly once; a list built from an outdated
+// view fails with task.ErrWorkflowConflict.
+func (s *PostgresStorage) ReorderBoardStatusesContext(
+	ctx context.Context,
+	actor task.Actor,
+	boardID int64,
+	statusIDs []int64,
+) ([]task.BoardStatus, error) {
+	var statuses []task.BoardStatus
+	err := s.withTx(ctx, "status reorder", func(tx *sql.Tx) error {
+		if err := lockBoardAsOwner(ctx, tx, boardID, actor); err != nil {
+			return err
+		}
+
+		current, err := listBoardStatuses(ctx, tx, boardID)
+		if err != nil {
+			return err
+		}
+		currentIDs := make([]int64, len(current))
+		for i, status := range current {
+			currentIDs[i] = status.ID
+		}
+		if !sameTaskIDSet(currentIDs, statusIDs) {
+			return fmt.Errorf("reorder statuses of board %d: list does not match the board: %w", boardID, task.ErrWorkflowConflict)
+		}
+
+		if err := setStatusOrder(ctx, tx, boardID, statusIDs); err != nil {
+			return err
+		}
+		if statuses, err = listBoardStatuses(ctx, tx, boardID); err != nil {
+			return err
+		}
+		return recordWorkflowChange(ctx, tx, boardID, actor, "statuses_reordered", 0)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return statuses, nil
+}
+
+// DeleteBoardStatusContext deletes a status. Its tasks move to the end of
+// the target status, keeping their order, with a "moved" activity entry
+// each. The board's last status and its initial status cannot be deleted.
+func (s *PostgresStorage) DeleteBoardStatusContext(
+	ctx context.Context,
+	actor task.Actor,
+	deletion task.StatusDeletion,
+) error {
+	boardID, statusID, targetID := deletion.BoardID, deletion.StatusID, deletion.TargetStatusID
+
+	return s.withTx(ctx, "status deletion", func(tx *sql.Tx) error {
+		if err := lockBoardAsOwner(ctx, tx, boardID, actor); err != nil {
+			return err
+		}
+
+		status, err := getBoardStatus(ctx, tx, boardID, statusID)
+		if err != nil {
+			return err
+		}
+		if status.IsInitial {
+			return fmt.Errorf("delete the initial status; make another status initial first: %w", task.ErrWorkflowConflict)
+		}
+
+		if status.TaskCount > 0 {
+			if targetID == 0 {
+				return fmt.Errorf("status %d has %d tasks; choose where to move them: %w", statusID, status.TaskCount, task.ErrWorkflowConflict)
+			}
+			if err := moveStatusTasks(ctx, tx, boardID, status, targetID, actor); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM board_statuses WHERE id = $1 AND board_id = $2
+		`, statusID, boardID); err != nil {
+			return fmt.Errorf("delete status %d: %w", statusID, err)
+		}
+
+		// Close the gap in the column order.
+		remaining, err := listBoardStatuses(ctx, tx, boardID)
+		if err != nil {
+			return err
+		}
+		ids := make([]int64, len(remaining))
+		for i, remainingStatus := range remaining {
+			ids[i] = remainingStatus.ID
+		}
+		if err := setStatusOrder(ctx, tx, boardID, ids); err != nil {
+			return err
+		}
+
+		return recordWorkflowChange(ctx, tx, boardID, actor, "status_deleted", statusID)
+	})
+}
+
+// moveStatusTasks moves every task of status to the end of the target
+// status of the same board, in their current order.
+func moveStatusTasks(
+	ctx context.Context,
+	tx *sql.Tx,
+	boardID int64,
+	status task.BoardStatus,
+	targetID int64,
+	actor task.Actor,
+) error {
+	targetName, err := boardStatusName(ctx, tx, boardID, targetID)
+	if err != nil {
+		return fmt.Errorf("move tasks of the deleted status: %w", err)
+	}
+
+	sourceIDs, err := lockColumnTaskIDs(ctx, tx, status.ID)
+	if err != nil {
+		return err
+	}
+	targetIDs, err := lockColumnTaskIDs(ctx, tx, targetID)
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks SET status_id = $1 WHERE status_id = $2
+	`, targetID, status.ID); err != nil {
+		return fmt.Errorf("move tasks of status %d: %w", status.ID, err)
+	}
+	if err := setColumnOrder(ctx, tx, targetID, append(targetIDs, sourceIDs...)); err != nil {
+		return err
+	}
+
+	// One activity entry per moved task, written in a single statement.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO task_activity (task_id, actor_id, action, details)
+		SELECT moved.id, $2, 'moved', jsonb_build_object(
+		    'old_status', $3::text,
+		    'new_status', $4::text,
+		    'old_status_id', $5::bigint,
+		    'new_status_id', $6::bigint,
+		    'reason', 'status_deleted'
+		)
+		FROM unnest($1::bigint[]) AS moved(id)
+	`, sourceIDs, actor.ID, status.Name, targetName, status.ID, targetID); err != nil {
+		return fmt.Errorf("record moves of status %d: %w", status.ID, err)
+	}
+	return nil
+}
+
+// lockBoardAsOwner locks the board row and fails unless the actor owns the
+// board or is an administrator, so workflow changes on a board are
+// serialized with each other and with task moves.
+func lockBoardAsOwner(ctx context.Context, tx *sql.Tx, boardID int64, actor task.Actor) error {
+	var role string
+	err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(m.role, '')
+		FROM boards AS b
+		LEFT JOIN board_members AS m ON m.board_id = b.id AND m.user_id = $2
+		WHERE b.id = $1
+		FOR UPDATE OF b
+	`, boardID, actor.ID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("lock board %d: %w", boardID, err)
+	}
+
+	switch {
+	case actor.Admin, role == task.BoardRoleOwner:
+		return nil
+	case role == "":
+		return fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
+	default:
+		return fmt.Errorf("manage workflow of board %d: %w", boardID, task.ErrForbidden)
+	}
+}
+
+func getBoardStatus(ctx context.Context, tx *sql.Tx, boardID, statusID int64) (task.BoardStatus, error) {
+	status, err := scanBoardStatus(tx.QueryRowContext(ctx, boardStatusSelect+`
+		WHERE s.id = $1 AND s.board_id = $2
+	`, statusID, boardID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return task.BoardStatus{}, fmt.Errorf("status %d: %w", statusID, task.ErrStatusNotFound)
+	}
+	if err != nil {
+		return task.BoardStatus{}, fmt.Errorf("get status %d of board %d: %w", statusID, boardID, err)
+	}
+	return status, nil
+}
+
+func clearInitialStatus(ctx context.Context, tx *sql.Tx, boardID int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE board_statuses SET is_initial = FALSE, updated_at = NOW()
+		WHERE board_id = $1 AND is_initial
+	`, boardID); err != nil {
+		return fmt.Errorf("clear initial status of board %d: %w", boardID, err)
+	}
+	return nil
+}
+
+func setStatusOrder(ctx context.Context, tx *sql.Tx, boardID int64, statusIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE board_statuses AS s
+		SET position = ordered.ordinality - 1
+		FROM unnest($1::bigint[]) WITH ORDINALITY AS ordered(id, ordinality)
+		WHERE s.id = ordered.id AND s.board_id = $2 AND s.position <> ordered.ordinality - 1
+	`, statusIDs, boardID); err != nil {
+		return fmt.Errorf("order statuses of board %d: %w", boardID, err)
+	}
+	return nil
+}
+
+// statusWriteError reports a duplicate name as task.ErrStatusExists.
+func statusWriteError(boardID int64, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "idx_board_statuses_board_name" {
+		return fmt.Errorf("board %d: %w", boardID, task.ErrStatusExists)
+	}
+	return fmt.Errorf("save status of board %d: %w", boardID, err)
+}
+
+// recordWorkflowChange queues the board.workflow_changed event. The board
+// is the event's aggregate, so a board's workflow events stay in order.
+func recordWorkflowChange(
+	ctx context.Context,
+	tx *sql.Tx,
+	boardID int64,
+	actor task.Actor,
+	change string,
+	statusID int64,
+) error {
+	payload := map[string]any{
+		"board_id": boardID,
+		"actor_id": actor.ID,
+		"change":   change,
+	}
+	if statusID > 0 {
+		payload["status_id"] = statusID
+	}
+	return insertOutboxEvent(ctx, tx, "board", boardID, workflowChangedEvent, payload)
+}

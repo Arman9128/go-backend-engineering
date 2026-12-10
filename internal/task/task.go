@@ -11,25 +11,18 @@ import (
 )
 
 type Storage interface {
-	Save(task *Task) error
-	GetByID(id int64) (Task, error)
-	UpdateStatus(id int64, status string) error
-}
-
-type ContextStorage interface {
 	GetByIDContext(ctx context.Context, id int64) (Task, error)
 }
 
-type TaskCompletionStorage interface {
-	CompleteTaskContext(ctx context.Context, id int64) error
+// TaskProcessingStorage records that the background worker handled a task.
+type TaskProcessingStorage interface {
+	MarkTaskProcessedContext(ctx context.Context, id int64) error
 }
 
 type OwnedTaskStorage interface {
 	SaveForUserContext(ctx context.Context, taskData *Task) error
 	GetByIDForUserContext(ctx context.Context, userID uuid.UUID, id int64) (Task, error)
 	GetByIDForAdminContext(ctx context.Context, id int64) (Task, error)
-	UpdateStatusForUserContext(ctx context.Context, userID uuid.UUID, id int64, status string) error
-	UpdateStatusForAdminContext(ctx context.Context, id int64, status string) error
 }
 
 const MaxTaskListLimit = 100
@@ -48,8 +41,8 @@ type BoardStorage interface {
 }
 
 type TaskOrderingStorage interface {
-	ReorderTasksForUserContext(ctx context.Context, userID uuid.UUID, boardID int64, status string, taskIDs []int64) error
-	ReorderTasksForAdminContext(ctx context.Context, boardID int64, status string, taskIDs []int64) error
+	ReorderTasksForUserContext(ctx context.Context, userID uuid.UUID, boardID, statusID int64, taskIDs []int64) error
+	ReorderTasksForAdminContext(ctx context.Context, boardID, statusID int64, taskIDs []int64) error
 }
 
 type TaskMoveStorage interface {
@@ -125,7 +118,6 @@ func (s *Service) ListAnyTaskActivity(
 }
 
 type TaskActorMutationStorage interface {
-	UpdateStatusForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64, status string) error
 	UpdateForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64, name, description string) error
 	DeleteForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64) error
 }
@@ -140,35 +132,6 @@ func NewService(name string, storage Storage) *Service {
 		Name:    name,
 		storage: storage,
 	}
-}
-
-func (s *Service) SubmitTask(taskName string) (*Task, error) {
-	return s.SubmitTaskWithTags(taskName, nil)
-}
-
-func (s *Service) SubmitTaskWithTags(taskName string, tags []string) (*Task, error) {
-	return s.SubmitTaskWithDetails(taskName, "", tags)
-}
-
-func (s *Service) SubmitTaskWithDetails(taskName, description string, tags []string) (*Task, error) {
-	taskName = strings.TrimSpace(taskName)
-	if taskName == "" {
-		return nil, fmt.Errorf("task name cannot be empty")
-	}
-
-	newTask := &Task{
-		Name:        taskName,
-		Description: strings.TrimSpace(description),
-		Status:      StatusPending,
-		CreatedAt:   time.Now().UTC(),
-		Tags:        append([]string(nil), tags...),
-	}
-
-	if err := s.storage.Save(newTask); err != nil {
-		return nil, fmt.Errorf("submit task %q: %w", taskName, err)
-	}
-
-	return newTask, nil
 }
 
 func (s *Service) SubmitUserTask(
@@ -222,13 +185,12 @@ func (s *Service) SubmitUserTaskWithDetailsInBoard(
 		UserID:      &userIDCopy,
 		Name:        taskName,
 		Description: strings.TrimSpace(description),
-		Status:      StatusPending,
 		CreatedAt:   time.Now().UTC(),
 		Tags:        append([]string(nil), tags...),
 	}
+	// Without a board, the task goes to the user's default board.
 	if boardID != nil {
-		boardIDCopy := *boardID
-		newTask.BoardID = &boardIDCopy
+		newTask.BoardID = *boardID
 	}
 
 	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
@@ -445,13 +407,13 @@ func (s *Service) ListAnyBoardTasks(
 	return items, total, nil
 }
 
-func validateTaskOrder(boardID int64, status string, taskIDs []int64) error {
+func validateTaskOrder(boardID, statusID int64, taskIDs []int64) error {
 	if boardID <= 0 {
 		return fmt.Errorf("reorder board tasks: invalid board ID")
 	}
 
-	if !IsValidStatus(status) {
-		return fmt.Errorf("reorder board tasks: invalid column status %q", status)
+	if statusID <= 0 {
+		return fmt.Errorf("reorder board tasks: invalid status ID %d", statusID)
 	}
 
 	if len(taskIDs) > MaxTaskListLimit {
@@ -476,7 +438,7 @@ func (s *Service) ReorderUserBoardTasks(
 	ctx context.Context,
 	userID uuid.UUID,
 	boardID int64,
-	status string,
+	statusID int64,
 	taskIDs []int64,
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -485,7 +447,7 @@ func (s *Service) ReorderUserBoardTasks(
 	if userID == uuid.Nil {
 		return fmt.Errorf("reorder user board tasks: invalid user ID")
 	}
-	if err := validateTaskOrder(boardID, status, taskIDs); err != nil {
+	if err := validateTaskOrder(boardID, statusID, taskIDs); err != nil {
 		return err
 	}
 
@@ -494,7 +456,7 @@ func (s *Service) ReorderUserBoardTasks(
 		return fmt.Errorf("reorder user board tasks: storage does not support task ordering")
 	}
 
-	if err := storage.ReorderTasksForUserContext(ctx, userID, boardID, status, taskIDs); err != nil {
+	if err := storage.ReorderTasksForUserContext(ctx, userID, boardID, statusID, taskIDs); err != nil {
 		return fmt.Errorf("reorder tasks for board %d: %w", boardID, err)
 	}
 	return nil
@@ -503,13 +465,13 @@ func (s *Service) ReorderUserBoardTasks(
 func (s *Service) ReorderAnyBoardTasks(
 	ctx context.Context,
 	boardID int64,
-	status string,
+	statusID int64,
 	taskIDs []int64,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateTaskOrder(boardID, status, taskIDs); err != nil {
+	if err := validateTaskOrder(boardID, statusID, taskIDs); err != nil {
 		return err
 	}
 
@@ -518,7 +480,7 @@ func (s *Service) ReorderAnyBoardTasks(
 		return fmt.Errorf("reorder board tasks: storage does not support task ordering")
 	}
 
-	if err := storage.ReorderTasksForAdminContext(ctx, boardID, status, taskIDs); err != nil {
+	if err := storage.ReorderTasksForAdminContext(ctx, boardID, statusID, taskIDs); err != nil {
 		return fmt.Errorf("reorder tasks for board %d: %w", boardID, err)
 	}
 	return nil
@@ -528,7 +490,7 @@ func validateTaskMove(move TaskMove) error {
 	if move.TaskID <= 0 {
 		return fmt.Errorf("move task: invalid task ID: %w", ErrInvalidMove)
 	}
-	if err := validateTaskOrder(move.BoardID, move.Status, move.TaskIDs); err != nil {
+	if err := validateTaskOrder(move.BoardID, move.StatusID, move.TaskIDs); err != nil {
 		return fmt.Errorf("move task: %v: %w", err, ErrInvalidMove)
 	}
 	if !slices.Contains(move.TaskIDs, move.TaskID) {
@@ -581,53 +543,6 @@ func (s *Service) MoveAnyBoardTask(ctx context.Context, actorID uuid.UUID, move 
 
 	if err := storage.MoveTaskForAdminContext(ctx, actorID, move); err != nil {
 		return fmt.Errorf("move task %d on board %d: %w", move.TaskID, move.BoardID, err)
-	}
-	return nil
-}
-
-func (s *Service) UpdateUserTaskStatus(
-	ctx context.Context,
-	userID uuid.UUID,
-	id int64,
-	status string,
-) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if userID == uuid.Nil || id <= 0 {
-		return fmt.Errorf("update user task: invalid user or task ID")
-	}
-	if !IsValidStatus(status) {
-		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
-	}
-
-	storage, ok := s.storage.(OwnedTaskStorage)
-	if !ok {
-		return fmt.Errorf("update user task: storage does not support ownership")
-	}
-	if err := storage.UpdateStatusForUserContext(ctx, userID, id, status); err != nil {
-		return fmt.Errorf("update user task %d status: %w", id, err)
-	}
-	return nil
-}
-
-func (s *Service) UpdateAnyTaskStatus(ctx context.Context, id int64, status string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if id <= 0 {
-		return fmt.Errorf("update task status: invalid ID %d", id)
-	}
-	if !IsValidStatus(status) {
-		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
-	}
-
-	storage, ok := s.storage.(OwnedTaskStorage)
-	if !ok {
-		return fmt.Errorf("update task: storage does not support ownership")
-	}
-	if err := storage.UpdateStatusForAdminContext(ctx, id, status); err != nil {
-		return fmt.Errorf("update task %d status: %w", id, err)
 	}
 	return nil
 }
@@ -723,32 +638,6 @@ func (s *Service) DeleteAnyTask(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (s *Service) UpdateAnyTaskStatusByActor(
-	ctx context.Context,
-	actorID uuid.UUID,
-	id int64,
-	status string,
-) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if actorID == uuid.Nil || id <= 0 {
-		return fmt.Errorf("update task status: invalid actor or task ID")
-	}
-	if !IsValidStatus(status) {
-		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
-	}
-
-	storage, ok := s.storage.(TaskActorMutationStorage)
-	if !ok {
-		return fmt.Errorf("update task status: storage does not support actor-aware mutations")
-	}
-	if err := storage.UpdateStatusForAdminActorContext(ctx, actorID, id, status); err != nil {
-		return fmt.Errorf("update task %d status: %w", id, err)
-	}
-	return nil
-}
-
 func (s *Service) UpdateAnyTaskByActor(
 	ctx context.Context,
 	actorID uuid.UUID,
@@ -799,68 +688,37 @@ func (s *Service) DeleteAnyTaskByActor(
 	return nil
 }
 
-func (s *Service) GetTaskByID(id int64) (Task, error) {
-	return s.GetTaskByIDContext(context.Background(), id)
-}
-
 func (s *Service) GetTaskByIDContext(ctx context.Context, id int64) (Task, error) {
 	if err := ctx.Err(); err != nil {
 		return Task{}, err
 	}
-
 	if id <= 0 {
 		return Task{}, fmt.Errorf("get task: invalid ID %d", id)
 	}
 
-	var foundTask Task
-	var err error
-
-	if storage, ok := s.storage.(ContextStorage); ok {
-		foundTask, err = storage.GetByIDContext(ctx, id)
-	} else {
-		foundTask, err = s.storage.GetByID(id)
-	}
-
+	foundTask, err := s.storage.GetByIDContext(ctx, id)
 	if err != nil {
 		return Task{}, fmt.Errorf("get task %d: %w", id, err)
 	}
-
 	return foundTask, nil
 }
 
-func (s *Service) UpdateTaskStatus(id int64, status string) error {
-	if id <= 0 {
-		return fmt.Errorf("update task status: invalid ID %d", id)
-	}
-
-	if !IsValidStatus(status) {
-		return fmt.Errorf("update task status %q: %w", status, ErrInvalidStatus)
-	}
-
-	if err := s.storage.UpdateStatus(id, status); err != nil {
-		return fmt.Errorf("update task %d status: %w", id, err)
-	}
-
-	return nil
-}
-
-func (s *Service) CompleteTaskContext(ctx context.Context, id int64) error {
+// MarkTaskProcessed records that the background worker handled the task.
+// It does not move the task: the board's workflow belongs to its members.
+func (s *Service) MarkTaskProcessed(ctx context.Context, id int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
 	if id <= 0 {
-		return fmt.Errorf("complete task: invalid ID %d", id)
+		return fmt.Errorf("mark task processed: invalid ID %d", id)
 	}
 
-	storage, ok := s.storage.(TaskCompletionStorage)
+	storage, ok := s.storage.(TaskProcessingStorage)
 	if !ok {
-		return fmt.Errorf("complete task %d: storage does not support atomic completion", id)
+		return fmt.Errorf("mark task %d processed: storage does not support processing", id)
 	}
-
-	if err := storage.CompleteTaskContext(ctx, id); err != nil {
-		return fmt.Errorf("complete task %d: %w", id, err)
+	if err := storage.MarkTaskProcessedContext(ctx, id); err != nil {
+		return fmt.Errorf("mark task %d processed: %w", id, err)
 	}
-
 	return nil
 }

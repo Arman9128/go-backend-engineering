@@ -200,7 +200,7 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 		t.Errorf("created notification task name = %v, want outbox-integration-test", createdPayload["name"])
 	}
 
-	statusPayload := []byte(`{"id":123,"user_id":"user-1","old_status":"pending","new_status":"completed"}`)
+	statusPayload := []byte(`{"id":123,"user_id":"user-1","name":"renamed"}`)
 
 	var statusEventID int64
 	err = testDB.QueryRowContext(ctx, `
@@ -212,17 +212,17 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 		)
 		VALUES ($1, $2, $3, $4)
 		RETURNING id
-	`, "task", 123, "task.status_changed", statusPayload).Scan(&statusEventID)
+	`, "task", 123, "task.updated", statusPayload).Scan(&statusEventID)
 	if err != nil {
-		t.Fatalf("insert status_changed outbox event: %v", err)
+		t.Fatalf("insert task.updated outbox event: %v", err)
 	}
 
 	processed, err = publisher.PublishNext(ctx)
 	if err != nil {
-		t.Fatalf("publish status_changed event: %v", err)
+		t.Fatalf("publish task.updated event: %v", err)
 	}
 	if !processed {
-		t.Fatal("expected status_changed event to be processed")
+		t.Fatal("expected task.updated event to be processed")
 	}
 
 	message, err := pubsub.ReceiveMessage(ctx)
@@ -246,16 +246,16 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 	if envelope.EventID != statusEventID {
 		t.Errorf("notification event_id = %d, want %d", envelope.EventID, statusEventID)
 	}
-	if envelope.EventType != "task.status_changed" {
-		t.Errorf("notification event_type = %q, want task.status_changed", envelope.EventType)
+	if envelope.EventType != "task.updated" {
+		t.Errorf("notification event_type = %q, want task.updated", envelope.EventType)
 	}
 
 	var gotStatusPayload map[string]any
 	if err := json.Unmarshal(envelope.Payload, &gotStatusPayload); err != nil {
 		t.Fatalf("unmarshal status notification payload: %v", err)
 	}
-	if gotStatusPayload["new_status"] != "completed" {
-		t.Errorf("notification new_status = %v, want completed", gotStatusPayload["new_status"])
+	if gotStatusPayload["name"] != "renamed" {
+		t.Errorf("notification name = %v, want renamed", gotStatusPayload["name"])
 	}
 
 	err = testDB.QueryRowContext(ctx, `
@@ -264,10 +264,10 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 		WHERE id = $1
 	`, statusEventID).Scan(&publishedAt)
 	if err != nil {
-		t.Fatalf("read status_changed published_at: %v", err)
+		t.Fatalf("read task.updated published_at: %v", err)
 	}
 	if !publishedAt.Valid {
-		t.Error("expected status_changed published_at to be set")
+		t.Error("expected task.updated published_at to be set")
 	}
 
 	entries, err = redisReader.XRange(ctx, stream, "-", "+").Result()

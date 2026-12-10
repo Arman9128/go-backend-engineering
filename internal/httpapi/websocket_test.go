@@ -161,17 +161,16 @@ func TestStatusWebSocketReceivesTaskStatusChangedEvent(t *testing.T) {
 	taskID := int64(42)
 	userID := identityService.user.ID
 
-	payload, err := json.Marshal(taskStatusChangedPayload{
-		ID:        taskID,
-		UserID:    &userID,
-		OldStatus: "pending",
-		NewStatus: "completed",
+	payload, err := json.Marshal(taskUpdatedPayload{
+		ID:     taskID,
+		UserID: &userID,
+		Name:   "renamed",
 	})
 	if err != nil {
 		t.Fatalf("marshal notification payload: %v", err)
 	}
 
-	if err := hub.Broadcast(123, "task.status_changed", payload); err != nil {
+	if err := hub.Broadcast(123, "task.updated", payload); err != nil {
 		t.Fatalf("broadcast task status event: %v", err)
 	}
 
@@ -188,11 +187,11 @@ func TestStatusWebSocketReceivesTaskStatusChangedEvent(t *testing.T) {
 	if event.EventID != 123 {
 		t.Fatalf("event ID = %d, want 123", event.EventID)
 	}
-	if event.EventType != "task.status_changed" {
-		t.Fatalf("event type = %q, want task.status_changed", event.EventType)
+	if event.EventType != "task.updated" {
+		t.Fatalf("event type = %q, want task.updated", event.EventType)
 	}
 
-	var received taskStatusChangedPayload
+	var received taskUpdatedPayload
 	if err := json.Unmarshal(event.Payload, &received); err != nil {
 		t.Fatalf("decode task status payload: %v", err)
 	}
@@ -202,8 +201,7 @@ func TestStatusWebSocketReceivesTaskStatusChangedEvent(t *testing.T) {
 	if received.UserID == nil || *received.UserID != userID {
 		t.Fatalf("task owner = %v, want %s", received.UserID, uuid.UUID(userID))
 	}
-	if received.OldStatus != "pending" || received.NewStatus != "completed" {
-		t.Fatalf("status transition = %q -> %q, want pending -> completed",
-			received.OldStatus, received.NewStatus)
+	if received.Name != "renamed" {
+		t.Fatalf("task name = %q, want renamed", received.Name)
 	}
 }

@@ -288,7 +288,7 @@ func TestPublisherPublishNextNotificationError(t *testing.T) {
 	}
 }
 
-func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
+func TestPublisherRoutesWorkflowChangesToNotifications(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("create sqlmock: %v", err)
@@ -304,14 +304,14 @@ func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
 
 	publisher := NewPublisher(db, combined, "tasks:events")
 
-	payload := []byte(`{"id":42,"user_id":"user-1","old_status":"pending","new_status":"completed"}`)
+	payload := []byte(`{"board_id":7,"actor_id":"user-1","change":"status_created","status_id":9}`)
 
 	mock.ExpectBegin()
 
 	mock.ExpectQuery("SELECT id, event_type, payload").
 		WillReturnRows(
 			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
-				AddRow(int64(42), "task.status_changed", payload, 0),
+				AddRow(int64(42), "board.workflow_changed", payload, 0),
 		)
 
 	mock.ExpectExec(regexp.QuoteMeta(`
@@ -346,8 +346,8 @@ func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
 		t.Errorf("event ID = %d, want 42", notifications.eventID)
 	}
 
-	if notifications.eventType != "task.status_changed" {
-		t.Errorf("event type = %q, want task.status_changed", notifications.eventType)
+	if notifications.eventType != "board.workflow_changed" {
+		t.Errorf("event type = %q, want board.workflow_changed", notifications.eventType)
 	}
 
 	if string(notifications.payload) != string(payload) {
@@ -355,7 +355,7 @@ func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
 	}
 
 	if redis.called {
-		t.Error("Redis Streams Publish should not be called for task.status_changed")
+		t.Error("Redis Streams Publish should not be called for board.workflow_changed")
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -382,7 +382,7 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 		{
 			name:      "task moved",
 			eventType: "task.moved",
-			payload:   `{"id":42,"user_id":"user-1","board_id":7,"old_status":"pending","new_status":"processing","task_ids":[42]}`,
+			payload:   `{"id":42,"user_id":"user-1","board_id":7,"old_status_id":1,"new_status_id":2,"task_ids":[42]}`,
 		},
 	}
 

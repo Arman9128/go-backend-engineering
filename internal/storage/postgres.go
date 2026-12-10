@@ -23,138 +23,121 @@ func NewPostgresStorage(db *sql.DB) *PostgresStorage {
 	}
 }
 
-func (s *PostgresStorage) Save(taskData *task.Task) error {
-	return s.saveContext(context.Background(), taskData, nil)
-}
-
+// SaveForUserContext creates a task in the initial status of its board.
+// A task without a board goes to the user's default board, which is
+// created when the user has none.
 func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task.Task) error {
 	if taskData == nil || taskData.UserID == nil || *taskData.UserID == uuid.Nil {
 		return fmt.Errorf("save user task: valid user ID is required")
 	}
-
-	return s.saveContext(ctx, taskData, taskData.UserID)
-}
-
-func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, userID *uuid.UUID) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if taskData == nil {
-		return fmt.Errorf("save task: task is nil")
-	}
+	userID := *taskData.UserID
 
 	tags := taskData.Tags
 	if tags == nil {
 		tags = []string{}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin task transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	var taskID int64
-	var createdAt time.Time
-	var boardID *int64
-	var position int64
-
-	if userID == nil {
-		err = tx.QueryRowContext(ctx, `
-			SELECT COALESCE(MAX(position), -1) + 1
-			FROM tasks
-			WHERE board_id IS NULL AND status = $1
-		`, taskData.Status).Scan(&position)
-		if err == nil {
-			err = tx.QueryRowContext(ctx, `
-				INSERT INTO tasks (name, description, status, position, tags)
-				VALUES ($1, $2, $3, $4, $5)
-				RETURNING id, created_at
-			`, taskData.Name, taskData.Description, taskData.Status, position, tags).Scan(&taskID, &createdAt)
-		}
-	} else {
-		if taskData.BoardID == nil {
-			_, err = tx.ExecContext(ctx, `
-                                INSERT INTO boards (user_id, name, is_default)
-                                VALUES ($1, 'My Board', TRUE)
-                                ON CONFLICT (user_id) WHERE is_default = TRUE DO NOTHING
-                        `, *userID)
+	var (
+		taskID    int64
+		createdAt time.Time
+		boardID   = taskData.BoardID
+		status    task.StatusRef
+		position  int64
+	)
+	err := s.withTx(ctx, "task creation", func(tx *sql.Tx) error {
+		if boardID == 0 {
+			defaultBoardID, err := ensureDefaultBoard(ctx, tx, userID)
 			if err != nil {
-				return fmt.Errorf("ensure default task board: %w", err)
-			}
-
-			var defaultBoardID int64
-			err = tx.QueryRowContext(ctx, `
-                                SELECT id
-                                FROM boards
-                                WHERE user_id = $1 AND is_default = TRUE
-                                FOR UPDATE
-                        `, *userID).Scan(&defaultBoardID)
-			if err != nil {
-				return fmt.Errorf("get default task board: %w", err)
-			}
-			if err := insertBoardOwner(ctx, tx, defaultBoardID, *userID); err != nil {
 				return err
 			}
-			boardID = &defaultBoardID
-		} else {
-			selectedBoardID := *taskData.BoardID
-			if err := lockBoardForUpdate(ctx, tx, selectedBoardID, userID); err != nil {
-				return err
-			}
-			boardID = &selectedBoardID
+			boardID = defaultBoardID
+		} else if err := lockBoardForUpdate(ctx, tx, boardID, &userID); err != nil {
+			return err
 		}
-		if err == nil {
-			err = tx.QueryRowContext(ctx, `
-				SELECT COALESCE(MAX(position), -1) + 1
-				FROM tasks
-				WHERE board_id = $1 AND status = $2
-			`, *boardID, taskData.Status).Scan(&position)
-		}
-		if err == nil {
-			err = tx.QueryRowContext(ctx, `
-				INSERT INTO tasks (user_id, board_id, name, description, status, position, tags)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
-				RETURNING id, created_at
-			`, *userID, *boardID, taskData.Name, taskData.Description, taskData.Status, position, tags).Scan(&taskID, &createdAt)
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("save task in PostgreSQL: %w", err)
-	}
 
-	if err := recordTaskChange(ctx, tx, taskID, userID,
-		"task.created", map[string]any{
-			"id":          taskID,
-			"user_id":     userID,
-			"board_id":    boardID,
-			"name":        taskData.Name,
-			"description": taskData.Description,
-			"status":      taskData.Status,
-			"position":    position,
-			"created_at":  createdAt,
-			"tags":        tags,
-		},
-		task.ActivityCreated, map[string]any{
-			"name":        taskData.Name,
-			"description": taskData.Description,
-			"status":      taskData.Status,
-			"tags":        tags,
-		},
-	); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT s.id, s.name, s.category, s.color,
+			       (SELECT COALESCE(MAX(t.position), -1) + 1 FROM tasks AS t WHERE t.status_id = s.id)
+			FROM board_statuses AS s
+			WHERE s.board_id = $1 AND s.is_initial
+		`, boardID).Scan(&status.ID, &status.Name, &status.Category, &status.Color, &position); err != nil {
+			return fmt.Errorf("get initial status of board %d: %w", boardID, err)
+		}
+
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO tasks (user_id, board_id, status_id, name, description, position, tags)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			RETURNING id, created_at
+		`, userID, boardID, status.ID, taskData.Name, taskData.Description, position, tags).Scan(&taskID, &createdAt); err != nil {
+			return fmt.Errorf("save task in PostgreSQL: %w", err)
+		}
+
+		return recordTaskChange(ctx, tx, taskID, &userID,
+			"task.created", map[string]any{
+				"id":          taskID,
+				"user_id":     userID,
+				"board_id":    boardID,
+				"name":        taskData.Name,
+				"description": taskData.Description,
+				"status_id":   status.ID,
+				"status":      statusPayload(status),
+				"position":    position,
+				"created_at":  createdAt,
+				"tags":        tags,
+			},
+			task.ActivityCreated, map[string]any{
+				"name":        taskData.Name,
+				"description": taskData.Description,
+				"status":      status.Name,
+				"status_id":   status.ID,
+				"tags":        tags,
+			},
+		)
+	})
+	if err != nil {
 		return err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit task transaction: %w", err)
 	}
 
 	taskData.ID = taskID
 	taskData.BoardID = boardID
+	taskData.Status = status
 	taskData.Position = position
 	taskData.CreatedAt = createdAt
-
+	taskData.Tags = tags
 	return nil
+}
+
+// ensureDefaultBoard returns the user's default board, creating it (and
+// the owner membership) when missing, and locks it.
+func ensureDefaultBoard(ctx context.Context, tx *sql.Tx, userID uuid.UUID) (int64, error) {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO boards (user_id, name, is_default)
+		VALUES ($1, 'My Board', TRUE)
+		ON CONFLICT (user_id) WHERE is_default = TRUE DO NOTHING
+	`, userID); err != nil {
+		return 0, fmt.Errorf("ensure default task board: %w", err)
+	}
+
+	var boardID int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id FROM boards WHERE user_id = $1 AND is_default = TRUE FOR UPDATE
+	`, userID).Scan(&boardID); err != nil {
+		return 0, fmt.Errorf("get default task board: %w", err)
+	}
+	if err := insertBoardOwner(ctx, tx, boardID, userID); err != nil {
+		return 0, err
+	}
+	return boardID, nil
+}
+
+// statusPayload is a status as event payloads carry it.
+func statusPayload(status task.StatusRef) map[string]any {
+	return map[string]any{
+		"id":       status.ID,
+		"name":     status.Name,
+		"category": status.Category,
+		"color":    status.Color,
+	}
 }
 
 func (s *PostgresStorage) CreateBoardForUserContext(
@@ -288,13 +271,11 @@ func (s *PostgresStorage) ListTasksForUserBoardContext(
 	return s.listTasksContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
-		`
-                        SELECT id, user_id, board_id, name, description, status, position, created_at, tags
-                        FROM tasks
-                        WHERE board_id = $1
-                        ORDER BY position ASC, id ASC
-                        LIMIT $2 OFFSET $3
-                `,
+		taskSelect+`
+			WHERE t.board_id = $1
+			ORDER BY t.position ASC, t.id ASC
+			LIMIT $2 OFFSET $3
+		`,
 		[]any{boardID},
 		[]any{boardID, limit, offset},
 		limit,
@@ -325,13 +306,11 @@ func (s *PostgresStorage) ListTasksForAdminBoardContext(
 	return s.listTasksContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
-		`
-                        SELECT id, user_id, board_id, name, description, status, position, created_at, tags
-                        FROM tasks
-                        WHERE board_id = $1
-                        ORDER BY position ASC, id ASC
-                        LIMIT $2 OFFSET $3
-                `,
+		taskSelect+`
+			WHERE t.board_id = $1
+			ORDER BY t.position ASC, t.id ASC
+			LIMIT $2 OFFSET $3
+		`,
 		[]any{boardID},
 		[]any{boardID, limit, offset},
 		limit,
@@ -351,11 +330,9 @@ func (s *PostgresStorage) ListForUserContext(
 	return s.listTasksContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks AS t WHERE `+taskVisibleTo("t", "$1"),
-		`
-			SELECT id, user_id, board_id, name, description, status, position, created_at, tags
-			FROM tasks AS t
+		taskSelect+`
 			WHERE `+taskVisibleTo("t", "$1")+`
-			ORDER BY created_at DESC, id DESC
+			ORDER BY t.created_at DESC, t.id DESC
 			LIMIT $2 OFFSET $3
 		`,
 		[]any{userID},
@@ -372,10 +349,8 @@ func (s *PostgresStorage) ListForAdminContext(
 	return s.listTasksContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks`,
-		`
-			SELECT id, user_id, board_id, name, description, status, position, created_at, tags
-			FROM tasks
-			ORDER BY created_at DESC, id DESC
+		taskSelect+`
+			ORDER BY t.created_at DESC, t.id DESC
 			LIMIT $1 OFFSET $2
 		`,
 		nil,
@@ -420,38 +395,10 @@ func (s *PostgresStorage) listTasksContext(
 
 	items := make([]task.Task, 0)
 	for rows.Next() {
-		var (
-			foundTask task.Task
-			userID    sql.NullString
-			boardID   sql.NullInt64
-		)
-
-		if err := rows.Scan(
-			&foundTask.ID,
-			&userID,
-			&boardID,
-			&foundTask.Name,
-			&foundTask.Description,
-			&foundTask.Status,
-			&foundTask.Position,
-			&foundTask.CreatedAt,
-			&foundTask.Tags,
-		); err != nil {
+		foundTask, err := scanTask(rows)
+		if err != nil {
 			return nil, 0, fmt.Errorf("scan task from PostgreSQL: %w", err)
 		}
-
-		if boardID.Valid {
-			foundTask.BoardID = &boardID.Int64
-		}
-
-		if userID.Valid {
-			parsedUserID, err := uuid.Parse(userID.String)
-			if err != nil {
-				return nil, 0, fmt.Errorf("parse task owner ID: %w", err)
-			}
-			foundTask.UserID = &parsedUserID
-		}
-
 		items = append(items, foundTask)
 	}
 
@@ -609,16 +556,53 @@ func (s *PostgresStorage) listActivityContext(
 	return items, total, nil
 }
 
-func (s *PostgresStorage) GetByID(id int64) (task.Task, error) {
-	return s.GetByIDContext(context.Background(), id)
+// taskSelect selects the columns scanTask reads: a task (alias t) with its
+// status (alias s).
+const taskSelect = `
+	SELECT t.id, t.user_id, t.board_id, s.id, s.name, s.category, s.color,
+	       t.name, t.description, t.position, t.created_at, t.processed_at, t.tags
+	FROM tasks AS t
+	JOIN board_statuses AS s ON s.id = t.status_id
+`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTask(row rowScanner) (task.Task, error) {
+	var (
+		foundTask   task.Task
+		userID      uuid.NullUUID
+		processedAt sql.NullTime
+	)
+	if err := row.Scan(
+		&foundTask.ID,
+		&userID,
+		&foundTask.BoardID,
+		&foundTask.Status.ID,
+		&foundTask.Status.Name,
+		&foundTask.Status.Category,
+		&foundTask.Status.Color,
+		&foundTask.Name,
+		&foundTask.Description,
+		&foundTask.Position,
+		&foundTask.CreatedAt,
+		&processedAt,
+		&foundTask.Tags,
+	); err != nil {
+		return task.Task{}, err
+	}
+	if userID.Valid {
+		foundTask.UserID = &userID.UUID
+	}
+	if processedAt.Valid {
+		foundTask.ProcessedAt = &processedAt.Time
+	}
+	return foundTask, nil
 }
 
 func (s *PostgresStorage) GetByIDContext(ctx context.Context, id int64) (task.Task, error) {
-	return s.getTaskContext(ctx, `
-		SELECT id, user_id, board_id, name, description, status, position, created_at, tags
-		FROM tasks
-		WHERE id = $1
-	`, id)
+	return s.getTaskContext(ctx, taskSelect+`WHERE t.id = $1`, id)
 }
 
 func (s *PostgresStorage) GetByIDForUserContext(ctx context.Context, userID uuid.UUID, id int64) (task.Task, error) {
@@ -626,11 +610,7 @@ func (s *PostgresStorage) GetByIDForUserContext(ctx context.Context, userID uuid
 		return task.Task{}, fmt.Errorf("get user task: valid user ID is required")
 	}
 
-	return s.getTaskContext(ctx, `
-		SELECT id, user_id, board_id, name, description, status, position, created_at, tags
-		FROM tasks AS t
-		WHERE id = $1 AND `+taskVisibleTo("t", "$2")+`
-	`, id, userID)
+	return s.getTaskContext(ctx, taskSelect+`WHERE t.id = $1 AND `+taskVisibleTo("t", "$2"), id, userID)
 }
 
 func (s *PostgresStorage) GetByIDForAdminContext(ctx context.Context, id int64) (task.Task, error) {
@@ -638,43 +618,13 @@ func (s *PostgresStorage) GetByIDForAdminContext(ctx context.Context, id int64) 
 }
 
 func (s *PostgresStorage) getTaskContext(ctx context.Context, query string, args ...any) (task.Task, error) {
-	var (
-		foundTask task.Task
-		userID    sql.NullString
-		boardID   sql.NullInt64
-	)
-
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(
-		&foundTask.ID,
-		&userID,
-		&boardID,
-		&foundTask.Name,
-		&foundTask.Description,
-		&foundTask.Status,
-		&foundTask.Position,
-		&foundTask.CreatedAt,
-		&foundTask.Tags,
-	)
-
+	foundTask, err := scanTask(s.db.QueryRowContext(ctx, query, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return task.Task{}, fmt.Errorf("get task: %w", task.ErrNotFound)
 	}
 	if err != nil {
 		return task.Task{}, fmt.Errorf("get task from PostgreSQL: %w", err)
 	}
-
-	if boardID.Valid {
-		foundTask.BoardID = &boardID.Int64
-	}
-
-	if userID.Valid {
-		parsedUserID, err := uuid.Parse(userID.String)
-		if err != nil {
-			return task.Task{}, fmt.Errorf("parse task owner ID: %w", err)
-		}
-		foundTask.UserID = &parsedUserID
-	}
-
 	return foundTask, nil
 }
 
@@ -730,10 +680,6 @@ func (s *PostgresStorage) updateTaskContext(
 		if err != nil {
 			return fmt.Errorf("update task %d: %w", id, err)
 		}
-		if current.Status != task.StatusPending {
-			return fmt.Errorf("update task %d: %w", id, task.ErrInvalidTransition)
-		}
-
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE tasks
 			SET name = $1, description = $2
@@ -746,7 +692,7 @@ func (s *PostgresStorage) updateTaskContext(
 			"task.updated", map[string]any{
 				"id":          id,
 				"user_id":     current.owner(),
-				"board_id":    current.board(),
+				"board_id":    current.BoardID,
 				"name":        name,
 				"description": description,
 			},
@@ -814,12 +760,13 @@ func (s *PostgresStorage) deleteTaskContext(
 			"task.deleted", map[string]any{
 				"id":       id,
 				"user_id":  owner,
-				"board_id": current.board(),
+				"board_id": current.BoardID,
 			},
 			task.ActivityDeleted, map[string]any{
 				"name":        current.Name,
 				"description": current.Description,
-				"status":      current.Status,
+				"status":      current.StatusName,
+				"status_id":   current.StatusID,
 				"user_id":     owner,
 			},
 		); err != nil {
@@ -833,113 +780,24 @@ func (s *PostgresStorage) deleteTaskContext(
 	})
 }
 
-func (s *PostgresStorage) CompleteTaskContext(ctx context.Context, id int64) error {
-	return s.withTx(ctx, "task completion", func(tx *sql.Tx) error {
-		current, err := lockTaskForUpdate(ctx, tx, id, nil)
-		if err != nil {
-			return fmt.Errorf("complete task %d: %w", id, err)
-		}
-
-		if current.Status == task.StatusCompleted {
-			return nil
-		}
-		if current.Status != task.StatusPending {
-			return fmt.Errorf(
-				"complete task %d from status %q: %w",
-				id,
-				current.Status,
-				task.ErrInvalidTransition,
-			)
-		}
-
-		return applyStatusChange(ctx, tx, id, nil, current, task.StatusCompleted)
-	})
-}
-
-func (s *PostgresStorage) UpdateStatusForUserContext(
-	ctx context.Context,
-	userID uuid.UUID,
-	id int64,
-	status string,
-) error {
-	if userID == uuid.Nil {
-		return fmt.Errorf("update user task: valid user ID is required")
-	}
-
-	return s.updateStatusContext(ctx, &userID, &userID, id, status)
-}
-
-func (s *PostgresStorage) UpdateStatusForAdminContext(
-	ctx context.Context,
-	id int64,
-	status string,
-) error {
-	return s.updateStatusContext(ctx, nil, nil, id, status)
-}
-
-func (s *PostgresStorage) UpdateStatusForAdminActorContext(
-	ctx context.Context,
-	actorID uuid.UUID,
-	id int64,
-	status string,
-) error {
-	if actorID == uuid.Nil {
-		return fmt.Errorf("update admin task status: valid actor ID is required")
-	}
-
-	return s.updateStatusContext(ctx, nil, &actorID, id, status)
-}
-
-func (s *PostgresStorage) updateStatusContext(
-	ctx context.Context,
-	userID *uuid.UUID,
-	actorID *uuid.UUID,
-	id int64,
-	status string,
-) error {
-	if !task.IsValidStatus(status) {
-		return fmt.Errorf("update task status: invalid status %q", status)
-	}
-
-	return s.withTx(ctx, "task status update", func(tx *sql.Tx) error {
-		current, err := lockTaskForUpdate(ctx, tx, id, userID)
-		if err != nil {
-			return fmt.Errorf("update task %d: %w", id, err)
-		}
-
-		if current.Status == status {
-			return nil
-		}
-
-		return applyStatusChange(ctx, tx, id, actorID, current, status)
-	})
-}
-
-func (s *PostgresStorage) UpdateStatus(id int64, status string) error {
-	if !task.IsValidStatus(status) {
-		return fmt.Errorf("update task status: invalid status %q", status)
-	}
-
-	query := `
-		UPDATE tasks
-		SET status = $1
-		WHERE id = $2
-	`
-
-	result, err := s.db.Exec(query, status, id)
+// MarkTaskProcessedContext records that the background worker handled the
+// task. It is idempotent and leaves the task's status alone.
+func (s *PostgresStorage) MarkTaskProcessedContext(ctx context.Context, id int64) error {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+		WITH marked AS (
+			UPDATE tasks SET processed_at = NOW()
+			WHERE id = $1 AND processed_at IS NULL
+			RETURNING id
+		)
+		SELECT EXISTS (SELECT 1 FROM marked) OR EXISTS (SELECT 1 FROM tasks WHERE id = $1)
+	`, id).Scan(&exists)
 	if err != nil {
-		return fmt.Errorf("update task %d status in PostgreSQL: %w", id, err)
+		return fmt.Errorf("mark task %d processed: %w", id, err)
 	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("get affected rows: %w", err)
+	if !exists {
+		return fmt.Errorf("mark task %d processed: %w", id, task.ErrNotFound)
 	}
-
-	if rowsAffected == 0 {
-		return fmt.Errorf("update task %d: %w", id, task.ErrNotFound)
-	}
-
 	return nil
 }
 
@@ -1001,11 +859,12 @@ func (s *PostgresStorage) withTx(
 
 // lockedTask is the current state of a task row locked with FOR UPDATE.
 type lockedTask struct {
-	Status      string
+	StatusID    int64
+	StatusName  string
 	Name        string
 	Description string
-	OwnerID     sql.NullString
-	BoardID     sql.NullInt64
+	OwnerID     uuid.NullUUID
+	BoardID     int64
 	Position    int64
 }
 
@@ -1013,16 +872,7 @@ type lockedTask struct {
 // task without an owner.
 func (t lockedTask) owner() any {
 	if t.OwnerID.Valid {
-		return t.OwnerID.String
-	}
-	return nil
-}
-
-// board returns the board ID for event payloads, or nil for a task without
-// a board.
-func (t lockedTask) board() any {
-	if t.BoardID.Valid {
-		return t.BoardID.Int64
+		return t.OwnerID.UUID.String()
 	}
 	return nil
 }
@@ -1039,12 +889,14 @@ func lockTaskForUpdate(
 ) (lockedTask, error) {
 	var current lockedTask
 	err := tx.QueryRowContext(ctx, `
-		SELECT status, user_id, name, description, board_id, position
-		FROM tasks
-		WHERE id = $1
-		FOR UPDATE
+		SELECT t.status_id, s.name, t.user_id, t.name, t.description, t.board_id, t.position
+		FROM tasks AS t
+		JOIN board_statuses AS s ON s.id = t.status_id
+		WHERE t.id = $1
+		FOR UPDATE OF t
 	`, id).Scan(
-		&current.Status,
+		&current.StatusID,
+		&current.StatusName,
 		&current.OwnerID,
 		&current.Name,
 		&current.Description,
@@ -1062,16 +914,8 @@ func lockTaskForUpdate(
 		return current, nil
 	}
 
-	// A task without a board belongs to its owner alone; a task on a board
-	// can be changed by the board's owner and editors.
-	if !current.BoardID.Valid {
-		if !current.OwnerID.Valid || current.OwnerID.String != userID.String() {
-			return lockedTask{}, task.ErrNotFound
-		}
-		return current, nil
-	}
-
-	role, err := boardRole(ctx, tx, current.BoardID.Int64, *userID)
+	// The board's owner and editors may change its tasks.
+	role, err := boardRole(ctx, tx, current.BoardID, *userID)
 	if err != nil {
 		return lockedTask{}, err
 	}
@@ -1082,38 +926,6 @@ func lockTaskForUpdate(
 		return lockedTask{}, task.ErrForbidden
 	}
 	return current, nil
-}
-
-// applyStatusChange moves a locked task to newStatus and records the change.
-func applyStatusChange(
-	ctx context.Context,
-	tx *sql.Tx,
-	id int64,
-	actorID *uuid.UUID,
-	current lockedTask,
-	newStatus string,
-) error {
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE tasks
-		SET status = $1
-		WHERE id = $2
-	`, newStatus, id); err != nil {
-		return fmt.Errorf("update task %d status in PostgreSQL: %w", id, err)
-	}
-
-	return recordTaskChange(ctx, tx, id, actorID,
-		"task.status_changed", map[string]any{
-			"id":         id,
-			"user_id":    current.owner(),
-			"board_id":   current.board(),
-			"old_status": current.Status,
-			"new_status": newStatus,
-		},
-		task.ActivityStatusChanged, map[string]any{
-			"old_status": current.Status,
-			"new_status": newStatus,
-		},
-	)
 }
 
 // recordTaskChange writes the outbox event and the activity entry that
@@ -1128,7 +940,7 @@ func recordTaskChange(
 	action string,
 	activityDetails map[string]any,
 ) error {
-	if err := insertOutboxEvent(ctx, tx, taskID, eventType, eventPayload); err != nil {
+	if err := insertOutboxEvent(ctx, tx, "task", taskID, eventType, eventPayload); err != nil {
 		return err
 	}
 	if err := insertTaskActivity(ctx, tx, taskID, actorID, action, activityDetails); err != nil {
@@ -1140,7 +952,8 @@ func recordTaskChange(
 func insertOutboxEvent(
 	ctx context.Context,
 	tx *sql.Tx,
-	taskID int64,
+	aggregateType string,
+	aggregateID int64,
 	eventType string,
 	payload map[string]any,
 ) error {
@@ -1152,7 +965,7 @@ func insertOutboxEvent(
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
 		VALUES ($1, $2, $3, $4)
-	`, "task", taskID, eventType, string(encoded)); err != nil {
+	`, aggregateType, aggregateID, eventType, string(encoded)); err != nil {
 		return fmt.Errorf("save %s event in outbox: %w", eventType, err)
 	}
 	return nil
@@ -1161,38 +974,38 @@ func insertOutboxEvent(
 func (s *PostgresStorage) ReorderTasksForUserContext(
 	ctx context.Context,
 	userID uuid.UUID,
-	boardID int64,
-	status string,
+	boardID, statusID int64,
 	taskIDs []int64,
 ) error {
 	if userID == uuid.Nil {
 		return fmt.Errorf("reorder user board tasks: invalid user ID")
 	}
-	return s.reorderBoardTasks(ctx, &userID, boardID, status, taskIDs)
+	return s.reorderBoardTasks(ctx, &userID, boardID, statusID, taskIDs)
 }
 
 func (s *PostgresStorage) ReorderTasksForAdminContext(
 	ctx context.Context,
-	boardID int64,
-	status string,
+	boardID, statusID int64,
 	taskIDs []int64,
 ) error {
-	return s.reorderBoardTasks(ctx, nil, boardID, status, taskIDs)
+	return s.reorderBoardTasks(ctx, nil, boardID, statusID, taskIDs)
 }
 
 func (s *PostgresStorage) reorderBoardTasks(
 	ctx context.Context,
 	userID *uuid.UUID,
-	boardID int64,
-	status string,
+	boardID, statusID int64,
 	taskIDs []int64,
 ) error {
 	return s.withTx(ctx, "task reorder", func(tx *sql.Tx) error {
 		if err := lockBoardForUpdate(ctx, tx, boardID, userID); err != nil {
 			return err
 		}
+		if _, err := boardStatusName(ctx, tx, boardID, statusID); err != nil {
+			return err
+		}
 
-		columnIDs, err := lockColumnTaskIDs(ctx, tx, boardID, status)
+		columnIDs, err := lockColumnTaskIDs(ctx, tx, statusID)
 		if err != nil {
 			return err
 		}
@@ -1201,7 +1014,7 @@ func (s *PostgresStorage) reorderBoardTasks(
 			return fmt.Errorf("reorder board tasks: task list does not match column contents")
 		}
 
-		return setColumnOrder(ctx, tx, boardID, status, taskIDs)
+		return setColumnOrder(ctx, tx, statusID, taskIDs)
 	})
 }
 
@@ -1228,8 +1041,8 @@ func (s *PostgresStorage) MoveTaskForAdminContext(
 }
 
 // moveTask changes the task's status and the order of its destination
-// column (closing the gap in the source column) in one transaction, together with the task.moved outbox event and
-// the activity entry. The board row lock serializes moves on a board, and a
+// column (closing the gap in the source column) in one transaction,
+// together with the task.moved outbox event and the activity entry. The board row lock serializes moves on a board, and a
 // destination order built from a stale view fails with task.ErrOrderConflict
 // without changing anything.
 func (s *PostgresStorage) moveTask(
@@ -1237,10 +1050,6 @@ func (s *PostgresStorage) moveTask(
 	userID, actorID *uuid.UUID,
 	move task.TaskMove,
 ) error {
-	if !task.IsValidStatus(move.Status) {
-		return fmt.Errorf("move task: invalid status %q: %w", move.Status, task.ErrInvalidMove)
-	}
-
 	return s.withTx(ctx, "task move", func(tx *sql.Tx) error {
 		if err := lockBoardForUpdate(ctx, tx, move.BoardID, userID); err != nil {
 			return err
@@ -1250,16 +1059,22 @@ func (s *PostgresStorage) moveTask(
 		if err != nil {
 			return fmt.Errorf("move task %d: %w", move.TaskID, err)
 		}
-		if !current.BoardID.Valid || current.BoardID.Int64 != move.BoardID {
+		if current.BoardID != move.BoardID {
 			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrNotFound)
 		}
 
-		columnIDs, err := lockColumnTaskIDs(ctx, tx, move.BoardID, move.Status)
+		// Any status of the board is a valid destination.
+		newStatusName, err := boardStatusName(ctx, tx, move.BoardID, move.StatusID)
+		if err != nil {
+			return fmt.Errorf("move task %d: %w", move.TaskID, err)
+		}
+
+		columnIDs, err := lockColumnTaskIDs(ctx, tx, move.StatusID)
 		if err != nil {
 			return err
 		}
 
-		statusChanged := current.Status != move.Status
+		statusChanged := current.StatusID != move.StatusID
 		expectedIDs := columnIDs
 		if statusChanged {
 			expectedIDs = append(slices.Clone(columnIDs), move.TaskID)
@@ -1275,23 +1090,23 @@ func (s *PostgresStorage) moveTask(
 		if statusChanged {
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE tasks
-				SET status = $1
+				SET status_id = $1
 				WHERE id = $2
-			`, move.Status, move.TaskID); err != nil {
+			`, move.StatusID, move.TaskID); err != nil {
 				return fmt.Errorf("update task %d status: %w", move.TaskID, err)
 			}
 
 			// Close the gap the task left in its source column.
-			sourceIDs, err := lockColumnTaskIDs(ctx, tx, move.BoardID, current.Status)
+			sourceIDs, err := lockColumnTaskIDs(ctx, tx, current.StatusID)
 			if err != nil {
 				return err
 			}
-			if err := setColumnOrder(ctx, tx, move.BoardID, current.Status, sourceIDs); err != nil {
+			if err := setColumnOrder(ctx, tx, current.StatusID, sourceIDs); err != nil {
 				return err
 			}
 		}
 
-		if err := setColumnOrder(ctx, tx, move.BoardID, move.Status, move.TaskIDs); err != nil {
+		if err := setColumnOrder(ctx, tx, move.StatusID, move.TaskIDs); err != nil {
 			return err
 		}
 
@@ -1299,23 +1114,41 @@ func (s *PostgresStorage) moveTask(
 
 		return recordTaskChange(ctx, tx, move.TaskID, actorID,
 			"task.moved", map[string]any{
-				"id":           move.TaskID,
-				"user_id":      current.owner(),
-				"board_id":     move.BoardID,
-				"old_status":   current.Status,
-				"new_status":   move.Status,
-				"old_position": current.Position,
-				"new_position": newPosition,
-				"task_ids":     move.TaskIDs,
+				"id":            move.TaskID,
+				"user_id":       current.owner(),
+				"board_id":      move.BoardID,
+				"old_status_id": current.StatusID,
+				"new_status_id": move.StatusID,
+				"old_position":  current.Position,
+				"new_position":  newPosition,
+				"task_ids":      move.TaskIDs,
 			},
 			task.ActivityMoved, map[string]any{
-				"old_status":   current.Status,
-				"new_status":   move.Status,
-				"old_position": current.Position,
-				"new_position": newPosition,
+				"old_status":    current.StatusName,
+				"new_status":    newStatusName,
+				"old_status_id": current.StatusID,
+				"new_status_id": move.StatusID,
+				"old_position":  current.Position,
+				"new_position":  newPosition,
 			},
 		)
 	})
+}
+
+// boardStatusName returns the name of a status of the board, or
+// task.ErrStatusNotFound when the status belongs to another board.
+func boardStatusName(ctx context.Context, tx *sql.Tx, boardID, statusID int64) (string, error) {
+	var name string
+	err := tx.QueryRowContext(ctx, `
+		SELECT name FROM board_statuses WHERE id = $1 AND board_id = $2
+	`, statusID, boardID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("status %d: %w", statusID, task.ErrStatusNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("get status %d of board %d: %w", statusID, boardID, err)
+	}
+	return name, nil
 }
 
 // lockBoardForUpdate locks the board row until the transaction ends. When
@@ -1398,36 +1231,27 @@ func boardRole(ctx context.Context, q rowQueryer, boardID int64, userID uuid.UUI
 }
 
 // taskVisibleTo returns an SQL condition that holds for the tasks of table
-// alias that the user in parameter param may read: tasks on boards the user
-// is a member of, and the user's own tasks without a board.
+// alias that the user in parameter param may read: the tasks on boards the
+// user is a member of.
 func taskVisibleTo(alias, param string) string {
-	return fmt.Sprintf(`(
-		(%[1]s.board_id IS NULL AND %[1]s.user_id = %[2]s)
-		OR EXISTS (
-			SELECT 1 FROM board_members AS visible
-			WHERE visible.board_id = %[1]s.board_id AND visible.user_id = %[2]s
-		)
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM board_members AS visible
+		WHERE visible.board_id = %[1]s.board_id AND visible.user_id = %[2]s
 	)`, alias, param)
 }
 
-// lockColumnTaskIDs locks the tasks of one status column of a board and
-// returns their IDs in display order. A column holds the tasks of all the
-// board's members.
-func lockColumnTaskIDs(
-	ctx context.Context,
-	tx *sql.Tx,
-	boardID int64,
-	status string,
-) ([]int64, error) {
+// lockColumnTaskIDs locks the tasks of one status column and returns their
+// IDs in display order. A column holds the tasks of all the board's members.
+func lockColumnTaskIDs(ctx context.Context, tx *sql.Tx, statusID int64) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id
 		FROM tasks
-		WHERE board_id = $1 AND status = $2
+		WHERE status_id = $1
 		ORDER BY position ASC, id ASC
 		FOR UPDATE
-	`, boardID, status)
+	`, statusID)
 	if err != nil {
-		return nil, fmt.Errorf("lock tasks of board %d column %q: %w", boardID, status, err)
+		return nil, fmt.Errorf("lock tasks of status %d: %w", statusID, err)
 	}
 	defer rows.Close()
 
@@ -1435,32 +1259,26 @@ func lockColumnTaskIDs(
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan task ID of board %d column %q: %w", boardID, status, err)
+			return nil, fmt.Errorf("scan task ID of status %d: %w", statusID, err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate tasks of board %d column %q: %w", boardID, status, err)
+		return nil, fmt.Errorf("iterate tasks of status %d: %w", statusID, err)
 	}
 	return ids, nil
 }
 
 // setColumnOrder sets the positions of a column's tasks to their indexes in
 // taskIDs, in a single statement.
-func setColumnOrder(
-	ctx context.Context,
-	tx *sql.Tx,
-	boardID int64,
-	status string,
-	taskIDs []int64,
-) error {
+func setColumnOrder(ctx context.Context, tx *sql.Tx, statusID int64, taskIDs []int64) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE tasks AS t
 		SET position = ordered.ordinality - 1
 		FROM unnest($1::bigint[]) WITH ORDINALITY AS ordered(id, ordinality)
-		WHERE t.id = ordered.id AND t.board_id = $2 AND t.status = $3
-	`, taskIDs, boardID, status); err != nil {
-		return fmt.Errorf("update positions of board %d column %q: %w", boardID, status, err)
+		WHERE t.id = ordered.id AND t.status_id = $2
+	`, taskIDs, statusID); err != nil {
+		return fmt.Errorf("update positions of status %d: %w", statusID, err)
 	}
 	return nil
 }

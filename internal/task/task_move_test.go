@@ -26,7 +26,7 @@ func (s *moveRecordingStorage) MoveTaskForAdminContext(ctx context.Context, acto
 }
 
 func TestServiceMoveRejectsInvalidMovesBeforeStorage(t *testing.T) {
-	valid := TaskMove{BoardID: 1, TaskID: 10, Status: StatusPending, TaskIDs: []int64{10, 11}}
+	valid := TaskMove{BoardID: 1, TaskID: 10, StatusID: 3, TaskIDs: []int64{10, 11}}
 
 	tests := []struct {
 		name   string
@@ -34,7 +34,7 @@ func TestServiceMoveRejectsInvalidMovesBeforeStorage(t *testing.T) {
 	}{
 		{name: "invalid board ID", modify: func(m *TaskMove) { m.BoardID = 0 }},
 		{name: "invalid task ID", modify: func(m *TaskMove) { m.TaskID = 0 }},
-		{name: "invalid status", modify: func(m *TaskMove) { m.Status = "archived" }},
+		{name: "missing status", modify: func(m *TaskMove) { m.StatusID = 0 }},
 		{name: "task missing from order", modify: func(m *TaskMove) { m.TaskIDs = []int64{11} }},
 		{name: "duplicate task ID", modify: func(m *TaskMove) { m.TaskIDs = []int64{10, 10} }},
 		{name: "non-positive task ID in order", modify: func(m *TaskMove) { m.TaskIDs = []int64{10, -1} }},
@@ -69,7 +69,7 @@ func TestServiceMoveRejectsInvalidMovesBeforeStorage(t *testing.T) {
 func TestServiceMoveRoutesToStorageAndWrapsErrors(t *testing.T) {
 	storage := &moveRecordingStorage{err: ErrOrderConflict}
 	service := NewService("Test API", storage)
-	move := TaskMove{BoardID: 1, TaskID: 10, Status: StatusCompleted, TaskIDs: []int64{10}}
+	move := TaskMove{BoardID: 1, TaskID: 10, StatusID: 5, TaskIDs: []int64{10}}
 
 	if err := service.MoveUserBoardTask(context.Background(), uuid.New(), move); !errors.Is(err, ErrOrderConflict) {
 		t.Fatalf("user move error = %v, want %v", err, ErrOrderConflict)
@@ -97,7 +97,7 @@ func TestServiceMoveRoutesToStorageAndWrapsErrors(t *testing.T) {
 
 func TestServiceMoveRequiresMoveStorage(t *testing.T) {
 	service := NewService("Test API", struct{ Storage }{})
-	move := TaskMove{BoardID: 1, TaskID: 10, Status: StatusPending, TaskIDs: []int64{10}}
+	move := TaskMove{BoardID: 1, TaskID: 10, StatusID: 3, TaskIDs: []int64{10}}
 
 	if err := service.MoveUserBoardTask(context.Background(), uuid.New(), move); err == nil {
 		t.Fatal("expected an error when storage does not support moves")
