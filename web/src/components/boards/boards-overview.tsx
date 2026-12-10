@@ -7,6 +7,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faChevronLeft,
   faChevronRight,
+  faFolderOpen,
   faPen,
   faTrashCan,
   faXmark,
@@ -21,6 +22,7 @@ type BoardItem = {
   created_at: string;
   updated_at: string;
   task_count: number;
+  project: { id: number; name: string } | null;
 };
 
 function BoardIcon({ variant }: { variant: number }) {
@@ -425,6 +427,17 @@ export default function BoardsOverview({
                     </span>
                   )}
                 </div>
+
+                {board.project && (
+                  <Link
+                    className="board-project-badge"
+                    href={`/projects/${board.project.id}`}
+                    title={`Project: ${board.project.name}`}
+                  >
+                    <FontAwesomeIcon icon={faFolderOpen} />
+                    {board.project.name}
+                  </Link>
+                )}
 
                 <div className="board-card-bottom">
                   <div className="board-task-count">

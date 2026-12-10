@@ -39,9 +39,10 @@ func (s *PostgresStorage) ListBoardsPageContext(
 		if err == nil {
 			boards, err = s.listBoardsContext(ctx, `
 				SELECT b.id, b.user_id, b.name, b.is_default, '' AS role,
-				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
 				       b.created_at, b.updated_at
 				FROM boards b
+                LEFT JOIN projects pr ON pr.id = b.project_id
 				ORDER BY b.created_at DESC, b.id DESC
 				LIMIT $1 OFFSET $2
 			`, limit, offset)
@@ -55,9 +56,10 @@ func (s *PostgresStorage) ListBoardsPageContext(
 				-- As in ListBoardsForUserContext, a board is the default only
 				-- for its owner.
 				SELECT b.id, b.user_id, b.name, b.is_default AND b.user_id = $1, m.role,
-				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
 				       b.created_at, b.updated_at
 				FROM boards b
+                LEFT JOIN projects pr ON pr.id = b.project_id
 				JOIN board_members m ON m.board_id = b.id AND m.user_id = $1
 				ORDER BY b.created_at DESC, b.id DESC
 				LIMIT $2 OFFSET $3
@@ -85,7 +87,8 @@ func (s *PostgresStorage) RenameBoardContext(
 		if err := lockBoardAsOwner(ctx, tx, boardID, actor); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, `
+		var err error
+		board, err = scanBoard(tx.QueryRowContext(ctx, `
 			UPDATE boards AS b
 			SET name = $2, updated_at = NOW()
 			WHERE b.id = $1
@@ -93,17 +96,10 @@ func (s *PostgresStorage) RenameBoardContext(
 			          COALESCE((SELECT m.role FROM board_members m
 			                    WHERE m.board_id = b.id AND m.user_id = $3), ''),
 			          (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+			          b.project_id, (SELECT pr.name FROM projects pr WHERE pr.id = b.project_id),
 			          b.created_at, b.updated_at
-		`, boardID, name, actor.ID).Scan(
-			&board.ID,
-			&board.UserID,
-			&board.Name,
-			&board.IsDefault,
-			&board.Role,
-			&board.TaskCount,
-			&board.CreatedAt,
-			&board.UpdatedAt,
-		); err != nil {
+		`, boardID, name, actor.ID))
+		if err != nil {
 			return fmt.Errorf("rename board %d: %w", boardID, err)
 		}
 		return insertOutboxEvent(ctx, tx, "board", boardID, boardUpdatedEvent, map[string]any{

@@ -80,11 +80,19 @@ type reorderBoardTasksRequest struct {
 type boardResponse struct {
 	ID        int64     `json:"id"`
 	Name      string    `json:"name"`
+	OwnerID   uuid.UUID `json:"owner_id"`
 	IsDefault bool      `json:"is_default"`
 	Role      string    `json:"role"`
 	TaskCount int       `json:"task_count"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	// Project is the project the board belongs to, or null.
+	Project   *projectRefResponse `json:"project"`
+	CreatedAt time.Time           `json:"created_at"`
+	UpdatedAt time.Time           `json:"updated_at"`
+}
+
+type projectRefResponse struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 type boardListResponse struct {
@@ -154,6 +162,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	}
 	if boardService, ok := service.(BoardManagementService); ok {
 		h.registerBoardRoutes(mux, identityHandler, boardService)
+	}
+	if projectService, ok := service.(ProjectService); ok {
+		h.registerProjectRoutes(mux, identityHandler, projectService)
 	}
 	if labelService, ok := service.(LabelService); ok {
 		h.registerLabelRoutes(mux, identityHandler, labelService)
@@ -422,9 +433,13 @@ func newBoardResponse(board *task.Board) boardResponse {
 	if role == "" {
 		role = boardAdminRole
 	}
+	var project *projectRefResponse
+	if board.Project != nil {
+		project = &projectRefResponse{ID: board.Project.ID, Name: board.Project.Name}
+	}
 	return boardResponse{
-		ID: board.ID, Name: board.Name, IsDefault: board.IsDefault,
-		Role: role, TaskCount: board.TaskCount,
+		ID: board.ID, Name: board.Name, OwnerID: board.UserID, IsDefault: board.IsDefault,
+		Role: role, TaskCount: board.TaskCount, Project: project,
 		CreatedAt: board.CreatedAt, UpdatedAt: board.UpdatedAt,
 	}
 }

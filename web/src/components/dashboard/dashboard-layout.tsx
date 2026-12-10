@@ -9,7 +9,7 @@ type DashboardUser = {
 
 type DashboardLayoutProps = {
   user: DashboardUser;
-  activeNav: "overview" | "boards" | "tasks";
+  activeNav: "overview" | "projects" | "boards" | "tasks";
   breadcrumb: string;
   taskCount?: number;
   children: ReactNode;
@@ -18,6 +18,7 @@ type DashboardLayoutProps = {
 function Icon({ name }: { name: string }) {
   const paths: Record<string, string> = {
     grid: "M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z",
+    folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
     tasks: "M9 5h11 M9 12h11 M9 19h11 M4 5h.01 M4 12h.01 M4 19h.01",
   };
 
@@ -56,6 +57,11 @@ export default function DashboardLayout({
           <Link className={`nav-item ${activeNav === "overview" ? "active" : ""}`} href="/">
             <Icon name="grid" />
             Overview
+          </Link>
+
+          <Link className={`nav-item ${activeNav === "projects" ? "active" : ""}`} href="/projects">
+            <Icon name="folder" />
+            Projects
           </Link>
 
           <Link className={`nav-item ${activeNav === "boards" ? "active" : ""}`} href="/boards">

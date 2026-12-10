@@ -219,9 +219,10 @@ func (s *PostgresStorage) ListBoardsForUserContext(
                 -- A board is the default only for its owner: a shared default
                 -- board is an ordinary board to its other members.
                 SELECT b.id, b.user_id, b.name, b.is_default AND b.user_id = $1, m.role,
-                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
                        b.created_at, b.updated_at
                 FROM boards b
+                LEFT JOIN projects pr ON pr.id = b.project_id
                 JOIN board_members m ON m.board_id = b.id AND m.user_id = $1
                 ORDER BY b.created_at DESC, b.id DESC
         `, userID)
@@ -230,11 +231,40 @@ func (s *PostgresStorage) ListBoardsForUserContext(
 func (s *PostgresStorage) ListBoardsForAdminContext(ctx context.Context) ([]task.Board, error) {
 	return s.listBoardsContext(ctx, `
                 SELECT b.id, b.user_id, b.name, b.is_default, '' AS role,
-                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
                        b.created_at, b.updated_at
                 FROM boards b
+                LEFT JOIN projects pr ON pr.id = b.project_id
                 ORDER BY b.created_at DESC, b.id DESC
         `)
+}
+
+// scanBoard reads a board selected as id, user_id, name, is_default, role,
+// task count, project ID, project name, created_at, updated_at.
+func scanBoard(row rowScanner) (task.Board, error) {
+	var (
+		board       task.Board
+		projectID   sql.NullInt64
+		projectName sql.NullString
+	)
+	if err := row.Scan(
+		&board.ID,
+		&board.UserID,
+		&board.Name,
+		&board.IsDefault,
+		&board.Role,
+		&board.TaskCount,
+		&projectID,
+		&projectName,
+		&board.CreatedAt,
+		&board.UpdatedAt,
+	); err != nil {
+		return task.Board{}, err
+	}
+	if projectID.Valid {
+		board.Project = &task.ProjectRef{ID: projectID.Int64, Name: projectName.String}
+	}
+	return board, nil
 }
 
 func (s *PostgresStorage) listBoardsContext(
@@ -254,17 +284,8 @@ func (s *PostgresStorage) listBoardsContext(
 
 	boards := make([]task.Board, 0)
 	for rows.Next() {
-		var board task.Board
-		if err := rows.Scan(
-			&board.ID,
-			&board.UserID,
-			&board.Name,
-			&board.IsDefault,
-			&board.Role,
-			&board.TaskCount,
-			&board.CreatedAt,
-			&board.UpdatedAt,
-		); err != nil {
+		board, err := scanBoard(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan board from PostgreSQL: %w", err)
 		}
 		boards = append(boards, board)

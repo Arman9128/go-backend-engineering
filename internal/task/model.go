@@ -46,6 +46,9 @@ const (
 	PriorityLowest  = "lowest"
 )
 
+// Priorities lists the priorities from most to least urgent.
+var Priorities = []string{PriorityHighest, PriorityHigh, PriorityMedium, PriorityLow, PriorityLowest}
+
 // DefaultPriority is the priority of a task created without one.
 const DefaultPriority = PriorityMedium
 
@@ -152,6 +155,8 @@ type Board struct {
 	// was listed for an administrator who is not a member.
 	Role      string
 	TaskCount int
+	// Project is the project the board belongs to, or nil.
+	Project   *ProjectRef
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

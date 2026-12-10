@@ -125,6 +125,13 @@ The following functionality has already been implemented in the repository.
 - Member management API: `GET /boards/{id}/members`, `POST /boards/{id}/members` (`{email, role}`), `PATCH /boards/{id}/members/{userId}` (`{role}`) and `DELETE /boards/{id}/members/{userId}`. Only the owner or an administrator manages members; any member may leave a board.
 - A viewer's write attempt returns `403 Forbidden`; a board the user is not a member of returns `404 Not Found`, so its existence is not revealed.
 
+### Projects
+
+- A project groups boards: `GET`/`POST /projects`, `GET`/`PATCH`/`DELETE /projects/{id}` (`{name, description}`), and `PUT /boards/{id}/project` with `{"project_id": N}` or `{"project_id": null}` to move a board in or out.
+- Board responses carry `owner_id` and `project {id, name}` (or `null`).
+- Project analytics: `GET /projects/{id}/analytics` returns totals (open, done, overdue, due within 7 days, open and unassigned), open tasks by priority, progress by board, the top 10 assignees by open tasks, and tasks created per week over the last 8 weeks.
+- Web UI: `/projects` lists and creates projects; `/projects/{id}` shows the analytics and the project's boards, and lets the manager edit or delete the project and add or remove boards. Board cards link to their project.
+
 ### Dynamic Workflow
 
 - Every board has its own workflow: the columns are rows in `board_statuses` (name, color, position, initial flag), not constants in the code.
@@ -377,9 +384,9 @@ Status: IN PROGRESS
 - [x] Comments.
 - [x] Due dates.
 - [x] Labels (board labels replace free-form tags).
-- [ ] Project management.
-- [ ] Project-level task organization.
-- [ ] Project analytics.
+- [x] Project management.
+- [x] Project-level task organization (boards grouped into projects).
+- [x] Project analytics.
 - [ ] Background job monitoring dashboard.
 
 ### Phase 8 — Testing and Product Hardening
@@ -583,6 +590,14 @@ Migration 020 creates `task_comments`, deleted with their task; a deleted author
 - **Permissions.** Board members and admins read comments. Owners, editors and admins add them; viewers only read. Only the author edits a comment. The author, the board owner or an admin deletes it.
 - **Events.** Every change emits one `task.comments_changed` event with `change` (`added`, `updated`, `deleted`), `comment_id` and the new `comment_count`, delivered to the board's members. Comments are not written to the task activity log.
 - **Live updates.** Clients apply `comment_count` to the task and tell an open popup to reload its comments. Comment events are ordered among themselves, apart from the task's other events, because `task.updated` does not carry the count.
+
+### Projects
+
+Migration 022 creates `projects` (name unique per owner regardless of case, description up to 1000 characters) and adds `boards.project_id`. The foreign key `(project_id, user_id)` references `projects (id, owner_id)`, so the database itself only lets a board join a project of the board's owner; `ON DELETE SET NULL (project_id)` keeps the boards when their project is deleted.
+
+- **Permissions.** Any user creates projects. The owner or an admin edits and deletes a project and moves the owner's boards in and out of it; a board belongs to at most one project.
+- **Visibility.** A project is visible to its owner, admins and members of any of its boards. Each viewer sees, counts and analyses only the boards they can open; anyone else gets `404`.
+- **Analytics.** Computed in one read-only `REPEATABLE READ` transaction, so all figures come from the same snapshot. A task is done in its board's last column. Overdue and due-soon tasks are open tasks, compared with the database's `CURRENT_DATE`; weeks start on Monday.
 
 ## Progress Tracking
 

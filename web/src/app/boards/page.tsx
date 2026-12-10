@@ -22,6 +22,7 @@ type BoardItem = {
   created_at: string;
   updated_at: string;
   task_count: number;
+  project: { id: number; name: string } | null;
 };
 
 type BoardPageResponse = {
