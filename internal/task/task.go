@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,11 @@ type BoardStorage interface {
 type TaskOrderingStorage interface {
 	ReorderTasksForUserContext(ctx context.Context, userID uuid.UUID, boardID int64, status string, taskIDs []int64) error
 	ReorderTasksForAdminContext(ctx context.Context, boardID int64, status string, taskIDs []int64) error
+}
+
+type TaskMoveStorage interface {
+	MoveTaskForUserContext(ctx context.Context, userID uuid.UUID, move TaskMove) error
+	MoveTaskForAdminContext(ctx context.Context, actorID uuid.UUID, move TaskMove) error
 }
 
 type TaskMutationStorage interface {
@@ -514,6 +520,67 @@ func (s *Service) ReorderAnyBoardTasks(
 
 	if err := storage.ReorderTasksForAdminContext(ctx, boardID, status, taskIDs); err != nil {
 		return fmt.Errorf("reorder tasks for board %d: %w", boardID, err)
+	}
+	return nil
+}
+
+func validateTaskMove(move TaskMove) error {
+	if move.TaskID <= 0 {
+		return fmt.Errorf("move task: invalid task ID: %w", ErrInvalidMove)
+	}
+	if err := validateTaskOrder(move.BoardID, move.Status, move.TaskIDs); err != nil {
+		return fmt.Errorf("move task: %v: %w", err, ErrInvalidMove)
+	}
+	if !slices.Contains(move.TaskIDs, move.TaskID) {
+		return fmt.Errorf("move task: task %d is missing from the column order: %w", move.TaskID, ErrInvalidMove)
+	}
+	return nil
+}
+
+// MoveUserBoardTask moves one of the user's tasks between or within the
+// status columns of the user's board.
+func (s *Service) MoveUserBoardTask(ctx context.Context, userID uuid.UUID, move TaskMove) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if userID == uuid.Nil {
+		return fmt.Errorf("move user task: invalid user ID")
+	}
+	if err := validateTaskMove(move); err != nil {
+		return err
+	}
+
+	storage, ok := s.storage.(TaskMoveStorage)
+	if !ok {
+		return fmt.Errorf("move user task: storage does not support task moves")
+	}
+
+	if err := storage.MoveTaskForUserContext(ctx, userID, move); err != nil {
+		return fmt.Errorf("move task %d on board %d: %w", move.TaskID, move.BoardID, err)
+	}
+	return nil
+}
+
+// MoveAnyBoardTask moves a task on any board; actorID is the administrator
+// recorded in the task's activity history.
+func (s *Service) MoveAnyBoardTask(ctx context.Context, actorID uuid.UUID, move TaskMove) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if actorID == uuid.Nil {
+		return fmt.Errorf("move task: invalid actor ID")
+	}
+	if err := validateTaskMove(move); err != nil {
+		return err
+	}
+
+	storage, ok := s.storage.(TaskMoveStorage)
+	if !ok {
+		return fmt.Errorf("move task: storage does not support task moves")
+	}
+
+	if err := storage.MoveTaskForAdminContext(ctx, actorID, move); err != nil {
+		return fmt.Errorf("move task %d on board %d: %w", move.TaskID, move.BoardID, err)
 	}
 	return nil
 }

@@ -293,7 +293,7 @@ func TestWebSocketHubRejectsInvalidUsers(t *testing.T) {
 }
 
 func TestWebSocketHubBroadcastsTaskMutationsOnlyToOwner(t *testing.T) {
-	for _, eventType := range []string{"task.updated", "task.deleted"} {
+	for _, eventType := range []string{"task.updated", "task.deleted", "task.moved"} {
 		t.Run(eventType, func(t *testing.T) {
 			hub := NewWebSocketHub()
 			ownerID := uuid.New()
@@ -310,14 +310,24 @@ func TestWebSocketHubBroadcastsTaskMutationsOnlyToOwner(t *testing.T) {
 			defer hub.Unregister(other)
 
 			var payload []byte
-			if eventType == "task.updated" {
+			switch eventType {
+			case "task.updated":
 				payload, err = json.Marshal(taskUpdatedPayload{
 					ID:          42,
 					UserID:      &ownerID,
 					Name:        "updated-task",
 					Description: "Updated description",
 				})
-			} else {
+			case "task.moved":
+				payload, err = json.Marshal(taskMovedPayload{
+					ID:        42,
+					UserID:    &ownerID,
+					BoardID:   7,
+					OldStatus: "pending",
+					NewStatus: "processing",
+					TaskIDs:   []int64{41, 42},
+				})
+			default:
 				payload, err = json.Marshal(taskDeletedPayload{
 					ID:     42,
 					UserID: &ownerID,
@@ -352,7 +362,7 @@ func TestWebSocketHubBroadcastsTaskMutationsOnlyToOwner(t *testing.T) {
 }
 
 func TestWebSocketHubAdminReceivesUnownedTaskMutationEvents(t *testing.T) {
-	for _, eventType := range []string{"task.updated", "task.deleted"} {
+	for _, eventType := range []string{"task.updated", "task.deleted", "task.moved"} {
 		t.Run(eventType, func(t *testing.T) {
 			hub := NewWebSocketHub()
 			admin, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleAdmin})
@@ -362,9 +372,12 @@ func TestWebSocketHubAdminReceivesUnownedTaskMutationEvents(t *testing.T) {
 			defer hub.Unregister(admin)
 
 			var payload []byte
-			if eventType == "task.updated" {
+			switch eventType {
+			case "task.updated":
 				payload = []byte(`{"id":99,"user_id":null,"name":"internal-task","description":"Updated"}`)
-			} else {
+			case "task.moved":
+				payload = []byte(`{"id":99,"user_id":null,"board_id":3,"old_status":"pending","new_status":"completed","task_ids":[99]}`)
+			default:
 				payload = []byte(`{"id":99,"user_id":null}`)
 			}
 
@@ -394,6 +407,12 @@ func TestWebSocketHubRejectsInvalidTaskMutationPayloads(t *testing.T) {
 		{"deleted invalid ID", "task.deleted", `{"id":0}`},
 		{"deleted nil owner UUID", "task.deleted", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000"}`},
 		{"deleted invalid JSON", "task.deleted", `{`},
+		{"moved invalid ID", "task.moved", `{"id":0,"board_id":1,"old_status":"pending","new_status":"completed","task_ids":[0]}`},
+		{"moved invalid board", "task.moved", `{"id":1,"board_id":0,"old_status":"pending","new_status":"completed","task_ids":[1]}`},
+		{"moved invalid status", "task.moved", `{"id":1,"board_id":1,"old_status":"pending","new_status":"archived","task_ids":[1]}`},
+		{"moved task missing from order", "task.moved", `{"id":1,"board_id":1,"old_status":"pending","new_status":"completed","task_ids":[2]}`},
+		{"moved nil owner UUID", "task.moved", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000","board_id":1,"old_status":"pending","new_status":"completed","task_ids":[1]}`},
+		{"moved invalid JSON", "task.moved", `{`},
 	}
 
 	hub := NewWebSocketHub()

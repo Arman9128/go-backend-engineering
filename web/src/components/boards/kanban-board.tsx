@@ -222,29 +222,10 @@ export default function KanbanBoard({
     setMovingTaskIds((current) => [...current, taskId]);
 
     try {
-      if (task.status !== status) {
-        const statusResponse = await fetch(`/api/tasks/${taskId}/status`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status }),
-        });
-
-        if (statusResponse.status === 401) {
-          router.push("/login");
-          return;
-        }
-
-        if (!statusResponse.ok) {
-          const data = (await statusResponse.json().catch(() => null)) as
-            | { error?: string }
-            | null;
-
-          throw new Error(data?.error || "Unable to update task status");
-        }
-      }
-
-      const orderResponse = await fetch(
-        `/api/boards/${board.id}/tasks/order`,
+      // One request moves the task and saves the destination order
+      // atomically: the server applies both or neither.
+      const moveResponse = await fetch(
+        `/api/boards/${board.id}/tasks/${taskId}/move`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -255,17 +236,25 @@ export default function KanbanBoard({
         },
       );
 
-      if (orderResponse.status === 401) {
+      if (moveResponse.status === 401) {
         router.push("/login");
         return;
       }
 
-      if (!orderResponse.ok) {
-        const data = (await orderResponse.json().catch(() => null)) as
+      if (moveResponse.status === 409) {
+        throw new Error(
+          "The board was changed elsewhere. It has been reloaded; try the move again.",
+        );
+      }
+
+      if (!moveResponse.ok) {
+        const data = (await moveResponse.json().catch(() => null)) as
           | { error?: string }
           | null;
 
-        throw new Error(data?.error || "Unable to save task order");
+        throw new Error(
+          data?.error || `Unable to move task (HTTP ${moveResponse.status})`,
+        );
       }
 
       setTasks((current) =>

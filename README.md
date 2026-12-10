@@ -114,6 +114,21 @@ The following functionality has already been implemented in the repository.
 - Paginated board task retrieval.
 - Board access checks: users can access their own boards, while administrators can list and access all boards.
 
+### Kanban and Task Ordering
+
+- Kanban board page with one column per task status.
+- Drag and drop between columns and within a column.
+- Persistent task positions per board and status column.
+- Atomic task move: `PATCH /boards/{id}/tasks/{taskId}/move` changes the status, saves the destination column order, closes the gap in the source column, and records the `task.moved` Outbox event and the activity entry in one transaction.
+- Concurrent moves on a board are serialized by a board row lock; a move built from an outdated view of the column is rejected with `409 Conflict` and changes nothing.
+
+### Activity History
+
+- Task activity records for creation, field edits, status changes, moves, and deletion.
+- Each record stores the acting user, a timestamp, and the change details.
+- Paginated activity API (`GET /tasks/{id}/activity`) with owner and administrator access checks.
+- Activity history view in the dashboard.
+
 ### Distributed Processing
 
 - Redis Streams and consumer groups.
@@ -143,7 +158,7 @@ The following functionality has already been implemented in the repository.
 - WebSocket connections.
 - Authenticated WebSocket clients.
 - Origin validation.
-- Real-time task status notifications.
+- Real-time task notifications: `task.created`, `task.updated`, `task.status_changed`, `task.moved`, and `task.deleted`.
 - Owner-based event delivery.
 - Slow-client handling.
 
@@ -155,6 +170,8 @@ The following functionality has already been implemented in the repository.
 - Task listing and creation.
 - Board selection in the dashboard.
 - Board creation from the dashboard.
+- Boards page listing boards with their task counts.
+- Pagination controls for the dashboard task list.
 - Task creation in the currently selected board.
 - Next.js API proxy routes for boards and board tasks.
 - Live connection status.
@@ -167,6 +184,8 @@ The following functionality has already been implemented in the repository.
 - Integration tests.
 - End-to-end task processing tests.
 - PostgreSQL and Redis integration testing.
+- Transaction rollback tests that force Outbox insert failures.
+- Concurrency test for simultaneous task moves on one board.
 - Go race detector.
 - `go vet` static analysis.
 
@@ -209,7 +228,7 @@ Status: IN PROGRESS
 - [x] Add and edit task descriptions.
 - [x] Delete tasks with appropriate authorization.
 - [x] Implement server-side task pagination (`limit`, `offset`, and `total`).
-- [ ] Implement frontend pagination controls and page navigation.
+- [x] Implement frontend pagination controls and page navigation.
 - [ ] Preserve correct task counts and pagination after modifications.
 - [ ] Add integration and frontend tests.
 
@@ -224,7 +243,7 @@ Introduce the board concept as the foundation for dynamic task workflows.
 - [x] Implement board creation and retrieval APIs.
 - [x] Implement initial board ownership and access checks for users and administrators.
 - [x] Support multiple boards and default boards for users.
-- [ ] Add a dedicated frontend page listing boards and task counts.
+- [x] Add a dedicated frontend page listing boards and task counts.
 - [ ] Implement shared board membership and participant access.
 - [ ] Ensure the model can be extended to projects and organizations.
 
@@ -254,18 +273,20 @@ The workflow must remain configurable. Adding a new status must not require chan
 
 ### Phase 4 — Kanban Board and Drag & Drop
 
-Status: PLANNED
+Status: IN PROGRESS
+
+The Kanban board works with the fixed task statuses. Dynamic columns depend on Phase 3.
 
 - [ ] Implement a dynamic Kanban board interface.
 - [ ] Render columns from backend workflow configuration.
-- [ ] Display tasks inside their current status columns.
-- [ ] Move tasks between columns using drag and drop.
-- [ ] Reorder tasks within a column.
+- [x] Display tasks inside their current status columns.
+- [x] Move tasks between columns using drag and drop.
+- [x] Reorder tasks within a column.
 - [ ] Reorder columns using drag and drop.
-- [ ] Persist task positions.
-- [ ] Validate moves and permissions on the backend.
-- [ ] Handle concurrent task movement safely.
-- [ ] Support loading tasks by column with pagination.
+- [x] Persist task positions.
+- [x] Validate moves and permissions on the backend.
+- [x] Handle concurrent task movement safely.
+- [ ] Support loading tasks by column with pagination. Reordering is currently limited to boards with at most 100 tasks.
 
 ### Phase 5 — Real-time Collaboration
 
@@ -288,7 +309,7 @@ Planned event types include:
 
 Requirements:
 
-- [ ] Broadcast task creation, editing, deletion, and movement.
+- [x] Broadcast task creation, editing, deletion, and movement.
 - [ ] Broadcast workflow changes.
 - [ ] Synchronize connected clients without manual page refresh.
 - [ ] Validate event access and user permissions.
@@ -302,15 +323,15 @@ Architectural requirement: PostgreSQL remains the source of truth. Persistent st
 
 ### Phase 6 — Activity History
 
-Status: PLANNED
+Status: IN PROGRESS
 
-- [ ] Record task creation and deletion.
-- [ ] Record task field changes.
-- [ ] Record status and position changes.
+- [x] Record task creation and deletion.
+- [x] Record task field changes.
+- [x] Record status and position changes.
 - [ ] Record workflow configuration changes.
-- [ ] Associate each activity with the responsible user.
-- [ ] Store timestamps and relevant change details.
-- [ ] Provide an activity history interface.
+- [x] Associate each activity with the responsible user.
+- [x] Store timestamps and relevant change details.
+- [x] Provide an activity history interface.
 - [ ] Define access and retention rules.
 
 ### Phase 7 — Extended Project Management
@@ -415,6 +436,20 @@ The following principles guide implementation decisions throughout the project.
 8. **Concurrency must be tested.** Shared state and concurrent operations must be validated with appropriate tests and the race detector.
 9. **Changes must be incremental.** Existing functionality and architectural guarantees must be preserved when adding new capabilities.
 10. **Implementation must be verifiable.** Features are marked as complete only after appropriate tests and validation.
+
+## Architectural Decisions
+
+### Atomic task moves
+
+A Kanban move used to be two requests: a status update followed by a column reorder. If the second request failed, the task kept its new status but not its new order. A move is now a single request and a single transaction:
+
+1. Lock the board row (`SELECT … FOR UPDATE`). All moves on a board are serialized, and the lock also checks board ownership.
+2. Lock the task row and confirm that it belongs to the board.
+3. Lock the destination column and compare its tasks with the `task_ids` sent by the client. A mismatch means the client's view is outdated: the request fails with `409 Conflict` and nothing changes.
+4. Update the status, write all destination positions with one `UPDATE … FROM unnest(…)` statement, and renumber the source column.
+5. Insert the `task.moved` Outbox event and the `moved` activity entry.
+
+Moving a task to the position it already has is a no-op and produces no event. The older `PATCH /boards/{id}/tasks/order` endpoint is kept for compatibility; it does not publish events, and the frontend no longer uses it.
 
 ## Progress Tracking
 

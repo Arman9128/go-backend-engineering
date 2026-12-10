@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,15 @@ type taskStatusChangedPayload struct {
 	UserID    *uuid.UUID `json:"user_id"`
 	OldStatus string     `json:"old_status"`
 	NewStatus string     `json:"new_status"`
+}
+
+type taskMovedPayload struct {
+	ID        int64      `json:"id"`
+	UserID    *uuid.UUID `json:"user_id"`
+	BoardID   int64      `json:"board_id"`
+	OldStatus string     `json:"old_status"`
+	NewStatus string     `json:"new_status"`
+	TaskIDs   []int64    `json:"task_ids"`
 }
 
 type taskCreatedPayload struct {
@@ -123,6 +133,21 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast status notification: incomplete task status payload")
 		}
 		userID = status.UserID
+
+	case "task.moved":
+		var moved taskMovedPayload
+		if err := json.Unmarshal(payload, &moved); err != nil {
+			return fmt.Errorf("decode task moved notification: %w", err)
+		}
+		if moved.ID <= 0 ||
+			moved.BoardID <= 0 ||
+			(moved.UserID != nil && *moved.UserID == uuid.Nil) ||
+			!task.IsValidStatus(moved.OldStatus) ||
+			!task.IsValidStatus(moved.NewStatus) ||
+			!slices.Contains(moved.TaskIDs, moved.ID) {
+			return fmt.Errorf("broadcast task moved notification: incomplete or invalid payload")
+		}
+		userID = moved.UserID
 
 	case "task.created":
 		var created taskCreatedPayload

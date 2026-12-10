@@ -1,0 +1,497 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/Arman9128/go-backend-engineering/internal/config"
+	"github.com/Arman9128/go-backend-engineering/internal/database"
+	"github.com/Arman9128/go-backend-engineering/internal/task"
+)
+
+type moveTestBoard struct {
+	db      *sql.DB
+	storage *PostgresStorage
+	userID  uuid.UUID
+	board   task.Board
+	pending []*task.Task
+}
+
+// newMoveTestBoard creates a user, a board and three pending tasks on it.
+func newMoveTestBoard(t *testing.T) *moveTestBoard {
+	t.Helper()
+
+	db := newPostgresTestDB(t)
+	ctx := context.Background()
+	storage := NewPostgresStorage(db)
+	userID := uuid.New()
+
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO users (id, email, name)
+		VALUES ($1, $2, $3)
+	`, userID, fmt.Sprintf("move-%s@example.com", userID), "Move Test"); err != nil {
+		t.Fatalf("create test user: %v", err)
+	}
+
+	board, err := storage.CreateBoardForUserContext(ctx, userID, "Move test board")
+	if err != nil {
+		t.Fatalf("create test board: %v", err)
+	}
+
+	pending := make([]*task.Task, 3)
+	for i := range pending {
+		pending[i] = &task.Task{
+			UserID:  &userID,
+			BoardID: &board.ID,
+			Name:    fmt.Sprintf("move-task-%d", i),
+			Status:  task.StatusPending,
+		}
+		if err := storage.SaveForUserContext(ctx, pending[i]); err != nil {
+			t.Fatalf("save task %d: %v", i, err)
+		}
+	}
+
+	return &moveTestBoard{db: db, storage: storage, userID: userID, board: board, pending: pending}
+}
+
+// column returns the IDs of a status column in display order and fails if
+// the positions are not 0..n-1.
+func (b *moveTestBoard) column(t *testing.T, status string) []int64 {
+	t.Helper()
+
+	rows, err := b.db.QueryContext(context.Background(), `
+		SELECT id, position
+		FROM tasks
+		WHERE board_id = $1 AND status = $2
+		ORDER BY position ASC, id ASC
+	`, b.board.ID, status)
+	if err != nil {
+		t.Fatalf("query column %q: %v", status, err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id, position int64
+		if err := rows.Scan(&id, &position); err != nil {
+			t.Fatalf("scan column %q: %v", status, err)
+		}
+		if position != int64(len(ids)) {
+			t.Errorf("column %q: task %d position = %d, want %d", status, id, position, len(ids))
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate column %q: %v", status, err)
+	}
+	return ids
+}
+
+func (b *moveTestBoard) countMoves(t *testing.T, taskID int64) (events, activities int) {
+	t.Helper()
+
+	ctx := context.Background()
+	if err := b.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM outbox_events
+		WHERE aggregate_id = $1 AND event_type = 'task.moved'
+	`, taskID).Scan(&events); err != nil {
+		t.Fatalf("count task.moved events: %v", err)
+	}
+	if err := b.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM task_activity
+		WHERE task_id = $1 AND action = $2
+	`, taskID, task.ActivityMoved).Scan(&activities); err != nil {
+		t.Fatalf("count moved activity: %v", err)
+	}
+	return events, activities
+}
+
+func assertIDs(t *testing.T, name string, got, want []int64) {
+	t.Helper()
+
+	if len(got) != len(want) {
+		t.Fatalf("%s = %v, want %v", name, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	b := newMoveTestBoard(t)
+	ctx := context.Background()
+	first, second, third := b.pending[0], b.pending[1], b.pending[2]
+
+	// Move the first task to the empty processing column.
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+		BoardID: b.board.ID,
+		TaskID:  first.ID,
+		Status:  task.StatusProcessing,
+		TaskIDs: []int64{first.ID},
+	}); err != nil {
+		t.Fatalf("move task to processing: %v", err)
+	}
+	assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{first.ID})
+
+	// Move the third task above it: both rows change in one request.
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+		BoardID: b.board.ID,
+		TaskID:  third.ID,
+		Status:  task.StatusProcessing,
+		TaskIDs: []int64{third.ID, first.ID},
+	}); err != nil {
+		t.Fatalf("move second task to processing: %v", err)
+	}
+	assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{third.ID, first.ID})
+
+	var pendingLeft []int64
+	for _, id := range b.column(t, task.StatusPending) {
+		pendingLeft = append(pendingLeft, id)
+	}
+	if len(pendingLeft) != 1 || pendingLeft[0] != second.ID {
+		t.Fatalf("pending column = %v, want [%d]", pendingLeft, second.ID)
+	}
+
+	var payload []byte
+	if err := b.db.QueryRowContext(ctx, `
+		SELECT payload FROM outbox_events
+		WHERE aggregate_id = $1 AND event_type = 'task.moved'
+	`, third.ID).Scan(&payload); err != nil {
+		t.Fatalf("query task.moved event: %v", err)
+	}
+	var event struct {
+		ID          int64   `json:"id"`
+		UserID      string  `json:"user_id"`
+		BoardID     int64   `json:"board_id"`
+		OldStatus   string  `json:"old_status"`
+		NewStatus   string  `json:"new_status"`
+		NewPosition int64   `json:"new_position"`
+		TaskIDs     []int64 `json:"task_ids"`
+	}
+	if err := json.Unmarshal(payload, &event); err != nil {
+		t.Fatalf("decode task.moved event: %v", err)
+	}
+	if event.ID != third.ID || event.UserID != b.userID.String() || event.BoardID != b.board.ID ||
+		event.OldStatus != task.StatusPending || event.NewStatus != task.StatusProcessing ||
+		event.NewPosition != 0 {
+		t.Errorf("task.moved event = %+v", event)
+	}
+	assertIDs(t, "event task_ids", event.TaskIDs, []int64{third.ID, first.ID})
+
+	activities, _, err := b.storage.ListActivityForUserContext(ctx, b.userID, third.ID, 10, 0)
+	if err != nil {
+		t.Fatalf("list activity: %v", err)
+	}
+	if len(activities) == 0 || activities[0].Action != task.ActivityMoved {
+		t.Fatalf("latest activity = %+v, want %q", activities, task.ActivityMoved)
+	}
+	if activities[0].ActorID == nil || *activities[0].ActorID != b.userID {
+		t.Errorf("moved activity actor = %v, want %s", activities[0].ActorID, b.userID)
+	}
+	if activities[0].Details["old_status"] != task.StatusPending ||
+		activities[0].Details["new_status"] != task.StatusProcessing {
+		t.Errorf("moved activity details = %v", activities[0].Details)
+	}
+}
+
+func TestPostgresStorageMoveTaskWithinColumn(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	b := newMoveTestBoard(t)
+	ctx := context.Background()
+	first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
+
+	initial := b.column(t, task.StatusPending)
+	assertIDs(t, "initial pending column", initial, []int64{first, second, third})
+
+	// Keeping the order is a no-op: no event, no activity.
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+		BoardID: b.board.ID, TaskID: first, Status: task.StatusPending, TaskIDs: initial,
+	}); err != nil {
+		t.Fatalf("no-op move: %v", err)
+	}
+	if events, activities := b.countMoves(t, first); events != 0 || activities != 0 {
+		t.Fatalf("no-op move recorded events=%d activities=%d, want 0", events, activities)
+	}
+
+	reordered := []int64{second, third, first}
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+		BoardID: b.board.ID, TaskID: first, Status: task.StatusPending, TaskIDs: reordered,
+	}); err != nil {
+		t.Fatalf("reorder move: %v", err)
+	}
+	assertIDs(t, "pending column", b.column(t, task.StatusPending), reordered)
+	if events, activities := b.countMoves(t, first); events != 1 || activities != 1 {
+		t.Fatalf("reorder move recorded events=%d activities=%d, want 1", events, activities)
+	}
+}
+
+func TestPostgresStorageMoveTaskRejectsStaleOrderWithoutChanges(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	b := newMoveTestBoard(t)
+	ctx := context.Background()
+	first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
+
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+		BoardID: b.board.ID, TaskID: second, Status: task.StatusProcessing, TaskIDs: []int64{second},
+	}); err != nil {
+		t.Fatalf("prepare processing column: %v", err)
+	}
+
+	stale := []struct {
+		name string
+		move task.TaskMove
+	}{
+		{
+			name: "destination misses a task",
+			move: task.TaskMove{TaskID: first, Status: task.StatusProcessing, TaskIDs: []int64{first}},
+		},
+		{
+			name: "destination has a foreign column task",
+			move: task.TaskMove{TaskID: first, Status: task.StatusProcessing, TaskIDs: []int64{first, second, third}},
+		},
+		{
+			name: "same column misses a task",
+			move: task.TaskMove{TaskID: first, Status: task.StatusPending, TaskIDs: []int64{first}},
+		},
+		{
+			name: "duplicate ID",
+			move: task.TaskMove{TaskID: first, Status: task.StatusProcessing, TaskIDs: []int64{first, first}},
+		},
+	}
+
+	for _, test := range stale {
+		t.Run(test.name, func(t *testing.T) {
+			move := test.move
+			move.BoardID = b.board.ID
+
+			err := b.storage.MoveTaskForUserContext(ctx, b.userID, move)
+			if !errors.Is(err, task.ErrOrderConflict) {
+				t.Fatalf("move error = %v, want %v", err, task.ErrOrderConflict)
+			}
+
+			assertIDs(t, "pending column", b.column(t, task.StatusPending), []int64{first, third})
+			assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{second})
+			if events, activities := b.countMoves(t, first); events != 0 || activities != 0 {
+				t.Fatalf("rejected move recorded events=%d activities=%d, want 0", events, activities)
+			}
+		})
+	}
+}
+
+func TestPostgresStorageMoveTaskRollsBackWhenOutboxInsertFails(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	b := newMoveTestBoard(t)
+	ctx := context.Background()
+	first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
+
+	if _, err := b.db.ExecContext(ctx, `
+		CREATE FUNCTION test_fail_task_moved_outbox()
+		RETURNS trigger AS $$
+		BEGIN
+			IF NEW.event_type = 'task.moved' THEN
+				RAISE EXCEPTION 'forced task.moved outbox failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+
+		CREATE TRIGGER test_fail_task_moved_outbox_trigger
+		BEFORE INSERT ON outbox_events
+		FOR EACH ROW
+		EXECUTE FUNCTION test_fail_task_moved_outbox();
+	`); err != nil {
+		t.Fatalf("create failing outbox trigger: %v", err)
+	}
+
+	err := b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+		BoardID: b.board.ID, TaskID: third, Status: task.StatusCompleted, TaskIDs: []int64{third},
+	})
+	if err == nil {
+		t.Fatal("expected move to fail when the outbox insert fails")
+	}
+
+	// Neither the status nor any position may change.
+	assertIDs(t, "pending column", b.column(t, task.StatusPending), []int64{first, second, third})
+	if completed := b.column(t, task.StatusCompleted); len(completed) != 0 {
+		t.Fatalf("completed column = %v, want empty", completed)
+	}
+	if events, activities := b.countMoves(t, third); events != 0 || activities != 0 {
+		t.Fatalf("failed move recorded events=%d activities=%d, want 0", events, activities)
+	}
+}
+
+func TestPostgresStorageMoveTaskAccessChecks(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	b := newMoveTestBoard(t)
+	ctx := context.Background()
+	taskID := b.pending[0].ID
+
+	otherUser := uuid.New()
+	if _, err := b.db.ExecContext(ctx, `
+		INSERT INTO users (id, email, name)
+		VALUES ($1, $2, $3)
+	`, otherUser, fmt.Sprintf("move-other-%s@example.com", otherUser), "Other User"); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	otherBoard, err := b.storage.CreateBoardForUserContext(ctx, b.userID, "Second board")
+	if err != nil {
+		t.Fatalf("create second board: %v", err)
+	}
+
+	move := task.TaskMove{
+		BoardID: b.board.ID, TaskID: taskID, Status: task.StatusProcessing, TaskIDs: []int64{taskID},
+	}
+
+	if err := b.storage.MoveTaskForUserContext(ctx, otherUser, move); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Fatalf("foreign user move error = %v, want %v", err, task.ErrBoardNotFound)
+	}
+
+	wrongBoard := move
+	wrongBoard.BoardID = otherBoard.ID
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, wrongBoard); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("move via another board error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	missing := move
+	missing.TaskID = 999999999
+	missing.TaskIDs = []int64{999999999}
+	if err := b.storage.MoveTaskForUserContext(ctx, b.userID, missing); !errors.Is(err, task.ErrNotFound) {
+		t.Fatalf("missing task move error = %v, want %v", err, task.ErrNotFound)
+	}
+
+	assertIDs(t, "pending column", b.column(t, task.StatusPending),
+		[]int64{b.pending[0].ID, b.pending[1].ID, b.pending[2].ID})
+
+	adminID := uuid.New()
+	if _, err := b.db.ExecContext(ctx, `
+		INSERT INTO users (id, email, name, role)
+		VALUES ($1, $2, $3, 'admin')
+	`, adminID, fmt.Sprintf("move-admin-%s@example.com", adminID), "Admin"); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	if err := b.storage.MoveTaskForAdminContext(ctx, adminID, move); err != nil {
+		t.Fatalf("admin move: %v", err)
+	}
+	assertIDs(t, "processing column", b.column(t, task.StatusProcessing), []int64{taskID})
+
+	activities, _, err := b.storage.ListActivityForAdminContext(ctx, taskID, 10, 0)
+	if err != nil {
+		t.Fatalf("list activity: %v", err)
+	}
+	if activities[0].Action != task.ActivityMoved ||
+		activities[0].ActorID == nil || *activities[0].ActorID != adminID {
+		t.Fatalf("admin move activity = %+v, want moved by %s", activities[0], adminID)
+	}
+}
+
+// TestPostgresStorageConcurrentMovesFromSameView runs two moves built from
+// the same view of an empty column at once. The board lock serializes them:
+// exactly one wins, and the other sees that the column changed.
+func TestPostgresStorageConcurrentMovesFromSameView(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	b := newMoveTestBoard(t)
+	secondStorage := NewPostgresStorage(openSameSchemaDB(t, b.db))
+	ctx := context.Background()
+	first, second := b.pending[0].ID, b.pending[1].ID
+
+	storages := []*PostgresStorage{b.storage, secondStorage}
+	taskIDs := []int64{first, second}
+	errs := make([]error, 2)
+
+	var wg sync.WaitGroup
+	for i := range storages {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = storages[i].MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+				BoardID: b.board.ID,
+				TaskID:  taskIDs[i],
+				Status:  task.StatusProcessing,
+				TaskIDs: []int64{taskIDs[i]},
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	succeeded, conflicted := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, task.ErrOrderConflict):
+			conflicted++
+		default:
+			t.Fatalf("unexpected move error: %v", err)
+		}
+	}
+	if succeeded != 1 || conflicted != 1 {
+		t.Fatalf("succeeded=%d conflicted=%d, want 1 and 1 (errors: %v)", succeeded, conflicted, errs)
+	}
+
+	if processing := b.column(t, task.StatusProcessing); len(processing) != 1 {
+		t.Fatalf("processing column = %v, want exactly one task", processing)
+	}
+	if pending := b.column(t, task.StatusPending); len(pending) != 2 {
+		t.Fatalf("pending column = %v, want two tasks", pending)
+	}
+}
+
+// openSameSchemaDB opens a second single-connection pool on the test schema
+// of db, so a test can run two transactions at the same time.
+func openSameSchemaDB(t *testing.T, db *sql.DB) *sql.DB {
+	t.Helper()
+
+	var schema string
+	if err := db.QueryRow("SELECT current_schema()").Scan(&schema); err != nil {
+		t.Fatalf("get test schema: %v", err)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	second, err := database.NewPostgresDB(cfg)
+	if err != nil {
+		t.Fatalf("connect second pool: %v", err)
+	}
+	second.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		if err := second.Close(); err != nil {
+			t.Errorf("close second pool: %v", err)
+		}
+	})
+
+	if _, err := second.Exec("SET search_path TO " + schema); err != nil {
+		t.Fatalf("set second pool search_path: %v", err)
+	}
+	return second
+}

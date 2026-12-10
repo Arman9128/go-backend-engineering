@@ -34,7 +34,7 @@ type TaskActivity = {
   id: number;
   task_id: number;
   actor_id: string | null;
-  action: "created" | "updated" | "status_changed" | "deleted";
+  action: "created" | "updated" | "status_changed" | "moved" | "deleted";
   details: Record<string, unknown>;
   created_at: string;
 };
@@ -81,6 +81,10 @@ function activityDescription(activity: TaskActivity): string {
     }
     case "status_changed":
       return `Status changed: ${value("old_status")} → ${value("new_status")}.`;
+    case "moved":
+      return value("old_status") === value("new_status")
+        ? `Reordered within ${value("new_status")}.`
+        : `Moved: ${value("old_status")} → ${value("new_status")}.`;
     case "deleted":
       return `Deleted task "${value("name")}".`;
   }
@@ -94,6 +98,19 @@ type TaskStatusChangedEvent = {
     user_id: string | null;
     old_status: TaskStatus;
     new_status: TaskStatus;
+  };
+};
+
+type TaskMovedEvent = {
+  event_id: number;
+  event_type: "task.moved";
+  payload: {
+    id: number;
+    user_id: string | null;
+    board_id: number;
+    old_status: TaskStatus;
+    new_status: TaskStatus;
+    task_ids: number[];
   };
 };
 
@@ -127,6 +144,7 @@ type TaskDeletedEvent = {
 
 type TaskEvent =
   | TaskStatusChangedEvent
+  | TaskMovedEvent
   | TaskCreatedEvent
   | TaskUpdatedEvent
   | TaskDeletedEvent;
@@ -159,6 +177,29 @@ function isTaskStatusChangedEvent(value: unknown): value is TaskStatusChangedEve
     (payload.id ?? 0) > 0 &&
     validStatuses.includes(payload.old_status) &&
     validStatuses.includes(payload.new_status)
+  );
+}
+
+function isTaskMovedEvent(value: unknown): value is TaskMovedEvent {
+  if (typeof value !== "object" || value === null) return false;
+
+  const event = value as Partial<TaskMovedEvent>;
+  const payload = event.payload;
+
+  return (
+    Number.isSafeInteger(event.event_id) &&
+    (event.event_id ?? 0) > 0 &&
+    event.event_type === "task.moved" &&
+    typeof payload === "object" &&
+    payload !== null &&
+    Number.isSafeInteger(payload.id) &&
+    (payload.id ?? 0) > 0 &&
+    Number.isSafeInteger(payload.board_id) &&
+    (payload.board_id ?? 0) > 0 &&
+    validStatuses.includes(payload.old_status) &&
+    validStatuses.includes(payload.new_status) &&
+    Array.isArray(payload.task_ids) &&
+    payload.task_ids.every((id) => Number.isSafeInteger(id) && id > 0)
   );
 }
 
@@ -231,6 +272,7 @@ function isTaskEvent(value: unknown): value is TaskEvent {
   return (
     isTaskCreatedEvent(value) ||
     isTaskStatusChangedEvent(value) ||
+    isTaskMovedEvent(value) ||
     isTaskUpdatedEvent(value) ||
     isTaskDeletedEvent(value)
   );

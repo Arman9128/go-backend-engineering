@@ -58,6 +58,16 @@ type createBoardRequest struct {
 	Name string `json:"name"`
 }
 
+type TaskMoveService interface {
+	MoveUserBoardTask(ctx context.Context, userID uuid.UUID, move task.TaskMove) error
+	MoveAnyBoardTask(ctx context.Context, actorID uuid.UUID, move task.TaskMove) error
+}
+
+type moveBoardTaskRequest struct {
+	Status  string  `json:"status"`
+	TaskIDs []int64 `json:"task_ids"`
+}
+
 type reorderBoardTasksRequest struct {
 	Status  string  `json:"status"`
 	TaskIDs []int64 `json:"task_ids"`
@@ -118,6 +128,12 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h.reorderOwnedBoardTasks(w, r, service)
+		})),
+	))
+	mux.Handle("PATCH /boards/{id}/tasks/{taskId}/move", validateOrigin(
+		identityHandler.allowedOrigin,
+		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.moveOwnedBoardTask(w, r, service)
 		})),
 	))
 	mux.Handle("POST /tasks", validateOrigin(
@@ -497,6 +513,79 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {
+	user, ok := authenticatedTaskUser(w, r)
+	if !ok {
+		return
+	}
+
+	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || boardID <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+		return
+	}
+
+	taskID, err := strconv.ParseInt(r.PathValue("taskId"), 10, 64)
+	if err != nil || taskID <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var request moveBoardTaskRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
+		return
+	}
+
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+		return
+	}
+
+	request.Status = strings.TrimSpace(request.Status)
+	if request.Status == "" || request.TaskIDs == nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status and task_ids are required"})
+		return
+	}
+
+	moveService, ok := service.(TaskMoveService)
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "task move service temporarily unavailable"})
+		return
+	}
+
+	move := task.TaskMove{
+		BoardID: boardID,
+		TaskID:  taskID,
+		Status:  request.Status,
+		TaskIDs: request.TaskIDs,
+	}
+	if user.Role == identity.RoleAdmin {
+		err = moveService.MoveAnyBoardTask(r.Context(), user.ID, move)
+	} else {
+		err = moveService.MoveUserBoardTask(r.Context(), user.ID, move)
+	}
+
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	case errors.Is(err, task.ErrBoardNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
+	case errors.Is(err, task.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
+	case errors.Is(err, task.ErrOrderConflict):
+		writeJSON(w, http.StatusConflict, errorResponse{Error: "the board has changed; reload it and try again"})
+	case errors.Is(err, task.ErrInvalidMove):
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task move"})
+	default:
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to move task"})
+	}
 }
 
 func (h *Handler) listOwnedTaskActivity(w http.ResponseWriter, r *http.Request, service OwnedTaskService) {

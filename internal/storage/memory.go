@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -988,4 +990,117 @@ func (m *MemoryStorage) reorderBoardTasks(
 	return nil
 }
 
-var _ task.TaskOrderingStorage = (*MemoryStorage)(nil)
+func (m *MemoryStorage) MoveTaskForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	move task.TaskMove,
+) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("move user task: invalid user ID")
+	}
+	return m.moveTask(ctx, &userID, &userID, move)
+}
+
+func (m *MemoryStorage) MoveTaskForAdminContext(
+	ctx context.Context,
+	actorID uuid.UUID,
+	move task.TaskMove,
+) error {
+	if actorID == uuid.Nil {
+		return fmt.Errorf("move admin task: invalid actor ID")
+	}
+	return m.moveTask(ctx, nil, &actorID, move)
+}
+
+func (m *MemoryStorage) moveTask(
+	ctx context.Context,
+	userID, actorID *uuid.UUID,
+	move task.TaskMove,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !task.IsValidStatus(move.Status) {
+		return fmt.Errorf("move task: invalid status %q: %w", move.Status, task.ErrInvalidMove)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	board, exists := m.boards[move.BoardID]
+	if !exists || (userID != nil && board.UserID != *userID) {
+		return fmt.Errorf("board %d: %w", move.BoardID, task.ErrBoardNotFound)
+	}
+
+	moved, exists := m.tasks[move.TaskID]
+	if !exists ||
+		moved.BoardID == nil || *moved.BoardID != move.BoardID ||
+		(userID != nil && (moved.UserID == nil || *moved.UserID != *userID)) {
+		return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrNotFound)
+	}
+
+	columnIDs := m.columnTaskIDsLocked(move.BoardID, move.Status, userID)
+	statusChanged := moved.Status != move.Status
+	expectedIDs := columnIDs
+	if statusChanged {
+		expectedIDs = append(slices.Clone(columnIDs), move.TaskID)
+	}
+	if !sameTaskIDSet(expectedIDs, move.TaskIDs) {
+		return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrOrderConflict)
+	}
+	if !statusChanged && slices.Equal(columnIDs, move.TaskIDs) {
+		return nil
+	}
+
+	oldStatus, oldPosition := moved.Status, moved.Position
+	moved.Status = move.Status
+	for position, id := range move.TaskIDs {
+		m.tasks[id].Position = int64(position)
+	}
+	if statusChanged {
+		for position, id := range m.columnTaskIDsLocked(move.BoardID, oldStatus, userID) {
+			m.tasks[id].Position = int64(position)
+		}
+	}
+
+	m.recordActivityLocked(move.TaskID, actorID, task.ActivityMoved, map[string]any{
+		"old_status":   oldStatus,
+		"new_status":   move.Status,
+		"old_position": oldPosition,
+		"new_position": moved.Position,
+	})
+	return nil
+}
+
+// columnTaskIDsLocked returns the IDs of one status column of a board in
+// display order. The caller must hold m.mu.
+func (m *MemoryStorage) columnTaskIDsLocked(boardID int64, status string, userID *uuid.UUID) []int64 {
+	column := make([]*task.Task, 0)
+	for _, taskData := range m.tasks {
+		if taskData.BoardID == nil || *taskData.BoardID != boardID || taskData.Status != status {
+			continue
+		}
+		if userID != nil && (taskData.UserID == nil || *taskData.UserID != *userID) {
+			continue
+		}
+		column = append(column, taskData)
+	}
+
+	slices.SortFunc(column, func(a, b *task.Task) int {
+		if a.Position != b.Position {
+			return cmp.Compare(a.Position, b.Position)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	ids := make([]int64, len(column))
+	for i, taskData := range column {
+		ids[i] = taskData.ID
+	}
+	return ids
+}
+
+var (
+	_ task.TaskOrderingStorage = (*MemoryStorage)(nil)
+	_ task.TaskMoveStorage     = (*MemoryStorage)(nil)
+)

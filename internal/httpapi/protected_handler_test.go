@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1400,5 +1401,167 @@ func TestProtectedListTaskActivityReturnsEmptyArray(t *testing.T) {
 	}
 	if !strings.Contains(recorder.Body.String(), `"items":[]`) {
 		t.Errorf("expected empty items array, got: %s", recorder.Body.String())
+	}
+}
+
+type mockMoveTaskService struct {
+	*mockOwnedTaskService
+	moveUserCalls  int
+	moveAdminCalls int
+	moveUserID     uuid.UUID
+	move           task.TaskMove
+	moveErr        error
+}
+
+func (m *mockMoveTaskService) MoveUserBoardTask(ctx context.Context, userID uuid.UUID, move task.TaskMove) error {
+	m.moveUserCalls++
+	m.moveUserID = userID
+	m.move = move
+	return m.moveErr
+}
+
+func (m *mockMoveTaskService) MoveAnyBoardTask(ctx context.Context, actorID uuid.UUID, move task.TaskMove) error {
+	m.moveAdminCalls++
+	m.moveUserID = actorID
+	m.move = move
+	return m.moveErr
+}
+
+func newMoveTestHandler(t *testing.T, role string) (http.Handler, *mockMoveTaskService, *mockIdentityService) {
+	t.Helper()
+
+	service := &mockMoveTaskService{mockOwnedTaskService: newMockOwnedTaskService()}
+	identityService := newMockIdentityService()
+	identityService.user.Role = role
+
+	identityHandler := newTestIdentityHandler(identityService, false)
+	handler := NewHandler(service, &mockHealthChecker{})
+
+	return handler.ProtectedRoutes(identityHandler), service, identityService
+}
+
+func newMoveRequest(path, body string) *http.Request {
+	request := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
+	request.Header.Set("Origin", "http://localhost:8080")
+	addSessionCookie(request)
+	return request
+}
+
+func TestProtectedMoveTaskUsesAuthenticatedUser(t *testing.T) {
+	handler, service, identityService := newMoveTestHandler(t, identity.RoleUser)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, newMoveRequest(
+		"/boards/7/tasks/42/move",
+		`{"status":" processing ","task_ids":[42,41]}`,
+	))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.moveUserCalls != 1 || service.moveAdminCalls != 0 {
+		t.Fatalf("move calls: user=%d admin=%d, want user=1 admin=0", service.moveUserCalls, service.moveAdminCalls)
+	}
+	if service.moveUserID != identityService.user.ID {
+		t.Errorf("move user ID = %s, want %s", service.moveUserID, identityService.user.ID)
+	}
+	want := task.TaskMove{BoardID: 7, TaskID: 42, Status: "processing", TaskIDs: []int64{42, 41}}
+	if service.move.BoardID != want.BoardID || service.move.TaskID != want.TaskID ||
+		service.move.Status != want.Status || len(service.move.TaskIDs) != 2 ||
+		service.move.TaskIDs[0] != 42 || service.move.TaskIDs[1] != 41 {
+		t.Errorf("move = %+v, want %+v", service.move, want)
+	}
+}
+
+func TestProtectedAdminMoveTaskRecordsAdminAsActor(t *testing.T) {
+	handler, service, identityService := newMoveTestHandler(t, identity.RoleAdmin)
+
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, newMoveRequest("/boards/7/tasks/42/move", `{"status":"completed","task_ids":[42]}`))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.moveAdminCalls != 1 || service.moveUserCalls != 0 {
+		t.Fatalf("move calls: user=%d admin=%d, want user=0 admin=1", service.moveUserCalls, service.moveAdminCalls)
+	}
+	if service.moveUserID != identityService.user.ID {
+		t.Errorf("move actor ID = %s, want %s", service.moveUserID, identityService.user.ID)
+	}
+}
+
+func TestProtectedMoveTaskRejectsInvalidRequests(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		body string
+	}{
+		{name: "invalid board ID", path: "/boards/abc/tasks/42/move", body: `{"status":"pending","task_ids":[42]}`},
+		{name: "invalid task ID", path: "/boards/7/tasks/0/move", body: `{"status":"pending","task_ids":[42]}`},
+		{name: "missing status", path: "/boards/7/tasks/42/move", body: `{"task_ids":[42]}`},
+		{name: "missing task IDs", path: "/boards/7/tasks/42/move", body: `{"status":"pending"}`},
+		{name: "unknown field", path: "/boards/7/tasks/42/move", body: `{"status":"pending","task_ids":[42],"position":1}`},
+		{name: "invalid JSON", path: "/boards/7/tasks/42/move", body: `{"status":`},
+		{name: "multiple JSON values", path: "/boards/7/tasks/42/move", body: `{"status":"pending","task_ids":[42]} {}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler, service, _ := newMoveTestHandler(t, identity.RoleUser)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, newMoveRequest(test.path, test.body))
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("expected status 400, got %d: %s", recorder.Code, recorder.Body.String())
+			}
+			if service.moveUserCalls != 0 || service.moveAdminCalls != 0 {
+				t.Error("move service must not be called for an invalid request")
+			}
+		})
+	}
+}
+
+func TestProtectedMoveTaskMapsServiceErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "board not found", err: task.ErrBoardNotFound, code: http.StatusNotFound},
+		{name: "task not found", err: task.ErrNotFound, code: http.StatusNotFound},
+		{name: "stale order", err: task.ErrOrderConflict, code: http.StatusConflict},
+		{name: "invalid move", err: task.ErrInvalidMove, code: http.StatusBadRequest},
+		{name: "storage failure", err: errors.New("connection reset"), code: http.StatusInternalServerError},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler, service, _ := newMoveTestHandler(t, identity.RoleUser)
+			service.moveErr = fmt.Errorf("move task: %w", test.err)
+
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, newMoveRequest("/boards/7/tasks/42/move", `{"status":"pending","task_ids":[42]}`))
+
+			if recorder.Code != test.code {
+				t.Fatalf("expected status %d, got %d: %s", test.code, recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestProtectedMoveTaskRequiresAllowedOrigin(t *testing.T) {
+	handler, service, _ := newMoveTestHandler(t, identity.RoleUser)
+
+	request := newMoveRequest("/boards/7/tasks/42/move", `{"status":"pending","task_ids":[42]}`)
+	request.Header.Set("Origin", "https://evil.example")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected status 403, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if service.moveUserCalls != 0 {
+		t.Error("move service must not be called for a foreign origin")
 	}
 }

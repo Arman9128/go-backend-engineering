@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/task"
@@ -1002,6 +1003,8 @@ type lockedTask struct {
 	Name        string
 	Description string
 	OwnerID     sql.NullString
+	BoardID     sql.NullInt64
+	Position    int64
 }
 
 // owner returns the owner ID for event payloads: a string, or nil for a
@@ -1024,11 +1027,18 @@ func lockTaskForUpdate(
 ) (lockedTask, error) {
 	var current lockedTask
 	err := tx.QueryRowContext(ctx, `
-		SELECT status, user_id, name, description
+		SELECT status, user_id, name, description, board_id, position
 		FROM tasks
 		WHERE id = $1
 		FOR UPDATE
-	`, id).Scan(&current.Status, &current.OwnerID, &current.Name, &current.Description)
+	`, id).Scan(
+		&current.Status,
+		&current.OwnerID,
+		&current.Name,
+		&current.Description,
+		&current.BoardID,
+		&current.Position,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedTask{}, task.ErrNotFound
 	}
@@ -1144,121 +1154,253 @@ func (s *PostgresStorage) reorderBoardTasks(
 	status string,
 	taskIDs []int64,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	return s.withTx(ctx, "task reorder", func(tx *sql.Tx) error {
+		if err := lockBoardForUpdate(ctx, tx, boardID, userID); err != nil {
+			return err
+		}
+
+		columnIDs, err := lockColumnTaskIDs(ctx, tx, boardID, status, userID)
+		if err != nil {
+			return err
+		}
+
+		if !sameTaskIDSet(columnIDs, taskIDs) {
+			return fmt.Errorf("reorder board tasks: task list does not match column contents")
+		}
+
+		return setColumnOrder(ctx, tx, boardID, status, taskIDs)
+	})
+}
+
+func (s *PostgresStorage) MoveTaskForUserContext(
+	ctx context.Context,
+	userID uuid.UUID,
+	move task.TaskMove,
+) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("move user task: valid user ID is required")
+	}
+	return s.moveTask(ctx, &userID, &userID, move)
+}
+
+func (s *PostgresStorage) MoveTaskForAdminContext(
+	ctx context.Context,
+	actorID uuid.UUID,
+	move task.TaskMove,
+) error {
+	if actorID == uuid.Nil {
+		return fmt.Errorf("move admin task: valid actor ID is required")
+	}
+	return s.moveTask(ctx, nil, &actorID, move)
+}
+
+// moveTask changes the task's status and the order of its destination
+// column (closing the gap in the source column) in one transaction, together with the task.moved outbox event and
+// the activity entry. The board row lock serializes moves on a board, and a
+// destination order built from a stale view fails with task.ErrOrderConflict
+// without changing anything.
+func (s *PostgresStorage) moveTask(
+	ctx context.Context,
+	userID, actorID *uuid.UUID,
+	move task.TaskMove,
+) error {
+	if !task.IsValidStatus(move.Status) {
+		return fmt.Errorf("move task: invalid status %q: %w", move.Status, task.ErrInvalidMove)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin task reorder transaction: %w", err)
-	}
-	defer tx.Rollback()
+	return s.withTx(ctx, "task move", func(tx *sql.Tx) error {
+		if err := lockBoardForUpdate(ctx, tx, move.BoardID, userID); err != nil {
+			return err
+		}
 
-	var lockedBoardID int64
+		current, err := lockTaskForUpdate(ctx, tx, move.TaskID, userID)
+		if err != nil {
+			return fmt.Errorf("move task %d: %w", move.TaskID, err)
+		}
+		if !current.BoardID.Valid || current.BoardID.Int64 != move.BoardID {
+			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrNotFound)
+		}
+
+		columnIDs, err := lockColumnTaskIDs(ctx, tx, move.BoardID, move.Status, userID)
+		if err != nil {
+			return err
+		}
+
+		statusChanged := current.Status != move.Status
+		expectedIDs := columnIDs
+		if statusChanged {
+			expectedIDs = append(slices.Clone(columnIDs), move.TaskID)
+		}
+		if !sameTaskIDSet(expectedIDs, move.TaskIDs) {
+			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrOrderConflict)
+		}
+
+		if !statusChanged && slices.Equal(columnIDs, move.TaskIDs) {
+			return nil
+		}
+
+		if statusChanged {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE tasks
+				SET status = $1
+				WHERE id = $2
+			`, move.Status, move.TaskID); err != nil {
+				return fmt.Errorf("update task %d status: %w", move.TaskID, err)
+			}
+
+			// Close the gap the task left in its source column.
+			sourceIDs, err := lockColumnTaskIDs(ctx, tx, move.BoardID, current.Status, userID)
+			if err != nil {
+				return err
+			}
+			if err := setColumnOrder(ctx, tx, move.BoardID, current.Status, sourceIDs); err != nil {
+				return err
+			}
+		}
+
+		if err := setColumnOrder(ctx, tx, move.BoardID, move.Status, move.TaskIDs); err != nil {
+			return err
+		}
+
+		newPosition := int64(slices.Index(move.TaskIDs, move.TaskID))
+
+		return recordTaskChange(ctx, tx, move.TaskID, actorID,
+			"task.moved", map[string]any{
+				"id":           move.TaskID,
+				"user_id":      current.owner(),
+				"board_id":     move.BoardID,
+				"old_status":   current.Status,
+				"new_status":   move.Status,
+				"old_position": current.Position,
+				"new_position": newPosition,
+				"task_ids":     move.TaskIDs,
+			},
+			task.ActivityMoved, map[string]any{
+				"old_status":   current.Status,
+				"new_status":   move.Status,
+				"old_position": current.Position,
+				"new_position": newPosition,
+			},
+		)
+	})
+}
+
+// lockBoardForUpdate locks the board row until the transaction ends. When
+// userID is set, a board owned by anyone else is reported as
+// task.ErrBoardNotFound.
+func lockBoardForUpdate(
+	ctx context.Context,
+	tx *sql.Tx,
+	boardID int64,
+	userID *uuid.UUID,
+) error {
+	query := `SELECT id FROM boards WHERE id = $1 FOR UPDATE`
+	args := []any{boardID}
 	if userID != nil {
-		err = tx.QueryRowContext(ctx, `
-                        SELECT id
-                        FROM boards
-                        WHERE id = $1 AND user_id = $2
-                        FOR UPDATE
-                `, boardID, *userID).Scan(&lockedBoardID)
-	} else {
-		err = tx.QueryRowContext(ctx, `
-                        SELECT id
-                        FROM boards
-                        WHERE id = $1
-                        FOR UPDATE
-                `, boardID).Scan(&lockedBoardID)
+		query = `SELECT id FROM boards WHERE id = $1 AND user_id = $2 FOR UPDATE`
+		args = append(args, *userID)
 	}
 
+	var lockedID int64
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&lockedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
 	}
 	if err != nil {
-		return fmt.Errorf("lock board %d for task reorder: %w", boardID, err)
+		return fmt.Errorf("lock board %d: %w", boardID, err)
 	}
+	return nil
+}
 
+// lockColumnTaskIDs locks the tasks of one status column of a board and
+// returns their IDs in display order.
+func lockColumnTaskIDs(
+	ctx context.Context,
+	tx *sql.Tx,
+	boardID int64,
+	status string,
+	userID *uuid.UUID,
+) ([]int64, error) {
 	query := `
-                SELECT id
-                FROM tasks
-                WHERE board_id = $1 AND status = $2
-                ORDER BY position ASC, id ASC
-                FOR UPDATE
-        `
+		SELECT id
+		FROM tasks
+		WHERE board_id = $1 AND status = $2
+		ORDER BY position ASC, id ASC
+		FOR UPDATE
+	`
 	args := []any{boardID, status}
-
 	if userID != nil {
 		query = `
-                        SELECT id
-                        FROM tasks
-                        WHERE board_id = $1 AND user_id = $2 AND status = $3
-                        ORDER BY position ASC, id ASC
-                        FOR UPDATE
-                `
-		args = []any{boardID, *userID, status}
+			SELECT id
+			FROM tasks
+			WHERE board_id = $1 AND status = $2 AND user_id = $3
+			ORDER BY position ASC, id ASC
+			FOR UPDATE
+		`
+		args = append(args, *userID)
 	}
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("lock tasks for board %d reorder: %w", boardID, err)
+		return nil, fmt.Errorf("lock tasks of board %d column %q: %w", boardID, status, err)
 	}
+	defer rows.Close()
 
-	existingIDs := make(map[int64]struct{})
+	ids := make([]int64, 0)
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan task ID for board reorder: %w", err)
+			return nil, fmt.Errorf("scan task ID of board %d column %q: %w", boardID, status, err)
 		}
-		existingIDs[id] = struct{}{}
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("iterate tasks for board reorder: %w", err)
+		return nil, fmt.Errorf("iterate tasks of board %d column %q: %w", boardID, status, err)
 	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close task rows for board reorder: %w", err)
+	return ids, nil
+}
+
+// setColumnOrder sets the positions of a column's tasks to their indexes in
+// taskIDs, in a single statement.
+func setColumnOrder(
+	ctx context.Context,
+	tx *sql.Tx,
+	boardID int64,
+	status string,
+	taskIDs []int64,
+) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks AS t
+		SET position = ordered.ordinality - 1
+		FROM unnest($1::bigint[]) WITH ORDINALITY AS ordered(id, ordinality)
+		WHERE t.id = ordered.id AND t.board_id = $2 AND t.status = $3
+	`, taskIDs, boardID, status); err != nil {
+		return fmt.Errorf("update positions of board %d column %q: %w", boardID, status, err)
 	}
-
-	if len(existingIDs) != len(taskIDs) {
-		return fmt.Errorf("reorder board tasks: task list does not match column contents")
-	}
-
-	seen := make(map[int64]struct{}, len(taskIDs))
-	for _, id := range taskIDs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if _, duplicate := seen[id]; duplicate {
-			return fmt.Errorf("reorder board tasks: duplicate task ID %d", id)
-		}
-		seen[id] = struct{}{}
-
-		if _, exists := existingIDs[id]; !exists {
-			return fmt.Errorf("reorder board tasks: task %d does not belong to this column", id)
-		}
-	}
-
-	for position, id := range taskIDs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		_, err := tx.ExecContext(ctx, `
-                        UPDATE tasks
-                        SET position = $1
-                        WHERE id = $2 AND board_id = $3 AND status = $4
-                `, position, id, boardID, status)
-		if err != nil {
-			return fmt.Errorf("update position for task %d: %w", id, err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit task reorder transaction: %w", err)
-	}
-
 	return nil
 }
 
-var _ task.TaskOrderingStorage = (*PostgresStorage)(nil)
+// sameTaskIDSet reports whether got holds exactly the IDs in want, each
+// once, in any order.
+func sameTaskIDSet(want, got []int64) bool {
+	if len(want) != len(got) {
+		return false
+	}
+
+	remaining := make(map[int64]struct{}, len(want))
+	for _, id := range want {
+		remaining[id] = struct{}{}
+	}
+	for _, id := range got {
+		if _, ok := remaining[id]; !ok {
+			return false
+		}
+		delete(remaining, id)
+	}
+	return len(remaining) == 0
+}
+
+var (
+	_ task.TaskOrderingStorage = (*PostgresStorage)(nil)
+	_ task.TaskMoveStorage     = (*PostgresStorage)(nil)
+)

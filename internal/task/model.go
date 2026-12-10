@@ -12,7 +12,21 @@ var (
 	ErrBoardNotFound     = errors.New("board not found")
 	ErrInvalidStatus     = errors.New("invalid task status")
 	ErrInvalidTransition = errors.New("invalid task status transition")
+	ErrInvalidMove       = errors.New("invalid task move")
+	// ErrOrderConflict means the client's view of a column is out of date:
+	// the task IDs it sent no longer match the column contents.
+	ErrOrderConflict = errors.New("task order is out of date")
 )
+
+// TaskMove moves a task to a status column of its board and sets the order
+// of that column in a single step. TaskIDs is the complete destination
+// column after the move, in display order, and must include TaskID.
+type TaskMove struct {
+	BoardID int64
+	TaskID  int64
+	Status  string
+	TaskIDs []int64
+}
 
 type Board struct {
 	ID        int64
@@ -49,6 +63,7 @@ const (
 	ActivityCreated       = "created"
 	ActivityUpdated       = "updated"
 	ActivityStatusChanged = "status_changed"
+	ActivityMoved         = "moved"
 	ActivityDeleted       = "deleted"
 )
 

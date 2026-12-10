@@ -378,6 +378,11 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 			eventType: "task.deleted",
 			payload:   `{"id":42,"user_id":"user-1"}`,
 		},
+		{
+			name:      "task moved",
+			eventType: "task.moved",
+			payload:   `{"id":42,"user_id":"user-1","board_id":7,"old_status":"pending","new_status":"processing","task_ids":[42]}`,
+		},
 	}
 
 	for _, tt := range tests {
