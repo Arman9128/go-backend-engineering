@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faArrowLeft, faArrowRight } from "@fortawesome/free-solid-svg-icons";
 import type {
   BoardStatus,
   StatusCategory,
@@ -303,7 +305,7 @@ export default function BoardWorkflow({
                   disabled={busy || index === 0}
                   aria-label={`Move ${status.name} left`}
                 >
-                  ←
+                  <FontAwesomeIcon icon={faArrowLeft} />
                 </button>
                 <button
                   type="button"
@@ -311,7 +313,7 @@ export default function BoardWorkflow({
                   disabled={busy || index === ordered.length - 1}
                   aria-label={`Move ${status.name} right`}
                 >
-                  →
+                  <FontAwesomeIcon icon={faArrowRight} />
                 </button>
               </div>
 

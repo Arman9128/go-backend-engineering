@@ -3009,13 +3009,22 @@ h1 span {
 }
 
 .board-workflow-order button {
+  display: grid;
+  place-items: center;
   width: 28px;
   height: 28px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: #fff;
-  color: var(--foreground);
+  color: var(--muted);
+  font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.board-workflow-order button:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .board-workflow-order button:disabled {
