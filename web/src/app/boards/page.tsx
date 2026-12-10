@@ -17,6 +17,7 @@ type BoardItem = {
   id: number;
   name: string;
   is_default: boolean;
+  role: "owner" | "editor" | "viewer" | "admin";
   created_at: string;
   updated_at: string;
   task_count: number;

@@ -74,8 +74,12 @@ func TestCreateUserAndSession(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	mock.ExpectExec("INSERT INTO boards").
+	mock.ExpectQuery("INSERT INTO boards").
 		WithArgs(user.ID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
+
+	mock.ExpectExec("INSERT INTO board_members").
+		WithArgs(int64(7), user.ID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectExec("INSERT INTO user_sessions").
@@ -122,8 +126,12 @@ func TestCreateUserAndSessionRollsBackWhenSessionInsertFails(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	mock.ExpectExec("INSERT INTO boards").
+	mock.ExpectQuery("INSERT INTO boards").
 		WithArgs(user.ID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
+
+	mock.ExpectExec("INSERT INTO board_members").
+		WithArgs(int64(7), user.ID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectExec("INSERT INTO user_sessions").
@@ -172,7 +180,7 @@ func TestCreateUserAndSessionRollsBackWhenBoardInsertFails(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	mock.ExpectExec("INSERT INTO boards").
+	mock.ExpectQuery("INSERT INTO boards").
 		WithArgs(user.ID).
 		WillReturnError(boardErr)
 
@@ -441,8 +449,12 @@ func TestCreateUserAndSessionCommitFails(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	mock.ExpectExec("INSERT INTO boards").
+	mock.ExpectQuery("INSERT INTO boards").
 		WithArgs(user.ID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
+
+	mock.ExpectExec("INSERT INTO board_members").
+		WithArgs(int64(7), user.ID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectExec("INSERT INTO user_sessions").

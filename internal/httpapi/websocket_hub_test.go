@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -422,5 +424,92 @@ func TestWebSocketHubRejectsInvalidTaskMutationPayloads(t *testing.T) {
 				t.Fatal("expected invalid task mutation payload to be rejected")
 			}
 		})
+	}
+}
+
+func TestWebSocketHubDeliversBoardEventsToAllMembers(t *testing.T) {
+	hub := NewWebSocketHub()
+	ownerID, memberID := uuid.New(), uuid.New()
+	boardID := int64(5)
+	var resolvedBoard int64
+	hub.SetMembershipResolver(func(_ context.Context, id int64) ([]uuid.UUID, error) {
+		resolvedBoard = id
+		return []uuid.UUID{ownerID, memberID}, nil
+	})
+
+	owner, _ := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+	member, _ := hub.Register(identity.User{ID: memberID, Role: identity.RoleUser})
+	stranger, _ := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	defer hub.Unregister(owner)
+	defer hub.Unregister(member)
+	defer hub.Unregister(stranger)
+
+	payload, err := json.Marshal(taskUpdatedPayload{ID: 42, UserID: &ownerID, BoardID: &boardID, Name: "renamed"})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := hub.Broadcast(9, "task.updated", payload); err != nil {
+		t.Fatalf("broadcast: %v", err)
+	}
+
+	if resolvedBoard != boardID {
+		t.Errorf("resolved board = %d, want %d", resolvedBoard, boardID)
+	}
+	if len(owner.Messages()) != 1 || len(member.Messages()) != 1 {
+		t.Errorf("owner got %d, member got %d messages, want 1 each", len(owner.Messages()), len(member.Messages()))
+	}
+	if len(stranger.Messages()) != 0 {
+		t.Error("a non-member received a board event")
+	}
+}
+
+func TestWebSocketHubFallsBackToOwnerWhenMembersCannotBeResolved(t *testing.T) {
+	hub := NewWebSocketHub()
+	ownerID, memberID := uuid.New(), uuid.New()
+	boardID := int64(5)
+	hub.SetMembershipResolver(func(context.Context, int64) ([]uuid.UUID, error) {
+		return nil, errors.New("database unavailable")
+	})
+
+	owner, _ := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+	member, _ := hub.Register(identity.User{ID: memberID, Role: identity.RoleUser})
+	defer hub.Unregister(owner)
+	defer hub.Unregister(member)
+
+	payload, err := json.Marshal(taskDeletedPayload{ID: 42, UserID: &ownerID, BoardID: &boardID})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := hub.Broadcast(9, "task.deleted", payload); err == nil {
+		t.Fatal("expected the resolver error to be reported")
+	}
+	if len(owner.Messages()) != 1 {
+		t.Error("the owner did not receive the event")
+	}
+	if len(member.Messages()) != 0 {
+		t.Error("a member received the event although members could not be resolved")
+	}
+}
+
+func TestWebSocketHubSkipsMemberLookupForTasksWithoutBoard(t *testing.T) {
+	hub := NewWebSocketHub()
+	ownerID := uuid.New()
+	hub.SetMembershipResolver(func(context.Context, int64) ([]uuid.UUID, error) {
+		t.Error("resolver called for a task without a board")
+		return nil, nil
+	})
+
+	owner, _ := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+	defer hub.Unregister(owner)
+
+	payload, err := json.Marshal(taskDeletedPayload{ID: 42, UserID: &ownerID})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := hub.Broadcast(9, "task.deleted", payload); err != nil {
+		t.Fatalf("broadcast: %v", err)
+	}
+	if len(owner.Messages()) != 1 {
+		t.Error("the owner did not receive the event")
 	}
 }

@@ -113,6 +113,9 @@ The following functionality has already been implemented in the repository.
 - Listing tasks belonging to a selected board.
 - Paginated board task retrieval.
 - Board access checks: users can access their own boards, while administrators can list and access all boards.
+- Shared boards: the owner adds registered users by email as **editors** (read and change every task on the board) or **viewers** (read only). Membership is stored in `board_members`; every board has exactly one owner.
+- Member management API: `GET /boards/{id}/members`, `POST /boards/{id}/members` (`{email, role}`), `PATCH /boards/{id}/members/{userId}` (`{role}`) and `DELETE /boards/{id}/members/{userId}`. Only the owner or an administrator manages members; any member may leave a board.
+- A viewer's write attempt returns `403 Forbidden`; a board the user is not a member of returns `404 Not Found`, so its existence is not revealed.
 
 ### Kanban and Task Ordering
 
@@ -163,7 +166,7 @@ The following functionality has already been implemented in the repository.
 - Authenticated WebSocket clients.
 - Origin validation.
 - Real-time task notifications: `task.created`, `task.updated`, `task.status_changed`, `task.moved`, and `task.deleted`.
-- Owner-based event delivery.
+- Membership-based event delivery: events of a board's tasks reach every member of the board; tasks without a board reach their owner. Administrators receive all events.
 - Live Kanban board: moves, status changes, edits, creations, and deletions made in another browser appear without a page refresh.
 - Reconciliation with the REST API after every (re)connection; events that arrive meanwhile are buffered and applied afterwards.
 - Duplicate events, and events older than one already applied to the same task, are ignored on the Kanban board and the dashboard.
@@ -252,7 +255,7 @@ Introduce the board concept as the foundation for dynamic task workflows.
 - [x] Implement initial board ownership and access checks for users and administrators.
 - [x] Support multiple boards and default boards for users.
 - [x] Add a dedicated frontend page listing boards and task counts.
-- [ ] Implement shared board membership and participant access.
+- [x] Implement shared board membership and participant access.
 - [ ] Ensure the model can be extended to projects and organizations.
 
 ### Phase 3 — Dynamic Workflow Management
@@ -320,11 +323,11 @@ Requirements:
 - [x] Broadcast task creation, editing, deletion, and movement.
 - [ ] Broadcast workflow changes.
 - [x] Synchronize connected clients without manual page refresh.
-- [ ] Validate event access and user permissions.
+- [x] Validate event access and user permissions.
 - [x] Handle duplicate and out-of-order events.
 - [x] Implement client reconnection with exponential backoff and jitter.
 - [x] Reconcile frontend state with the REST API after reconnection.
-- [ ] Test multiple users modifying the same board.
+- [x] Test multiple users modifying the same board.
 - [x] Preserve consistency between PostgreSQL state and published events.
 
 Architectural requirement: PostgreSQL remains the source of truth. Persistent state changes and their corresponding Outbox events must be committed atomically. WebSockets deliver notifications and updates; they do not replace REST APIs or become the primary data store.
@@ -487,6 +490,17 @@ The Next.js proxy now forwards `X-Forwarded-For`, and the Go API resolves the cl
 - The header is read from right to left, skipping trusted proxies; the first other address is the client. Addresses further left were written by the client and are ignored.
 
 Next.js fills in `X-Forwarded-For` only when the request does not already carry one, so when Next.js itself faces the internet a client can choose the address it is limited under. In production, put Next.js behind a reverse proxy that appends the client address (for example nginx with `$proxy_add_x_forwarded_for`) and add the proxy addresses to `TRUSTED_PROXIES`. Independently of the address, logins are also limited per account (10 attempts per 15 minutes), so changing addresses does not speed up guessing one account's password.
+
+### Shared boards and roles
+
+Access to a board is decided by a row in `board_members (board_id, user_id, role)`, not by `boards.user_id`. Migration 013 creates the table and adds every existing board's creator as its `owner`; a partial unique index allows only one owner per board. Registration and board creation insert the owner membership in the same transaction as the board.
+
+- **Roles.** `owner` and `editor` may create, edit, move, reorder, and delete any task on the board; `viewer` may only read. The checks run inside the same transactions that lock the board or task, so a role change cannot race a write.
+- **Hiding versus refusing.** A non-member gets `404`, as if the board did not exist. A member whose role is too low gets `403`, because they already know the board exists.
+- **Adding members.** Members are added by the email of an already registered user, without an invitation step. The lookup is case-insensitive. The owner role cannot be assigned, changed, or removed, so a board can never be left without an owner.
+- **Default boards.** Each user's default board stays personal: when it is shared, other members see it as an ordinary board.
+- **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect.
+- **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column returns `409 Conflict`. An integration test runs two members' moves at the same time.
 
 ## Progress Tracking
 

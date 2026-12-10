@@ -2810,3 +2810,165 @@ h1 span {
     transition: none;
   }
 }
+
+/* Shared boards: role badges and the members panel */
+.board-role-badge {
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: #f7f8fb;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.board-role-owner,
+.board-role-admin {
+  border-color: #dfe9ff;
+  background: #f1f6ff;
+  color: #3e6fd8;
+}
+
+.board-role-editor {
+  border-color: #d9f0e5;
+  background: #effaf4;
+  color: #2f8a5f;
+}
+
+.board-role-viewer {
+  border-color: #f2e6cc;
+  background: #fdf7ea;
+  color: #a7781b;
+}
+
+.board-members-toggle {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.board-members-toggle:hover,
+.board-members-toggle[aria-expanded="true"] {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.board-members {
+  margin-bottom: 22px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.board-members-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.board-members-header h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.board-members-close,
+.board-members-remove {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.board-members-remove:hover:not(:disabled) {
+  color: #c2413b;
+}
+
+.board-members-form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.board-members-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.board-members-form input,
+.board-members-form select,
+.board-members-list select {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--foreground);
+  font-size: 13px;
+}
+
+.board-members-form button {
+  padding: 7px 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.board-members-form button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.board-members-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.board-members-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.board-members-identity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.board-members-identity span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.board-members-you,
+.board-members-empty {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.board-members-empty {
+  margin: 0;
+  font-size: 13px;
+}

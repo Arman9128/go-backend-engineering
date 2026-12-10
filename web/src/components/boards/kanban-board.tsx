@@ -10,11 +10,16 @@ import {
   type ConnectionState,
   type TaskStatus,
 } from "@/components/boards/use-board-live-updates";
+import BoardMembers, {
+  roleLabels,
+  type BoardRole,
+} from "@/components/boards/board-members";
 
 type BoardItem = {
   id: number;
   name: string;
   is_default: boolean;
+  role: BoardRole;
   created_at: string;
   updated_at: string;
   task_count: number;
@@ -25,6 +30,7 @@ type KanbanBoardProps = {
   initialTasks: TaskItem[];
   total: number;
   wsUrl: string;
+  currentUserId: string;
 };
 
 const connectionLabels: Record<ConnectionState, string> = {
@@ -144,8 +150,13 @@ export default function KanbanBoard({
   initialTasks,
   total: initialTotal,
   wsUrl,
+  currentUserId,
 }: KanbanBoardProps) {
   const router = useRouter();
+  // Viewers see the board live but cannot change it; the API enforces the
+  // same rule.
+  const canEdit = board.role !== "viewer";
+  const [membersOpen, setMembersOpen] = useState(false);
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
@@ -186,6 +197,7 @@ export default function KanbanBoard({
     const task = tasks.find((item) => item.id === taskId);
 
     if (
+      !canEdit ||
       !Number.isInteger(taskId) ||
       taskId <= 0 ||
       !task ||
@@ -312,6 +324,17 @@ export default function KanbanBoard({
             {board.is_default && (
               <span className="kanban-default-badge">Default board</span>
             )}
+            <span className={`board-role-badge board-role-${board.role}`}>
+              {canEdit ? roleLabels[board.role] : "View only"}
+            </span>
+            <button
+              type="button"
+              className="board-members-toggle"
+              onClick={() => setMembersOpen((open) => !open)}
+              aria-expanded={membersOpen}
+            >
+              Members
+            </button>
           </div>
 
           <p className="kanban-subtitle">
@@ -330,6 +353,15 @@ export default function KanbanBoard({
           </span>
         </div>
       </div>
+
+      {membersOpen && (
+        <BoardMembers
+          boardId={board.id}
+          role={board.role}
+          currentUserId={currentUserId}
+          onClose={() => setMembersOpen(false)}
+        />
+      )}
 
       {error && (
         <div className="kanban-error" role="alert">
@@ -353,8 +385,8 @@ export default function KanbanBoard({
             <section
               className={`kanban-column kanban-column-${column.status}`}
               key={column.status}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => handleDrop(event, column.status)}
+              onDragOver={canEdit ? (event) => event.preventDefault() : undefined}
+              onDrop={canEdit ? (event) => handleDrop(event, column.status) : undefined}
               aria-label={`${column.title} tasks`}
             >
               <header className="kanban-column-header">
@@ -376,7 +408,7 @@ export default function KanbanBoard({
                     <article
                       className={`kanban-task-card${draggedTaskId === task.id ? " is-dragging" : ""}${isMoving ? " is-moving" : ""}`}
                       key={task.id}
-                      draggable={!isMoving}
+                      draggable={canEdit && !isMoving}
                       onDragStart={(event) => {
                         event.dataTransfer.effectAllowed = "move";
                         event.dataTransfer.setData(
@@ -385,9 +417,11 @@ export default function KanbanBoard({
                         );
                         setDraggedTaskId(task.id);
                       }}
-                      onDragOver={(event) => event.preventDefault()}
-                      onDrop={(event) =>
-                        void handleDrop(event, column.status, task.id)
+                      onDragOver={canEdit ? (event) => event.preventDefault() : undefined}
+                      onDrop={
+                        canEdit
+                          ? (event) => void handleDrop(event, column.status, task.id)
+                          : undefined
                       }
                       onDragEnd={() => setDraggedTaskId(null)}
                     >
@@ -418,12 +452,14 @@ export default function KanbanBoard({
 
                       <footer className="kanban-task-card-footer">
                         <span>{formatDate(task.created_at)}</span>
-                        <span
-                          className="kanban-drag-hint"
-                          aria-label="Drag to move task"
-                        >
-                          <GripIcon />
-                        </span>
+                        {canEdit && (
+                          <span
+                            className="kanban-drag-hint"
+                            aria-label="Drag to move task"
+                          >
+                            <GripIcon />
+                          </span>
+                        )}
                       </footer>
                     </article>
                   );
@@ -432,7 +468,7 @@ export default function KanbanBoard({
                 {columnTasks.length === 0 && (
                   <div className="kanban-empty-column">
                     <span className="kanban-empty-icon"><AddIcon /></span>
-                    <p>Drop tasks here</p>
+                    <p>{canEdit ? "Drop tasks here" : "No tasks"}</p>
                   </div>
                 )}
               </div>

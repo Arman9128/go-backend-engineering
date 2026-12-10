@@ -54,12 +54,22 @@ func (r *Repository) CreateUserAndSession(
 		return mapUserInsertError(err)
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	var boardID int64
+	err = tx.QueryRowContext(ctx, `
 		INSERT INTO boards (user_id, name, is_default)
 		VALUES ($1, 'My Board', TRUE)
-	`, user.ID)
+		RETURNING id
+	`, user.ID).Scan(&boardID)
 	if err != nil {
 		return fmt.Errorf("create default board: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO board_members (board_id, user_id, role)
+		VALUES ($1, $2, 'owner')
+	`, boardID, user.ID)
+	if err != nil {
+		return fmt.Errorf("add default board owner: %w", err)
 	}
 
 	_, err = tx.ExecContext(ctx, `

@@ -77,6 +77,7 @@ type boardResponse struct {
 	ID        int64     `json:"id"`
 	Name      string    `json:"name"`
 	IsDefault bool      `json:"is_default"`
+	Role      string    `json:"role"`
 	TaskCount int       `json:"task_count"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -136,6 +137,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 			h.moveOwnedBoardTask(w, r, service)
 		})),
 	))
+	if memberService, ok := service.(BoardMemberService); ok {
+		h.registerBoardMemberRoutes(mux, identityHandler, memberService)
+	}
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +181,10 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 		))
 	}
 	return mux
+}
+
+func writeForbiddenBoardRole(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, errorResponse{Error: "your role on this board does not allow this"})
 }
 
 func authenticatedTaskUser(w http.ResponseWriter, r *http.Request) (identity.User, bool) {
@@ -241,6 +249,10 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 
 	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(r.Context(), user.ID, request.BoardID, request.Name, request.Description, request.Tags)
 	if err != nil {
+		if errors.Is(err, task.ErrForbidden) {
+			writeForbiddenBoardRole(w)
+			return
+		}
 		if errors.Is(err, task.ErrBoardNotFound) {
 			writeJSON(w, http.StatusNotFound, errorResponse{
 				Error: "board not found",
@@ -340,10 +352,18 @@ func (h *Handler) listOwnedTasks(w http.ResponseWriter, r *http.Request, service
 	})
 }
 
+// boardAdminRole is reported for boards an administrator sees without
+// being a member of them.
+const boardAdminRole = "admin"
+
 func newBoardResponse(board *task.Board) boardResponse {
+	role := board.Role
+	if role == "" {
+		role = boardAdminRole
+	}
 	return boardResponse{
 		ID: board.ID, Name: board.Name, IsDefault: board.IsDefault,
-		TaskCount: board.TaskCount,
+		Role: role, TaskCount: board.TaskCount,
 		CreatedAt: board.CreatedAt, UpdatedAt: board.UpdatedAt,
 	}
 }
@@ -504,6 +524,10 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 	}
 
 	if err != nil {
+		if errors.Is(err, task.ErrForbidden) {
+			writeForbiddenBoardRole(w)
+			return
+		}
 		if errors.Is(err, task.ErrBoardNotFound) {
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
 			return
@@ -575,6 +599,8 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	case errors.Is(err, task.ErrForbidden):
+		writeForbiddenBoardRole(w)
 	case errors.Is(err, task.ErrBoardNotFound):
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "board not found"})
 	case errors.Is(err, task.ErrNotFound):
@@ -731,6 +757,8 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 
 	if err != nil {
 		switch {
+		case errors.Is(err, task.ErrForbidden):
+			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
 		case errors.Is(err, task.ErrInvalidTransition):
@@ -770,6 +798,8 @@ func (h *Handler) deleteOwnedTask(w http.ResponseWriter, r *http.Request, servic
 
 	if err != nil {
 		switch {
+		case errors.Is(err, task.ErrForbidden):
+			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
 		default:
@@ -837,6 +867,8 @@ func (h *Handler) updateOwnedTaskStatus(w http.ResponseWriter, r *http.Request, 
 
 	if err != nil {
 		switch {
+		case errors.Is(err, task.ErrForbidden):
+			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, errorResponse{
 				Error: "task not found",

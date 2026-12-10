@@ -73,6 +73,7 @@ func run() error {
 	taskService := task.NewService("Task Platform API", taskStorage)
 	handler := httpapi.NewHandler(taskService, db)
 	statusHub := httpapi.NewWebSocketHub()
+	statusHub.SetMembershipResolver(taskStorage.BoardMemberIDs)
 	handler.SetWebSocketHub(statusHub)
 
 	identityRepository := identitypostgres.NewRepository(db)

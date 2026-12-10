@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -14,11 +15,19 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
-const statusClientBufferSize = 16
+const (
+	statusClientBufferSize  = 16
+	membershipLookupTimeout = 2 * time.Second
+)
+
+// BoardMembershipResolver returns the IDs of a board's members, who all
+// receive the events of the board's tasks.
+type BoardMembershipResolver func(ctx context.Context, boardID int64) ([]uuid.UUID, error)
 
 type WebSocketHub struct {
 	mu      sync.Mutex
 	clients map[*WebSocketClient]struct{}
+	members BoardMembershipResolver
 }
 
 type WebSocketClient struct {
@@ -30,6 +39,7 @@ type WebSocketClient struct {
 type taskStatusChangedPayload struct {
 	ID        int64      `json:"id"`
 	UserID    *uuid.UUID `json:"user_id"`
+	BoardID   *int64     `json:"board_id"`
 	OldStatus string     `json:"old_status"`
 	NewStatus string     `json:"new_status"`
 }
@@ -48,6 +58,7 @@ type taskCreatedPayload struct {
 	UserID      *uuid.UUID `json:"user_id"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
+	BoardID     *int64     `json:"board_id"`
 	Status      string     `json:"status"`
 	CreatedAt   time.Time  `json:"created_at"`
 	Tags        []string   `json:"tags"`
@@ -56,13 +67,15 @@ type taskCreatedPayload struct {
 type taskUpdatedPayload struct {
 	ID          int64      `json:"id"`
 	UserID      *uuid.UUID `json:"user_id"`
+	BoardID     *int64     `json:"board_id"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 }
 
 type taskDeletedPayload struct {
-	ID     int64      `json:"id"`
-	UserID *uuid.UUID `json:"user_id"`
+	ID      int64      `json:"id"`
+	UserID  *uuid.UUID `json:"user_id"`
+	BoardID *int64     `json:"board_id"`
 }
 
 type statusNotificationEnvelope struct {
@@ -75,6 +88,15 @@ func NewWebSocketHub() *WebSocketHub {
 	return &WebSocketHub{
 		clients: make(map[*WebSocketClient]struct{}),
 	}
+}
+
+// SetMembershipResolver makes the hub deliver events of board tasks to all
+// members of the board. Without it, only the task's owner and
+// administrators receive them.
+func (h *WebSocketHub) SetMembershipResolver(resolver BoardMembershipResolver) {
+	h.mu.Lock()
+	h.members = resolver
+	h.mu.Unlock()
 }
 
 func (h *WebSocketHub) Register(user identity.User) (*WebSocketClient, error) {
@@ -121,7 +143,10 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		return fmt.Errorf("broadcast task notification: event ID must be positive")
 	}
 
-	var userID *uuid.UUID
+	var (
+		userID  *uuid.UUID
+		boardID *int64
+	)
 
 	switch eventType {
 	case "task.status_changed":
@@ -133,6 +158,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast status notification: incomplete task status payload")
 		}
 		userID = status.UserID
+		boardID = status.BoardID
 
 	case "task.moved":
 		var moved taskMovedPayload
@@ -148,6 +174,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast task moved notification: incomplete or invalid payload")
 		}
 		userID = moved.UserID
+		boardID = &moved.BoardID
 
 	case "task.created":
 		var created taskCreatedPayload
@@ -163,6 +190,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast task created notification: incomplete or invalid payload")
 		}
 		userID = created.UserID
+		boardID = created.BoardID
 
 	case "task.updated":
 		var updated taskUpdatedPayload
@@ -175,6 +203,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast task updated notification: incomplete or invalid payload")
 		}
 		userID = updated.UserID
+		boardID = updated.BoardID
 
 	case "task.deleted":
 		var deleted taskDeletedPayload
@@ -186,6 +215,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast task deleted notification: incomplete or invalid payload")
 		}
 		userID = deleted.UserID
+		boardID = deleted.BoardID
 
 	default:
 		return fmt.Errorf("broadcast task notification: unsupported event type %q", eventType)
@@ -200,12 +230,14 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		return fmt.Errorf("encode task notification: %w", err)
 	}
 
+	recipients, resolveErr := h.recipients(userID, boardID)
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	for client := range h.clients {
 		if client.role != identity.RoleAdmin {
-			if userID == nil || *userID != client.userID {
+			if _, ok := recipients[client.userID]; !ok {
 				continue
 			}
 		}
@@ -218,5 +250,34 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		}
 	}
 
-	return nil
+	return resolveErr
+}
+
+// recipients returns the non-admin users who receive an event: the task's
+// owner and, for a task on a board, every member of the board. The member
+// lookup runs before the hub's lock is taken. If it fails, the event still
+// reaches the owner and the error is returned for logging.
+func (h *WebSocketHub) recipients(userID *uuid.UUID, boardID *int64) (map[uuid.UUID]struct{}, error) {
+	recipients := make(map[uuid.UUID]struct{})
+	if userID != nil {
+		recipients[*userID] = struct{}{}
+	}
+
+	h.mu.Lock()
+	resolver := h.members
+	h.mu.Unlock()
+	if resolver == nil || boardID == nil || *boardID <= 0 {
+		return recipients, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), membershipLookupTimeout)
+	defer cancel()
+	members, err := resolver(ctx, *boardID)
+	if err != nil {
+		return recipients, fmt.Errorf("resolve members of board %d; delivered to the task owner only: %w", *boardID, err)
+	}
+	for _, member := range members {
+		recipients[member] = struct{}{}
+	}
+	return recipients, nil
 }

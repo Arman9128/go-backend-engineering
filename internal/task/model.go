@@ -16,7 +16,49 @@ var (
 	// ErrOrderConflict means the client's view of a column is out of date:
 	// the task IDs it sent no longer match the column contents.
 	ErrOrderConflict = errors.New("task order is out of date")
+	// ErrForbidden means the user can see the board but their role does not
+	// allow the change.
+	ErrForbidden        = errors.New("operation not permitted for this board role")
+	ErrUserNotFound     = errors.New("user not found")
+	ErrMemberExists     = errors.New("user is already a board member")
+	ErrMemberNotFound   = errors.New("board member not found")
+	ErrInvalidBoardRole = errors.New("invalid board role")
 )
+
+// Board roles. The owner manages the board and its members, an editor
+// changes tasks, and a viewer only reads.
+const (
+	BoardRoleOwner  = "owner"
+	BoardRoleEditor = "editor"
+	BoardRoleViewer = "viewer"
+)
+
+// IsAssignableBoardRole reports whether role can be given to a member.
+// Ownership is not assignable: every board has exactly its creator as owner.
+func IsAssignableBoardRole(role string) bool {
+	return role == BoardRoleEditor || role == BoardRoleViewer
+}
+
+// CanEditBoard reports whether a member with role may change tasks.
+func CanEditBoard(role string) bool {
+	return role == BoardRoleOwner || role == BoardRoleEditor
+}
+
+// Actor is the user performing a board operation. Admin is true for global
+// administrators, who may act on any board as its owner.
+type Actor struct {
+	ID    uuid.UUID
+	Admin bool
+}
+
+type BoardMember struct {
+	BoardID   int64
+	UserID    uuid.UUID
+	Email     string
+	Name      string
+	Role      string
+	CreatedAt time.Time
+}
 
 // TaskMove moves a task to a status column of its board and sets the order
 // of that column in a single step. TaskIDs is the complete destination
@@ -33,6 +75,9 @@ type Board struct {
 	UserID    uuid.UUID
 	Name      string
 	IsDefault bool
+	// Role is the requesting user's role on the board; empty when the board
+	// was listed for an administrator who is not a member.
+	Role      string
 	TaskCount int
 	CreatedAt time.Time
 	UpdatedAt time.Time

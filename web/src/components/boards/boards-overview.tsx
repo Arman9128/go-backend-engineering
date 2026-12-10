@@ -8,6 +8,7 @@ type BoardItem = {
   id: number;
   name: string;
   is_default: boolean;
+  role: "owner" | "editor" | "viewer" | "admin";
   created_at: string;
   updated_at: string;
   task_count: number;
@@ -204,6 +205,11 @@ export default function BoardsOverview({
                 <h3>{board.name}</h3>
                 {board.is_default && (
                   <span className="board-default-badge">Default</span>
+                )}
+                {(board.role === "editor" || board.role === "viewer") && (
+                  <span className={`board-role-badge board-role-${board.role}`}>
+                    Shared · {board.role === "editor" ? "Editor" : "Viewer"}
+                  </span>
                 )}
               </div>
 

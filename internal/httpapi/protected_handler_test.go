@@ -947,6 +947,8 @@ func TestProtectedTaskCRUDMapsServiceErrors(t *testing.T) {
 	}{
 		{"PATCH not found", http.MethodPatch, task.ErrNotFound, http.StatusNotFound},
 		{"PATCH invalid transition", http.MethodPatch, task.ErrInvalidTransition, http.StatusConflict},
+		{"PATCH forbidden role", http.MethodPatch, task.ErrForbidden, http.StatusForbidden},
+		{"DELETE forbidden role", http.MethodDelete, task.ErrForbidden, http.StatusForbidden},
 		{"PATCH unexpected error", http.MethodPatch, errors.New("database unavailable"), http.StatusInternalServerError},
 		{"DELETE not found", http.MethodDelete, task.ErrNotFound, http.StatusNotFound},
 		{"DELETE unexpected error", http.MethodDelete, errors.New("database unavailable"), http.StatusInternalServerError},
