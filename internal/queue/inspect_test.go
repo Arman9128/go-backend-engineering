@@ -2,10 +2,13 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func TestRedisStreamStatsAndDeadLetters(t *testing.T) {
@@ -90,6 +93,41 @@ func TestRedisStreamStatsAndDeadLetters(t *testing.T) {
 		letter.Reason != "processing failed" || letter.Attempts != 1 ||
 		letter.OriginalMessageID != messages[0].ID || letter.FailedAt.IsZero() {
 		t.Fatalf("dead letter = %+v", letter)
+	}
+
+	// Replaying moves the entry back to the stream as a new message.
+	replayedID, err := redisClient.ReplayDeadLetter(ctx, dead, stream, letter.ID)
+	if err != nil {
+		t.Fatalf("replay dead letter: %v", err)
+	}
+	if length, _ := redisClient.client.XLen(ctx, dead).Result(); length != 0 {
+		t.Fatalf("dead letters after replay = %d, want 0", length)
+	}
+	replayed, err := redisClient.client.XRange(ctx, stream, replayedID, replayedID).Result()
+	if err != nil || len(replayed) != 1 {
+		t.Fatalf("replayed message: %v, %v", replayed, err)
+	}
+	if replayed[0].Values["event_id"] != strconv.FormatInt(messages[0].EventID, 10) ||
+		replayed[0].Values["event_type"] != "task.created" || replayed[0].Values["payload"] != `{"id":1}` {
+		t.Fatalf("replayed fields = %v", replayed[0].Values)
+	}
+	if _, err := redisClient.ReplayDeadLetter(ctx, dead, stream, letter.ID); !errors.Is(err, ErrDeadLetterNotFound) {
+		t.Fatalf("second replay error = %v, want ErrDeadLetterNotFound", err)
+	}
+
+	// Discarding deletes an entry once.
+	discardID, err := redisClient.client.XAdd(ctx, &redis.XAddArgs{Stream: dead, Values: map[string]interface{}{"event_id": 5}}).Result()
+	if err != nil {
+		t.Fatalf("add dead letter: %v", err)
+	}
+	if err := redisClient.DiscardDeadLetter(ctx, dead, discardID); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	if err := redisClient.DiscardDeadLetter(ctx, dead, discardID); !errors.Is(err, ErrDeadLetterNotFound) {
+		t.Fatalf("second discard error = %v, want ErrDeadLetterNotFound", err)
+	}
+	if _, err := redisClient.ReplayDeadLetter(ctx, dead, stream, "not-an-id"); err == nil {
+		t.Fatal("replay with an invalid ID succeeded")
 	}
 
 	// A missing dead-letter stream is empty.

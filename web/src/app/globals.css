@@ -4728,3 +4728,66 @@ h1 span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.jobs-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.jobs-table td.jobs-actions-cell {
+  text-align: right;
+}
+
+.jobs-actions-cell .jobs-action + .jobs-action {
+  margin-left: 6px;
+}
+
+.jobs-action {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #e3e7ef;
+  border-radius: 7px;
+  background: #fff;
+  color: #3b475b;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.jobs-action:hover:not(:disabled) {
+  border-color: #c9cff8;
+  color: #5b67e8;
+}
+
+.jobs-action.danger:hover:not(:disabled) {
+  border-color: #f2c4c4;
+  color: #d14343;
+}
+
+.jobs-action:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.jobs-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid #d9f0e5;
+  border-radius: 10px;
+  background: #effaf4;
+  color: #253247;
+  font-size: 12px;
+}
+
+.jobs-notice svg {
+  color: #0aac23;
+}

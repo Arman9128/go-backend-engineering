@@ -217,3 +217,97 @@ func TestMonitorSnapshotWithoutRedis(t *testing.T) {
 		t.Errorf("database part missing: %+v", snapshot)
 	}
 }
+
+type fakeDeadLetters struct {
+	fakeInspector
+	replayed  []string
+	discarded []string
+	missing   bool
+}
+
+func (f *fakeDeadLetters) ReplayDeadLetter(_ context.Context, dead, stream, id string) (string, error) {
+	if f.missing {
+		return "", queue.ErrDeadLetterNotFound
+	}
+	f.replayed = append(f.replayed, dead+">"+stream+":"+id)
+	return "9-0", nil
+}
+
+func (f *fakeDeadLetters) DiscardDeadLetter(_ context.Context, dead, id string) error {
+	if f.missing {
+		return queue.ErrDeadLetterNotFound
+	}
+	f.discarded = append(f.discarded, dead+":"+id)
+	return nil
+}
+
+func TestMonitorRetryOutboxEvents(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	monitor := NewMonitor(db, fakeInspector{}, Config{Stream: "s", Group: "g", DeadLetterStream: "s:dead"})
+
+	failed := insertEvent(t, db, "task.created", time.Hour, "failed")
+	otherFailed := insertEvent(t, db, "task.created", time.Hour, "failed")
+	retrying := insertEvent(t, db, "task.moved", time.Minute, "retrying")
+	published := insertEvent(t, db, "task.created", time.Minute, "published")
+	pending := insertEvent(t, db, "task.created", time.Second, "pending")
+
+	state := func(id int64) (attempts int, failedAt sql.NullTime, due bool) {
+		t.Helper()
+		if err := db.QueryRow(`
+			SELECT attempts, failed_at, next_attempt_at <= now() FROM outbox_events WHERE id = $1
+		`, id).Scan(&attempts, &failedAt, &due); err != nil {
+			t.Fatalf("read event %d: %v", id, err)
+		}
+		return
+	}
+
+	for _, id := range []int64{failed, retrying} {
+		if err := monitor.RetryOutboxEvent(ctx, id); err != nil {
+			t.Fatalf("retry %d: %v", id, err)
+		}
+		if attempts, failedAt, due := state(id); attempts != 0 || failedAt.Valid || !due {
+			t.Errorf("event %d after retry: attempts %d, failed %v, due %v", id, attempts, failedAt.Valid, due)
+		}
+	}
+
+	// Published, never-failed and unknown events have nothing to retry.
+	for _, id := range []int64{published, pending, 999999} {
+		if err := monitor.RetryOutboxEvent(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("retry %d error = %v, want ErrNotFound", id, err)
+		}
+	}
+
+	count, err := monitor.RetryFailedOutboxEvents(ctx)
+	if err != nil || count != 1 {
+		t.Fatalf("retry all failed = %d, %v; want 1", count, err)
+	}
+	if _, failedAt, _ := state(otherFailed); failedAt.Valid {
+		t.Error("failed event still failed after retrying all")
+	}
+}
+
+func TestMonitorDeadLetterActions(t *testing.T) {
+	redis := &fakeDeadLetters{}
+	monitor := NewMonitor(nil, redis, Config{Stream: "s", Group: "g", DeadLetterStream: "s:dead"})
+	ctx := context.Background()
+
+	if err := monitor.ReplayDeadLetter(ctx, "1-0"); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if err := monitor.DiscardDeadLetter(ctx, "2-0"); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	if len(redis.replayed) != 1 || redis.replayed[0] != "s:dead>s:1-0" ||
+		len(redis.discarded) != 1 || redis.discarded[0] != "s:dead:2-0" {
+		t.Fatalf("replayed %v, discarded %v", redis.replayed, redis.discarded)
+	}
+
+	redis.missing = true
+	if err := monitor.ReplayDeadLetter(ctx, "1-0"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("replay missing = %v, want ErrNotFound", err)
+	}
+	if err := monitor.DiscardDeadLetter(ctx, "1-0"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("discard missing = %v, want ErrNotFound", err)
+	}
+}

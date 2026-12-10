@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/identity"
@@ -14,6 +18,10 @@ import (
 // *monitoring.Monitor implements it.
 type JobMonitor interface {
 	Snapshot(ctx context.Context) (monitoring.Snapshot, error)
+	RetryOutboxEvent(ctx context.Context, id int64) error
+	RetryFailedOutboxEvents(ctx context.Context) (int, error)
+	ReplayDeadLetter(ctx context.Context, entryID string) error
+	DiscardDeadLetter(ctx context.Context, entryID string) error
 }
 
 // SetJobMonitor enables GET /admin/jobs.
@@ -22,7 +30,117 @@ func (h *Handler) SetJobMonitor(monitor JobMonitor) {
 }
 
 func (h *Handler) registerJobRoutes(mux *http.ServeMux, identityHandler *IdentityHandler) {
-	mux.Handle("GET /admin/jobs", identityHandler.RequireAuthentication(http.HandlerFunc(h.jobSnapshot)))
+	admin := func(handler http.HandlerFunc) http.Handler {
+		return identityHandler.RequireAuthentication(requireAdmin(handler))
+	}
+	mutation := func(handler http.HandlerFunc) http.Handler {
+		return validateOrigin(identityHandler.allowedOrigin, admin(handler))
+	}
+
+	mux.Handle("GET /admin/jobs", admin(h.jobSnapshot))
+	mux.Handle("POST /admin/jobs/outbox/retry-failed", mutation(h.retryFailedOutboxEvents))
+	mux.Handle("POST /admin/jobs/outbox/{id}/retry", mutation(h.retryOutboxEvent))
+	mux.Handle("POST /admin/jobs/dead-letters/{id}/replay", mutation(h.replayDeadLetter))
+	mux.Handle("DELETE /admin/jobs/dead-letters/{id}", mutation(h.discardDeadLetter))
+}
+
+// requireAdmin lets administrators through: job data and actions cover
+// every user's events.
+func requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := authenticatedTaskUser(w, r)
+		if !ok {
+			return
+		}
+		if user.Role != identity.RoleAdmin {
+			writeJSON(w, http.StatusForbidden, errorResponse{Error: "administrator access required"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+// writeJobActionError answers a failed job action.
+func writeJobActionError(w http.ResponseWriter, err error, action string) {
+	if errors.Is(err, monitoring.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "nothing to " + action + ": it was already handled or does not exist"})
+		return
+	}
+	log.Printf("job action %q failed: %v", action, err)
+	writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to " + action})
+}
+
+func logJobAction(r *http.Request, action string) {
+	if user, ok := AuthenticatedUser(r.Context()); ok {
+		log.Printf("job action by admin %s: %s", user.ID, action)
+	}
+}
+
+func (h *Handler) retryOutboxEvent(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid event ID"})
+		return
+	}
+	if err := h.jobMonitor.RetryOutboxEvent(r.Context(), id); err != nil {
+		writeJobActionError(w, err, "retry")
+		return
+	}
+	logJobAction(r, fmt.Sprintf("retry outbox event %d", id))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type retryFailedResponse struct {
+	Retried int `json:"retried"`
+}
+
+func (h *Handler) retryFailedOutboxEvents(w http.ResponseWriter, r *http.Request) {
+	count, err := h.jobMonitor.RetryFailedOutboxEvents(r.Context())
+	if err != nil {
+		writeJobActionError(w, err, "retry failed events")
+		return
+	}
+	logJobAction(r, fmt.Sprintf("retry %d failed outbox events", count))
+	writeJSON(w, http.StatusOK, retryFailedResponse{Retried: count})
+}
+
+func (h *Handler) replayDeadLetter(w http.ResponseWriter, r *http.Request) {
+	entryID := r.PathValue("id")
+	if !validStreamEntryID(entryID) {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid dead letter ID"})
+		return
+	}
+	if err := h.jobMonitor.ReplayDeadLetter(r.Context(), entryID); err != nil {
+		writeJobActionError(w, err, "replay")
+		return
+	}
+	logJobAction(r, "replay dead letter "+entryID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) discardDeadLetter(w http.ResponseWriter, r *http.Request) {
+	entryID := r.PathValue("id")
+	if !validStreamEntryID(entryID) {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid dead letter ID"})
+		return
+	}
+	if err := h.jobMonitor.DiscardDeadLetter(r.Context(), entryID); err != nil {
+		writeJobActionError(w, err, "discard")
+		return
+	}
+	logJobAction(r, "discard dead letter "+entryID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// validStreamEntryID accepts a Redis stream entry ID such as 1765440000000-0.
+func validStreamEntryID(id string) bool {
+	milliseconds, sequence, found := strings.Cut(id, "-")
+	if !found {
+		return false
+	}
+	_, msErr := strconv.ParseUint(milliseconds, 10, 64)
+	_, seqErr := strconv.ParseUint(sequence, 10, 64)
+	return msErr == nil && seqErr == nil
 }
 
 // Durations are milliseconds; null when there was nothing to measure.
@@ -208,18 +326,8 @@ func newJobSnapshotResponse(snapshot monitoring.Snapshot) jobSnapshotResponse {
 	return response
 }
 
-// jobSnapshot serves the pipeline's state to administrators only: it
-// covers every user's events.
+// jobSnapshot serves the pipeline's state.
 func (h *Handler) jobSnapshot(w http.ResponseWriter, r *http.Request) {
-	user, ok := authenticatedTaskUser(w, r)
-	if !ok {
-		return
-	}
-	if user.Role != identity.RoleAdmin {
-		writeJSON(w, http.StatusForbidden, errorResponse{Error: "administrator access required"})
-		return
-	}
-
 	snapshot, err := h.jobMonitor.Snapshot(r.Context())
 	if err != nil {
 		log.Printf("job monitoring snapshot failed: %v", err)

@@ -9,6 +9,8 @@ import {
   faCircleExclamation,
   faPause,
   faPlay,
+  faRotateRight,
+  faTrashCan,
   faTriangleExclamation,
 } from "@fortawesome/free-solid-svg-icons";
 import {
@@ -123,9 +125,14 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
   const [paused, setPaused] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loading = useRef(false);
+  // The action running now, as "<kind>:<id>", and its outcome.
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  // The dead letter whose discard waits for a second click.
+  const [confirmDiscard, setConfirmDiscard] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (loading.current || document.hidden) return;
+  const refresh = useCallback(async (force = false) => {
+    if (loading.current || (!force && document.hidden)) return;
     loading.current = true;
     try {
       const response = await fetch("/api/admin/jobs", { cache: "no-store" });
@@ -150,6 +157,40 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
     const timer = window.setInterval(() => void refresh(), REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [paused, refresh]);
+
+  // runAction sends one job action, reports the outcome and reloads the
+  // snapshot so the tables show the result.
+  async function runAction(
+    key: string,
+    url: string,
+    method: "POST" | "DELETE",
+    success: (response: Response) => Promise<string>,
+  ) {
+    if (busyAction) return;
+    setBusyAction(key);
+    setNotice(null);
+    try {
+      const response = await fetch(url, { method });
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      if (!response.ok) {
+        const data = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error || `Request failed (HTTP ${response.status})`);
+      }
+      setNotice({ ok: true, text: await success(response) });
+    } catch (actionError) {
+      setNotice({
+        ok: false,
+        text: actionError instanceof Error ? actionError.message : "Request failed",
+      });
+    } finally {
+      setBusyAction(null);
+      setConfirmDiscard(null);
+      await refresh(true);
+    }
+  }
 
   const { outbox, processing, stream, dead_letters: deadLetters } = snapshot;
   const generatedAt = new Date(snapshot.generated_at).getTime();
@@ -235,6 +276,13 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
       {error && (
         <p className="boards-error" role="alert">
           {error}. Showing the last loaded status.
+        </p>
+      )}
+
+      {notice && (
+        <p className={notice.ok ? "jobs-notice" : "boards-error"} role="status">
+          {notice.ok && <FontAwesomeIcon icon={faCircleCheck} aria-hidden="true" />}
+          {notice.text}
         </p>
       )}
 
@@ -428,15 +476,36 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
       </section>
 
       <section className="jobs-panel">
-        <header>
-          <h2>Outbox failures</h2>
-          <p>Newest events that failed to publish: retried with a growing delay, then given up.</p>
+        <header className="jobs-panel-header">
+          <div>
+            <h2>Outbox failures</h2>
+            <p>
+              Newest events that failed to publish: retried with a growing delay, then given up.
+              Retrying starts the attempts over and publishes the event at once.
+            </p>
+          </div>
+          {outbox.failed > 0 && (
+            <button
+              type="button"
+              className="jobs-action"
+              disabled={busyAction !== null}
+              onClick={() =>
+                void runAction("retry-all", "/api/admin/jobs/outbox/retry-failed", "POST", async (response) => {
+                  const { retried } = (await response.json()) as { retried: number };
+                  return `${plural(retried, "failed event")} queued again.`;
+                })
+              }
+            >
+              <FontAwesomeIcon icon={faRotateRight} />
+              Retry all failed ({outbox.failed})
+            </button>
+          )}
         </header>
         {snapshot.failures.length > 0 ? (
           <div className="viz-table-wrap">
             <table className="viz-table jobs-table">
               <thead>
-                <tr><th>Event</th><th>Type</th><th>State</th><th>Attempts</th><th>Last error</th><th>Created</th></tr>
+                <tr><th>Event</th><th>Type</th><th>State</th><th>Attempts</th><th>Last error</th><th>Created</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {snapshot.failures.map((failure) => (
@@ -459,6 +528,24 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
                     <td>{failure.attempts}</td>
                     <td className="jobs-error-cell" title={failure.last_error}>{failure.last_error || "—"}</td>
                     <td>{formatDateTime(failure.created_at)}</td>
+                    <td className="jobs-actions-cell">
+                      <button
+                        type="button"
+                        className="jobs-action"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void runAction(
+                            `retry:${failure.id}`,
+                            `/api/admin/jobs/outbox/${failure.id}/retry`,
+                            "POST",
+                            async () => `Event #${failure.id} queued for publication.`,
+                          )
+                        }
+                      >
+                        <FontAwesomeIcon icon={faRotateRight} />
+                        {busyAction === `retry:${failure.id}` ? "Retrying…" : failure.failed_at ? "Retry" : "Retry now"}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -473,7 +560,8 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
         <header>
           <h2>Dead letters</h2>
           <p>
-            Messages the workers gave up on after repeated failures, newest first
+            Messages the workers gave up on after repeated failures, newest first. Replaying sends
+            one back to the workers; one already processed is skipped
             {deadLetters.count > deadLetters.recent.length
               ? ` (${deadLetters.recent.length} of ${deadLetters.count})`
               : ""}
@@ -484,7 +572,7 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
           <div className="viz-table-wrap">
             <table className="viz-table jobs-table">
               <thead>
-                <tr><th>Event</th><th>Type</th><th>Deliveries</th><th>Reason</th><th>Failed</th></tr>
+                <tr><th>Event</th><th>Type</th><th>Deliveries</th><th>Reason</th><th>Failed</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {deadLetters.recent.map((letter) => (
@@ -494,6 +582,50 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
                     <td>{letter.attempts}</td>
                     <td className="jobs-error-cell" title={letter.reason}>{letter.reason || "—"}</td>
                     <td>{formatDateTime(letter.failed_at)}</td>
+                    <td className="jobs-actions-cell">
+                      <button
+                        type="button"
+                        className="jobs-action"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          void runAction(
+                            `replay:${letter.id}`,
+                            `/api/admin/jobs/dead-letters/${letter.id}/replay`,
+                            "POST",
+                            async () => `Event #${letter.event_id} sent back to the workers.`,
+                          )
+                        }
+                      >
+                        <FontAwesomeIcon icon={faRotateRight} />
+                        {busyAction === `replay:${letter.id}` ? "Replaying…" : "Replay"}
+                      </button>
+                      <button
+                        type="button"
+                        className="jobs-action danger"
+                        disabled={busyAction !== null}
+                        onClick={() => {
+                          // The first click asks; the second deletes.
+                          if (confirmDiscard !== letter.id) {
+                            setConfirmDiscard(letter.id);
+                            return;
+                          }
+                          void runAction(
+                            `discard:${letter.id}`,
+                            `/api/admin/jobs/dead-letters/${letter.id}`,
+                            "DELETE",
+                            async () => `Dead letter for event #${letter.event_id} deleted.`,
+                          );
+                        }}
+                        onBlur={() => setConfirmDiscard((current) => (current === letter.id ? null : current))}
+                      >
+                        <FontAwesomeIcon icon={faTrashCan} />
+                        {busyAction === `discard:${letter.id}`
+                          ? "Deleting…"
+                          : confirmDiscard === letter.id
+                            ? "Delete for good?"
+                            : "Discard"}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

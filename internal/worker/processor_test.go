@@ -227,6 +227,40 @@ func TestTaskProcessorProcessTaskServiceError(t *testing.T) {
 	}
 }
 
+// A task edited before the worker reached its task.created event is still
+// that task and is processed.
+func TestTaskProcessorProcessEditedTask(t *testing.T) {
+	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+
+	payload, err := json.Marshal(TaskCreatedEvent{
+		ID:          10,
+		Name:        "event-task",
+		Description: "original",
+		CreatedAt:   createdAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := &mockTaskService{
+		task: task.Task{
+			ID:          10,
+			Name:        "renamed-task",
+			Description: "<p>edited</p>",
+			CreatedAt:   createdAt,
+		},
+	}
+
+	message := queue.Message{EventID: 1, EventType: "task.created", Payload: payload}
+	if err := NewTaskProcessor(service).Process(context.Background(), message); err != nil {
+		t.Fatalf("Process() error = %v, want nil", err)
+	}
+	if service.completionCalls != 1 || service.completionID != 10 {
+		t.Fatalf("completion calls = %d for task %d, want 1 for task 10", service.completionCalls, service.completionID)
+	}
+}
+
+// A task with another creation time is not the task of the event.
 func TestTaskProcessorProcessMismatchedTask(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
@@ -242,21 +276,17 @@ func TestTaskProcessorProcessMismatchedTask(t *testing.T) {
 	service := &mockTaskService{
 		task: task.Task{
 			ID:        10,
-			Name:      "different-task",
-			CreatedAt: createdAt,
+			Name:      "event-task",
+			CreatedAt: createdAt.Add(time.Second),
 		},
 	}
 
-	processor := NewTaskProcessor(service)
-
-	message := queue.Message{
-		EventID:   1,
-		EventType: "task.created",
-		Payload:   payload,
-	}
-
-	if err := processor.Process(context.Background(), message); err == nil {
+	message := queue.Message{EventID: 1, EventType: "task.created", Payload: payload}
+	if err := NewTaskProcessor(service).Process(context.Background(), message); err == nil {
 		t.Fatal("Process() error = nil, want mismatch error")
+	}
+	if service.completionCalls != 0 {
+		t.Fatalf("completion calls = %d, want 0", service.completionCalls)
 	}
 }
 

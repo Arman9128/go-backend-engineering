@@ -78,11 +78,11 @@ func (p *TaskProcessor) Process(ctx context.Context, message queue.Message) erro
 		return fmt.Errorf("get task %d for event %d: %w", event.ID, message.EventID, err)
 	}
 
-	if foundTask.ID != event.ID ||
-		foundTask.Name != event.Name ||
-		foundTask.Description != event.Description ||
-		!foundTask.CreatedAt.Equal(event.CreatedAt) {
-		return fmt.Errorf("task data does not match event %d", message.EventID)
+	// Only fields that never change identify the task: its name and
+	// description may have been edited since the event was written, and
+	// the task is still the one the event describes.
+	if foundTask.ID != event.ID || !foundTask.CreatedAt.Equal(event.CreatedAt) {
+		return fmt.Errorf("task %d does not match event %d", event.ID, message.EventID)
 	}
 
 	if err := p.taskService.MarkTaskProcessed(ctx, event.ID); err != nil {

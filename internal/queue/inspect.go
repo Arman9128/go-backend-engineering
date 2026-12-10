@@ -165,3 +165,78 @@ func isNoSuchKey(err error) bool {
 	var redisErr redis.Error
 	return errors.As(err, &redisErr) && strings.Contains(strings.ToLower(redisErr.Error()), "no such key")
 }
+
+// ErrDeadLetterNotFound means the dead-letter stream has no entry with the
+// given ID, for example because it was already replayed or discarded.
+var ErrDeadLetterNotFound = errors.New("dead letter not found")
+
+// replayDeadLetter moves one dead-letter entry back to the stream as a new
+// message with the original event fields, in one atomic step.
+var replayDeadLetter = redis.NewScript(`
+	local entries = redis.call('XRANGE', KEYS[1], ARGV[1], ARGV[1])
+	if #entries == 0 then
+		return 0
+	end
+
+	local fields = entries[1][2]
+	local values = {}
+	for i = 1, #fields, 2 do
+		values[fields[i]] = fields[i + 1]
+	end
+	if not values['event_id'] or not values['event_type'] or not values['payload'] then
+		return redis.error_reply('dead letter is missing event fields')
+	end
+
+	local id = redis.call(
+		'XADD', KEYS[2], '*',
+		'event_id', values['event_id'],
+		'event_type', values['event_type'],
+		'payload', values['payload']
+	)
+	redis.call('XDEL', KEYS[1], ARGV[1])
+	return id
+`)
+
+// ReplayDeadLetter moves the dead-letter entry back to stream, where the
+// consumer group delivers it again, and returns the new message ID.
+func (r *RedisClient) ReplayDeadLetter(ctx context.Context, deadLetterStream, stream, entryID string) (string, error) {
+	if deadLetterStream == "" || stream == "" || !validEntryID(entryID) {
+		return "", fmt.Errorf("replay dead letter: streams and a valid entry ID are required")
+	}
+	result, err := replayDeadLetter.Run(ctx, r.client, []string{deadLetterStream, stream}, entryID).Result()
+	if err != nil {
+		return "", fmt.Errorf("replay dead letter %s: %w", entryID, err)
+	}
+	messageID, ok := result.(string)
+	if !ok {
+		return "", ErrDeadLetterNotFound
+	}
+	return messageID, nil
+}
+
+// DiscardDeadLetter deletes the dead-letter entry.
+func (r *RedisClient) DiscardDeadLetter(ctx context.Context, deadLetterStream, entryID string) error {
+	if deadLetterStream == "" || !validEntryID(entryID) {
+		return fmt.Errorf("discard dead letter: stream and a valid entry ID are required")
+	}
+	deleted, err := r.client.XDel(ctx, deadLetterStream, entryID).Result()
+	if err != nil {
+		return fmt.Errorf("discard dead letter %s: %w", entryID, err)
+	}
+	if deleted == 0 {
+		return ErrDeadLetterNotFound
+	}
+	return nil
+}
+
+// validEntryID accepts a complete stream entry ID: milliseconds, a dash
+// and a sequence number.
+func validEntryID(id string) bool {
+	milliseconds, sequence, found := strings.Cut(id, "-")
+	if !found {
+		return false
+	}
+	_, msErr := strconv.ParseUint(milliseconds, 10, 64)
+	_, seqErr := strconv.ParseUint(sequence, 10, 64)
+	return msErr == nil && seqErr == nil
+}

@@ -171,6 +171,8 @@ The following functionality has already been implemented in the repository.
 - Atomic processing mark: the worker sets `processed_at` once and never changes the task's status, which belongs to the board's workflow.
 - Pending message recovery.
 - Graceful worker and application shutdown.
+- The worker identifies a task by its ID and creation time, so a task edited before its `task.created` event is processed is still processed instead of failing into the dead-letter stream.
+- Job actions for administrators: `POST /admin/jobs/outbox/{id}/retry` makes a failed or waiting outbox event due now with its attempts reset, `POST /admin/jobs/outbox/retry-failed` does it for every failed event, `POST /admin/jobs/dead-letters/{id}/replay` moves a dead letter back to the stream, and `DELETE /admin/jobs/dead-letters/{id}` deletes it. Each action is logged with the administrator's ID.
 - Job monitoring for administrators: `GET /admin/jobs` returns the outbox state (pending, retrying, failed, oldest pending event, publication latency), the stream and consumer group (length, undelivered and unacknowledged messages, consumers), the dead-letter stream, worker processing (in progress, stale leases, end-to-end latency), and events per hour and per type over the last 24 hours. The `/admin/jobs` page shows it as a pipeline and refreshes every 5 seconds.
 
 ### Authentication and Security
@@ -503,13 +505,7 @@ Each event now has a retry schedule (`next_attempt_at`) and a terminal state (`f
 - After 20 attempts, about an hour of retries, the event is marked failed and is no longer retried. An event that cannot succeed, such as an unsupported event type, is marked failed at once.
 - The publisher takes the oldest event that is due, skipping any task that still has an earlier event waiting for a retry. Events of one task stay in order; other tasks are not held up.
 
-Failed events keep their `last_error`. Once the cause is fixed, they can be queued again:
-
-```sql
-UPDATE outbox_events
-SET failed_at = NULL, attempts = 0, next_attempt_at = NOW()
-WHERE failed_at IS NOT NULL;
-```
+Failed events keep their `last_error`. Once the cause is fixed, an administrator queues them again from the `/admin/jobs` page, one at a time or all at once. A retried event goes out after any later events of the same task that were already published; pages that already applied a later event of the task ignore it, but a page opened in between may show the older state until the task changes again or the page is reloaded.
 
 ### Job monitoring
 
@@ -519,6 +515,7 @@ WHERE failed_at IS NOT NULL;
 - **Cost.** Pending and failed events are counted through partial indexes (migration 023 adds the one for failed events). The 24-hour figures need no index on `created_at`: ids grow with creation time, so the query finds the newest event older than 24 hours by walking the primary key backwards and reads only the ids after it.
 - **Health.** The page marks the outbox *critical* when an event gave up and *warning* when events are retrying or the oldest pending one waits over a minute; the stream when its group is missing or Redis is unreachable, or when more than 100 messages are undelivered or one has waited over 30 seconds (the claim threshold); the workers when no consumer read in the last 10 seconds (they block for 2 seconds at a time), or when fewer are active than configured or a processing lease ran out.
 - **Access.** Administrators only: the snapshot covers every user's events.
+- **Dead letters.** Replaying runs one Lua script that adds the entry's event fields to the stream as a new message and deletes the entry, so a message is never lost or duplicated between the two streams. The worker's idempotency record skips an event that was processed after all.
 
 ### Client IP addresses and login rate limits
 
