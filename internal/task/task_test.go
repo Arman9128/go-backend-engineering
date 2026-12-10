@@ -148,25 +148,25 @@ func (m *ownedMockStorage) GetByIDForAdminContext(
 }
 
 func (m *ownedMockStorage) UpdateForUserContext(
-	ctx context.Context, userID uuid.UUID, id int64, name, description string,
+	ctx context.Context, userID uuid.UUID, id int64, edit TaskEdit,
 ) error {
 	m.mutationUpdateUserCalls++
 	m.ownedContext = ctx
 	m.ownedUserID = userID
 	m.ownedTaskID = id
-	m.mutationName = name
-	m.mutationDescription = description
+	m.mutationName = edit.Name
+	m.mutationDescription = edit.Description
 	return m.ownedStorageErr
 }
 
 func (m *ownedMockStorage) UpdateForAdminContext(
-	ctx context.Context, id int64, name, description string,
+	ctx context.Context, id int64, edit TaskEdit,
 ) error {
 	m.mutationUpdateAdminCalls++
 	m.ownedContext = ctx
 	m.ownedTaskID = id
-	m.mutationName = name
-	m.mutationDescription = description
+	m.mutationName = edit.Name
+	m.mutationDescription = edit.Description
 	return m.ownedStorageErr
 }
 
@@ -580,7 +580,7 @@ func TestTaskMutationService(t *testing.T) {
 		storage := newOwnedMockStorage()
 		service := NewService("Test API", storage)
 
-		err := service.UpdateUserTask(ctx, userID, 125, "  send-email  ", "  important task  ")
+		err := service.UpdateUserTask(ctx, userID, 125, TaskEdit{Name: "  send-email  ", Description: "  important task  "})
 		if err != nil {
 			t.Fatalf("UpdateUserTask: %v", err)
 		}
@@ -599,7 +599,7 @@ func TestTaskMutationService(t *testing.T) {
 		storage := newOwnedMockStorage()
 		service := NewService("Test API", storage)
 
-		if err := service.UpdateAnyTask(ctx, 126, "  review  ", "  details  "); err != nil {
+		if err := service.UpdateAnyTask(ctx, 126, TaskEdit{Name: "  review  ", Description: "  details  "}); err != nil {
 			t.Fatalf("UpdateAnyTask: %v", err)
 		}
 		if storage.mutationUpdateAdminCalls != 1 || storage.ownedTaskID != 126 {
@@ -644,11 +644,11 @@ func TestTaskMutationService(t *testing.T) {
 			name string
 			call func() error
 		}{
-			{"zero user ID", func() error { return service.UpdateUserTask(ctx, uuid.Nil, 1, "name", "") }},
-			{"invalid user task ID", func() error { return service.UpdateUserTask(ctx, userID, 0, "name", "") }},
-			{"empty user task name", func() error { return service.UpdateUserTask(ctx, userID, 1, "  ", "") }},
-			{"invalid admin task ID", func() error { return service.UpdateAnyTask(ctx, 0, "name", "") }},
-			{"empty admin task name", func() error { return service.UpdateAnyTask(ctx, 1, "  ", "") }},
+			{"zero user ID", func() error { return service.UpdateUserTask(ctx, uuid.Nil, 1, TaskEdit{Name: "name", Description: ""}) }},
+			{"invalid user task ID", func() error { return service.UpdateUserTask(ctx, userID, 0, TaskEdit{Name: "name", Description: ""}) }},
+			{"empty user task name", func() error { return service.UpdateUserTask(ctx, userID, 1, TaskEdit{Name: "  ", Description: ""}) }},
+			{"invalid admin task ID", func() error { return service.UpdateAnyTask(ctx, 0, TaskEdit{Name: "name", Description: ""}) }},
+			{"empty admin task name", func() error { return service.UpdateAnyTask(ctx, 1, TaskEdit{Name: "  ", Description: ""}) }},
 			{"zero user ID on delete", func() error { return service.DeleteUserTask(ctx, uuid.Nil, 1) }},
 			{"invalid user task ID on delete", func() error { return service.DeleteUserTask(ctx, userID, 0) }},
 			{"invalid admin task ID on delete", func() error { return service.DeleteAnyTask(ctx, 0) }},
@@ -678,8 +678,8 @@ func TestTaskMutationService(t *testing.T) {
 			name string
 			call func() error
 		}{
-			{"update user", func() error { return service.UpdateUserTask(ctx, userID, 1, "name", "") }},
-			{"update admin", func() error { return service.UpdateAnyTask(ctx, 1, "name", "") }},
+			{"update user", func() error { return service.UpdateUserTask(ctx, userID, 1, TaskEdit{Name: "name", Description: ""}) }},
+			{"update admin", func() error { return service.UpdateAnyTask(ctx, 1, TaskEdit{Name: "name", Description: ""}) }},
 			{"delete user", func() error { return service.DeleteUserTask(ctx, userID, 1) }},
 			{"delete admin", func() error { return service.DeleteAnyTask(ctx, 1) }},
 		}
@@ -700,8 +700,10 @@ func TestTaskMutationService(t *testing.T) {
 		cancel()
 
 		calls := []func() error{
-			func() error { return service.UpdateUserTask(canceledCtx, userID, 1, "name", "") },
-			func() error { return service.UpdateAnyTask(canceledCtx, 1, "name", "") },
+			func() error {
+				return service.UpdateUserTask(canceledCtx, userID, 1, TaskEdit{Name: "name", Description: ""})
+			},
+			func() error { return service.UpdateAnyTask(canceledCtx, 1, TaskEdit{Name: "name", Description: ""}) },
 			func() error { return service.DeleteUserTask(canceledCtx, userID, 1) },
 			func() error { return service.DeleteAnyTask(canceledCtx, 1) },
 		}
@@ -728,5 +730,68 @@ func TestValidateTaskOrder(t *testing.T) {
 	}
 	if err := validateTaskOrder(1, 7, []int64{1, 1}); err == nil {
 		t.Fatal("expected validation error for duplicate task IDs")
+	}
+}
+
+func TestCreateUserTask(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	boardID := int64(4)
+
+	storage := newOwnedMockStorage()
+	service := NewService("test", storage)
+	created, err := service.CreateUserTask(ctx, userID, NewTask{
+		BoardID:     &boardID,
+		StatusID:    9,
+		Name:        "  Fix login  ",
+		Description: `<p>See <a href="javascript:x()">log</a></p><script>x()</script>`,
+		Priority:    PriorityHigh,
+	})
+	if err != nil {
+		t.Fatalf("CreateUserTask: %v", err)
+	}
+	saved := storage.ownedTask
+	if created != saved || saved.Name != "Fix login" || saved.BoardID != boardID ||
+		saved.Status.ID != 9 || saved.Priority != PriorityHigh {
+		t.Errorf("saved task = %+v", saved)
+	}
+	if saved.Description != "<p>See log</p>" {
+		t.Errorf("description = %q, want it sanitized", saved.Description)
+	}
+
+	if _, err := service.CreateUserTask(ctx, userID, NewTask{Name: "default"}); err != nil {
+		t.Fatalf("CreateUserTask without options: %v", err)
+	}
+	if storage.ownedTask.Priority != DefaultPriority || storage.ownedTask.Status.ID != 0 {
+		t.Errorf("defaults = %+v, want medium priority and initial status", storage.ownedTask)
+	}
+}
+
+func TestCreateUserTaskRejectsInvalidInput(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	boardID := int64(4)
+
+	tests := []struct {
+		name  string
+		draft NewTask
+		want  error
+	}{
+		{"empty name", NewTask{Name: " "}, ErrInvalidTask},
+		{"unknown priority", NewTask{Name: "x", Priority: "urgent"}, ErrInvalidTask},
+		{"status without board", NewTask{Name: "x", StatusID: 3}, ErrInvalidTask},
+		{"negative status", NewTask{Name: "x", BoardID: &boardID, StatusID: -1}, ErrStatusNotFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			storage := newOwnedMockStorage()
+			_, err := NewService("test", storage).CreateUserTask(ctx, userID, test.draft)
+			if !errors.Is(err, test.want) {
+				t.Errorf("error = %v, want %v", err, test.want)
+			}
+			if storage.saveForUserCalls != 0 {
+				t.Error("invalid task was saved")
+			}
+		})
 	}
 }

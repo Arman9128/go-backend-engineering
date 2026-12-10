@@ -49,7 +49,7 @@ func TestWorkflowServiceNormalizesDrafts(t *testing.T) {
 	actor := Actor{ID: uuid.New()}
 
 	_, err := service.CreateBoardStatus(context.Background(), actor, 1, StatusDraft{
-		Name: ptr("  Review  "), Color: ptr(" #AA00FF "), Category: ptr(CategoryInProgress),
+		Name: ptr("  Review  "), Color: ptr(" #AA00FF "),
 	})
 	if err != nil {
 		t.Fatalf("create status: %v", err)
@@ -70,7 +70,7 @@ func TestWorkflowServiceValidatesBeforeStorage(t *testing.T) {
 	ctx := context.Background()
 	actor := Actor{ID: uuid.New()}
 	valid := func() StatusDraft {
-		return StatusDraft{Name: ptr("Review"), Color: ptr("#aa00ff"), Category: ptr(CategoryDone)}
+		return StatusDraft{Name: ptr("Review"), Color: ptr("#aa00ff")}
 	}
 
 	tests := []struct {
@@ -97,12 +97,6 @@ func TestWorkflowServiceValidatesBeforeStorage(t *testing.T) {
 		{"bad color", func(s *Service) error {
 			draft := valid()
 			draft.Color = ptr("red")
-			_, err := s.CreateBoardStatus(ctx, actor, 1, draft)
-			return err
-		}, ErrInvalidStatus},
-		{"unknown category", func(s *Service) error {
-			draft := valid()
-			draft.Category = ptr("archived")
 			_, err := s.CreateBoardStatus(ctx, actor, 1, draft)
 			return err
 		}, ErrInvalidStatus},

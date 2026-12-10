@@ -86,11 +86,11 @@ func TestWorkflowRoutesPassArguments(t *testing.T) {
 	t.Run("create as admin", func(t *testing.T) {
 		handler, service := newWorkflowTestHandler(t, identity.RoleAdmin)
 		recorder := serveMemberRequest(handler, http.MethodPost, "/boards/7/statuses",
-			`{"name":"Review","color":"#aa00ff","category":"in_progress"}`, testOrigin)
+			`{"name":"Review","color":"#aa00ff"}`, testOrigin)
 		if recorder.Code != http.StatusCreated || !service.actor.Admin {
 			t.Fatalf("status = %d, actor = %+v: %s", recorder.Code, service.actor, recorder.Body.String())
 		}
-		if *service.draft.Name != "Review" || *service.draft.Category != "in_progress" || service.draft.IsInitial != nil {
+		if *service.draft.Name != "Review" || *service.draft.Color != "#aa00ff" || service.draft.IsInitial != nil {
 			t.Errorf("draft = %+v", service.draft)
 		}
 	})
@@ -163,7 +163,7 @@ func TestWorkflowRoutesMapServiceErrors(t *testing.T) {
 			handler, service := newWorkflowTestHandler(t, identity.RoleUser)
 			service.err = test.err
 			recorder := serveMemberRequest(handler, http.MethodPost, "/boards/7/statuses",
-				`{"name":"Review","color":"#aa00ff","category":"done"}`, testOrigin)
+				`{"name":"Review","color":"#aa00ff"}`, testOrigin)
 			if recorder.Code != test.want {
 				t.Fatalf("status = %d, want %d: %s", recorder.Code, test.want, recorder.Body.String())
 			}

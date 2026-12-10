@@ -36,6 +36,10 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 	if tags == nil {
 		tags = []string{}
 	}
+	priority := taskData.Priority
+	if priority == "" {
+		priority = task.DefaultPriority
+	}
 
 	var (
 		taskID    int64
@@ -55,20 +59,26 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 			return err
 		}
 
-		if err := tx.QueryRowContext(ctx, `
-			SELECT s.id, s.name, s.category, s.color,
+		// The requested status, or the board's initial one; the new task
+		// goes to the end of that column.
+		err := tx.QueryRowContext(ctx, `
+			SELECT s.id, s.name, s.color,
 			       (SELECT COALESCE(MAX(t.position), -1) + 1 FROM tasks AS t WHERE t.status_id = s.id)
 			FROM board_statuses AS s
-			WHERE s.board_id = $1 AND s.is_initial
-		`, boardID).Scan(&status.ID, &status.Name, &status.Category, &status.Color, &position); err != nil {
-			return fmt.Errorf("get initial status of board %d: %w", boardID, err)
+			WHERE s.board_id = $1 AND (CASE WHEN $2::bigint > 0 THEN s.id = $2 ELSE s.is_initial END)
+		`, boardID, taskData.Status.ID).Scan(&status.ID, &status.Name, &status.Color, &position)
+		if errors.Is(err, sql.ErrNoRows) && taskData.Status.ID > 0 {
+			return task.ErrStatusNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("get status of board %d for a new task: %w", boardID, err)
 		}
 
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (user_id, board_id, status_id, name, description, position, tags)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO tasks (user_id, board_id, status_id, name, description, priority, position, tags)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING id, created_at
-		`, userID, boardID, status.ID, taskData.Name, taskData.Description, position, tags).Scan(&taskID, &createdAt); err != nil {
+		`, userID, boardID, status.ID, taskData.Name, taskData.Description, priority, position, tags).Scan(&taskID, &createdAt); err != nil {
 			return fmt.Errorf("save task in PostgreSQL: %w", err)
 		}
 
@@ -79,6 +89,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				"board_id":    boardID,
 				"name":        taskData.Name,
 				"description": taskData.Description,
+				"priority":    priority,
 				"status_id":   status.ID,
 				"status":      statusPayload(status),
 				"position":    position,
@@ -88,6 +99,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 			task.ActivityCreated, map[string]any{
 				"name":        taskData.Name,
 				"description": taskData.Description,
+				"priority":    priority,
 				"status":      status.Name,
 				"status_id":   status.ID,
 				"tags":        tags,
@@ -101,6 +113,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 	taskData.ID = taskID
 	taskData.BoardID = boardID
 	taskData.Status = status
+	taskData.Priority = priority
 	taskData.Position = position
 	taskData.CreatedAt = createdAt
 	taskData.Tags = tags
@@ -133,10 +146,9 @@ func ensureDefaultBoard(ctx context.Context, tx *sql.Tx, userID uuid.UUID) (int6
 // statusPayload is a status as event payloads carry it.
 func statusPayload(status task.StatusRef) map[string]any {
 	return map[string]any{
-		"id":       status.ID,
-		"name":     status.Name,
-		"category": status.Category,
-		"color":    status.Color,
+		"id":    status.ID,
+		"name":  status.Name,
+		"color": status.Color,
 	}
 }
 
@@ -559,8 +571,8 @@ func (s *PostgresStorage) listActivityContext(
 // taskSelect selects the columns scanTask reads: a task (alias t) with its
 // status (alias s).
 const taskSelect = `
-	SELECT t.id, t.user_id, t.board_id, s.id, s.name, s.category, s.color,
-	       t.name, t.description, t.position, t.created_at, t.processed_at, t.tags
+	SELECT t.id, t.user_id, t.board_id, s.id, s.name, s.color,
+	       t.name, t.description, t.priority, t.position, t.created_at, t.processed_at, t.tags
 	FROM tasks AS t
 	JOIN board_statuses AS s ON s.id = t.status_id
 `
@@ -581,10 +593,10 @@ func scanTask(row rowScanner) (task.Task, error) {
 		&foundTask.BoardID,
 		&foundTask.Status.ID,
 		&foundTask.Status.Name,
-		&foundTask.Status.Category,
 		&foundTask.Status.Color,
 		&foundTask.Name,
 		&foundTask.Description,
+		&foundTask.Priority,
 		&foundTask.Position,
 		&foundTask.CreatedAt,
 		&processedAt,
@@ -632,59 +644,64 @@ func (s *PostgresStorage) UpdateForUserContext(
 	ctx context.Context,
 	userID uuid.UUID,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
-	return s.UpdateForUserActorContext(ctx, userID, userID, id, name, description)
+	return s.UpdateForUserActorContext(ctx, userID, userID, id, edit)
 }
 
 func (s *PostgresStorage) UpdateForUserActorContext(
 	ctx context.Context,
 	userID, actorID uuid.UUID,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
 	if userID == uuid.Nil || actorID == uuid.Nil {
 		return fmt.Errorf("update user task: valid user and actor IDs are required")
 	}
-	return s.updateTaskContext(ctx, &userID, &actorID, id, name, description)
+	return s.updateTaskContext(ctx, &userID, &actorID, id, edit)
 }
 
 func (s *PostgresStorage) UpdateForAdminContext(
 	ctx context.Context,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
-	return s.updateTaskContext(ctx, nil, nil, id, name, description)
+	return s.updateTaskContext(ctx, nil, nil, id, edit)
 }
 
 func (s *PostgresStorage) UpdateForAdminActorContext(
 	ctx context.Context,
 	actorID uuid.UUID,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
 	if actorID == uuid.Nil {
 		return fmt.Errorf("update admin task: valid actor ID is required")
 	}
-	return s.updateTaskContext(ctx, nil, &actorID, id, name, description)
+	return s.updateTaskContext(ctx, nil, &actorID, id, edit)
 }
 
 func (s *PostgresStorage) updateTaskContext(
 	ctx context.Context,
 	userID, actorID *uuid.UUID,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
 	return s.withTx(ctx, "task update", func(tx *sql.Tx) error {
 		current, err := lockTaskForUpdate(ctx, tx, id, userID)
 		if err != nil {
 			return fmt.Errorf("update task %d: %w", id, err)
 		}
+		// An empty priority keeps the current one.
+		priority := edit.Priority
+		if priority == "" {
+			priority = current.Priority
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE tasks
-			SET name = $1, description = $2
-			WHERE id = $3
-		`, name, description, id); err != nil {
+			SET name = $1, description = $2, priority = $3
+			WHERE id = $4
+		`, edit.Name, edit.Description, priority, id); err != nil {
 			return fmt.Errorf("update task %d: %w", id, err)
 		}
 
@@ -693,17 +710,22 @@ func (s *PostgresStorage) updateTaskContext(
 				"id":          id,
 				"user_id":     current.owner(),
 				"board_id":    current.BoardID,
-				"name":        name,
-				"description": description,
+				"name":        edit.Name,
+				"description": edit.Description,
+				"priority":    priority,
 			},
 			task.ActivityUpdated, map[string]any{
 				"name": map[string]any{
 					"old": current.Name,
-					"new": name,
+					"new": edit.Name,
 				},
 				"description": map[string]any{
 					"old": current.Description,
-					"new": description,
+					"new": edit.Description,
+				},
+				"priority": map[string]any{
+					"old": current.Priority,
+					"new": priority,
 				},
 			},
 		)
@@ -863,6 +885,7 @@ type lockedTask struct {
 	StatusName  string
 	Name        string
 	Description string
+	Priority    string
 	OwnerID     uuid.NullUUID
 	BoardID     int64
 	Position    int64
@@ -889,7 +912,7 @@ func lockTaskForUpdate(
 ) (lockedTask, error) {
 	var current lockedTask
 	err := tx.QueryRowContext(ctx, `
-		SELECT t.status_id, s.name, t.user_id, t.name, t.description, t.board_id, t.position
+		SELECT t.status_id, s.name, t.user_id, t.name, t.description, t.priority, t.board_id, t.position
 		FROM tasks AS t
 		JOIN board_statuses AS s ON s.id = t.status_id
 		WHERE t.id = $1
@@ -900,6 +923,7 @@ func lockTaskForUpdate(
 		&current.OwnerID,
 		&current.Name,
 		&current.Description,
+		&current.Priority,
 		&current.BoardID,
 		&current.Position,
 	)

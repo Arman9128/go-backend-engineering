@@ -18,7 +18,7 @@ var _ task.WorkflowStorage = (*PostgresStorage)(nil)
 const workflowChangedEvent = "board.workflow_changed"
 
 const boardStatusSelect = `
-	SELECT s.id, s.board_id, s.name, s.color, s.category, s.position, s.is_initial,
+	SELECT s.id, s.board_id, s.name, s.color, s.position, s.is_initial,
 	       (SELECT COUNT(*) FROM tasks AS t WHERE t.status_id = s.id),
 	       s.created_at, s.updated_at
 	FROM board_statuses AS s
@@ -31,7 +31,6 @@ func scanBoardStatus(row rowScanner) (task.BoardStatus, error) {
 		&status.BoardID,
 		&status.Name,
 		&status.Color,
-		&status.Category,
 		&status.Position,
 		&status.IsInitial,
 		&status.TaskCount,
@@ -84,7 +83,7 @@ func (s *PostgresStorage) CreateBoardStatusContext(
 	boardID int64,
 	draft task.StatusDraft,
 ) (task.BoardStatus, error) {
-	if draft.Name == nil || draft.Color == nil || draft.Category == nil {
+	if draft.Name == nil || draft.Color == nil {
 		return task.BoardStatus{}, fmt.Errorf("create board status: %w", task.ErrInvalidStatus)
 	}
 
@@ -113,10 +112,10 @@ func (s *PostgresStorage) CreateBoardStatusContext(
 
 		var id int64
 		err := tx.QueryRowContext(ctx, `
-			INSERT INTO board_statuses (board_id, name, color, category, position, is_initial)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO board_statuses (board_id, name, color, position, is_initial)
+			VALUES ($1, $2, $3, $4, $5)
 			RETURNING id
-		`, boardID, *draft.Name, *draft.Color, *draft.Category, count, initial).Scan(&id)
+		`, boardID, *draft.Name, *draft.Color, count, initial).Scan(&id)
 		if err != nil {
 			return statusWriteError(boardID, err)
 		}
@@ -159,11 +158,10 @@ func (s *PostgresStorage) UpdateBoardStatusContext(
 			UPDATE board_statuses
 			SET name = COALESCE($3, name),
 			    color = COALESCE($4, color),
-			    category = COALESCE($5, category),
-			    is_initial = is_initial OR COALESCE($6, FALSE),
+			    is_initial = is_initial OR COALESCE($5, FALSE),
 			    updated_at = NOW()
 			WHERE id = $1 AND board_id = $2
-		`, statusID, boardID, draft.Name, draft.Color, draft.Category, draft.IsInitial); err != nil {
+		`, statusID, boardID, draft.Name, draft.Color, draft.IsInitial); err != nil {
 			return statusWriteError(boardID, err)
 		}
 

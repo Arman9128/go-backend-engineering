@@ -25,6 +25,8 @@ type mockOwnedTaskService struct {
 	createdDescription       string
 	createdBoardID           *int64
 	createdTags              []string
+	createdDraft             task.NewTask
+	updatedEdit              task.TaskEdit
 	queriedID                int64
 	updatedID                int64
 	mutationName             string
@@ -76,33 +78,32 @@ func newMockOwnedTaskService() *mockOwnedTaskService {
 		createdTask: &task.Task{
 			ID:     126,
 			Name:   "new-task",
-			Status: task.StatusRef{ID: 1, Name: "To Do", Category: task.CategoryTodo, Color: "#8490a3"},
+			Status: task.StatusRef{ID: 1, Name: "To Do", Color: "#8490a3"},
 		},
 		foundTask: task.Task{
 			ID:     125,
 			Name:   "existing-task",
-			Status: task.StatusRef{ID: 1, Name: "To Do", Category: task.CategoryTodo, Color: "#8490a3"},
+			Status: task.StatusRef{ID: 1, Name: "To Do", Color: "#8490a3"},
 		},
 	}
 }
 
-func (m *mockOwnedTaskService) SubmitUserTaskWithDetailsInBoard(
+func (m *mockOwnedTaskService) CreateUserTask(
 	ctx context.Context,
 	userID uuid.UUID,
-	boardID *int64,
-	name, description string,
-	tags []string,
+	draft task.NewTask,
 ) (*task.Task, error) {
 	m.createdUserID = userID
-	if boardID != nil {
-		boardIDCopy := *boardID
+	if draft.BoardID != nil {
+		boardIDCopy := *draft.BoardID
 		m.createdBoardID = &boardIDCopy
 	} else {
 		m.createdBoardID = nil
 	}
-	m.createdName = name
-	m.createdDescription = description
-	m.createdTags = append([]string(nil), tags...)
+	m.createdDraft = draft
+	m.createdName = draft.Name
+	m.createdDescription = draft.Description
+	m.createdTags = append([]string(nil), draft.Tags...)
 	return m.createdTask, m.createErr
 }
 
@@ -147,25 +148,27 @@ func (m *mockOwnedTaskService) UpdateUserTask(
 	ctx context.Context,
 	userID uuid.UUID,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
 	m.mutationUpdateUserCalls++
 	m.updatedUserID = userID
 	m.updatedID = id
-	m.mutationName = name
-	m.mutationDescription = description
+	m.updatedEdit = edit
+	m.mutationName = edit.Name
+	m.mutationDescription = edit.Description
 	return m.updateErr
 }
 
 func (m *mockOwnedTaskService) UpdateAnyTask(
 	ctx context.Context,
 	id int64,
-	name, description string,
+	edit task.TaskEdit,
 ) error {
 	m.mutationUpdateAdminCalls++
 	m.updatedID = id
-	m.mutationName = name
-	m.mutationDescription = description
+	m.updatedEdit = edit
+	m.mutationName = edit.Name
+	m.mutationDescription = edit.Description
 	return m.updateErr
 }
 
@@ -1008,7 +1011,7 @@ func TestProtectedListTasksUsesOwnerFilterAndPagination(t *testing.T) {
 		{
 			ID:     125,
 			Name:   "user-task",
-			Status: task.StatusRef{ID: 1, Name: "To Do", Category: task.CategoryTodo, Color: "#8490a3"},
+			Status: task.StatusRef{ID: 1, Name: "To Do", Color: "#8490a3"},
 		},
 	}
 	service.listTotal = 7
@@ -1492,5 +1495,50 @@ func TestProtectedMoveTaskRequiresAllowedOrigin(t *testing.T) {
 	}
 	if service.moveUserCalls != 0 {
 		t.Error("move service must not be called for a foreign origin")
+	}
+}
+
+func TestProtectedCreateTaskInStatusWithPriority(t *testing.T) {
+	serve := func(service *mockOwnedTaskService, body string) *httptest.ResponseRecorder {
+		handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+		request := httptest.NewRequest(http.MethodPost, "/tasks", strings.NewReader(body))
+		request.Header.Set("Origin", "http://localhost:8080")
+		addSessionCookie(request)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	service := newMockOwnedTaskService()
+	recorder := serve(service, `{"name":"t","board_id":42,"status_id":7,"priority":"highest","description":"<p>x</p>"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	draft := service.createdDraft
+	if draft.StatusID != 7 || draft.Priority != task.PriorityHighest || draft.Description != "<p>x</p>" {
+		t.Errorf("draft = %+v", draft)
+	}
+
+	for _, body := range []string{
+		`{"name":"t","status_id":7}`,
+		`{"name":"t","board_id":42,"status_id":0}`,
+	} {
+		service := newMockOwnedTaskService()
+		if recorder := serve(service, body); recorder.Code != http.StatusBadRequest || service.createdUserID != uuid.Nil {
+			t.Errorf("%s: status = %d, service called = %v", body, recorder.Code, service.createdUserID != uuid.Nil)
+		}
+	}
+
+	service = newMockOwnedTaskService()
+	service.createErr = fmt.Errorf("submit: priority \"urgent\": %w", task.ErrInvalidTask)
+	recorder = serve(service, `{"name":"t","priority":"urgent"}`)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "urgent") {
+		t.Errorf("invalid task: status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	service = newMockOwnedTaskService()
+	service.createErr = task.ErrStatusNotFound
+	if recorder := serve(service, `{"name":"t","board_id":42,"status_id":7}`); recorder.Code != http.StatusNotFound {
+		t.Errorf("missing status: status = %d", recorder.Code)
 	}
 }

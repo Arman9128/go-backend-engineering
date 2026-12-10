@@ -25,8 +25,8 @@ var statusColorPattern = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 // normalizeStatusDraft trims and validates the fields that are set. With
 // complete, every field except IsInitial must be set.
 func normalizeStatusDraft(draft StatusDraft, complete bool) (StatusDraft, error) {
-	if complete && (draft.Name == nil || draft.Color == nil || draft.Category == nil) {
-		return StatusDraft{}, fmt.Errorf("name, color and category are required: %w", ErrInvalidStatus)
+	if complete && (draft.Name == nil || draft.Color == nil) {
+		return StatusDraft{}, fmt.Errorf("name and color are required: %w", ErrInvalidStatus)
 	}
 
 	normalized := StatusDraft{IsInitial: draft.IsInitial}
@@ -43,13 +43,6 @@ func normalizeStatusDraft(draft StatusDraft, complete bool) (StatusDraft, error)
 			return StatusDraft{}, fmt.Errorf("color must look like #1a2b3c: %w", ErrInvalidStatus)
 		}
 		normalized.Color = &color
-	}
-	if draft.Category != nil {
-		if !IsValidCategory(*draft.Category) {
-			return StatusDraft{}, fmt.Errorf("category %q: %w", *draft.Category, ErrInvalidStatus)
-		}
-		category := *draft.Category
-		normalized.Category = &category
 	}
 	if normalized.IsInitial != nil && !*normalized.IsInitial {
 		// A board always has an initial status; it changes only by making

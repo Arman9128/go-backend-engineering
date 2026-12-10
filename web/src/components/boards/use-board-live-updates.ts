@@ -2,13 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-
-export type StatusCategory = "todo" | "in_progress" | "done";
+import { isPriority, type TaskPriority } from "@/components/tasks/priority";
 
 export type TaskStatusRef = {
   id: number;
   name: string;
-  category: StatusCategory;
   color: string;
 };
 
@@ -23,7 +21,9 @@ export type BoardStatus = TaskStatusRef & {
 export type BoardTask = {
   id: number;
   name: string;
+  // Sanitized HTML from the rich-text editor.
   description: string;
+  priority: TaskPriority;
   status_id: number;
   status: TaskStatusRef;
   position: number;
@@ -65,7 +65,12 @@ type BoardEvent =
   | {
       event_id: number;
       event_type: "task.updated";
-      payload: { id: number; name: string; description: string };
+      payload: {
+        id: number;
+        name: string;
+        description: string;
+        priority: TaskPriority;
+      };
     }
   | {
       event_id: number;
@@ -122,7 +127,8 @@ function parseBoardEvent(data: string): BoardEvent | null {
         : null;
     case "task.updated":
       return typeof payload.name === "string" &&
-        typeof payload.description === "string"
+        typeof payload.description === "string" &&
+        isPriority(payload.priority)
         ? (event as BoardEvent)
         : null;
     case "task.deleted":
@@ -258,12 +264,7 @@ export function useBoardLiveUpdates({
                 return {
                   ...task,
                   status_id: status.id,
-                  status: {
-                    id: status.id,
-                    name: status.name,
-                    category: status.category,
-                    color: status.color,
-                  },
+                  status: { id: status.id, name: status.name, color: status.color },
                   position: position ?? task.position,
                 };
               }
@@ -280,10 +281,10 @@ export function useBoardLiveUpdates({
           return;
 
         case "task.updated": {
-          const { id, name, description } = event.payload;
+          const { id, name, description, priority } = event.payload;
           setTasks((current) =>
             current.map((task) =>
-              task.id === id ? { ...task, name, description } : task,
+              task.id === id ? { ...task, name, description, priority } : task,
             ),
           );
           return;

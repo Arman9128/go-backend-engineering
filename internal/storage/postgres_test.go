@@ -360,7 +360,7 @@ func TestPostgresStorageTaskCRUDRollsBackWhenOutboxInsertFails(t *testing.T) {
 	}()
 
 	if err := storage.UpdateForUserContext(
-		ctx, userID, updateTask.ID, "should-rollback", "should also rollback",
+		ctx, userID, updateTask.ID, task.TaskEdit{Name: "should-rollback", Description: "should also rollback"},
 	); err == nil {
 		t.Fatal("expected update to fail when outbox insert fails")
 	}

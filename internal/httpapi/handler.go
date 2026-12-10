@@ -30,16 +30,23 @@ func NewHandler(taskService OwnedTaskService, db HealthChecker) *Handler {
 	}
 }
 
+// updateTaskRequest edits a task. The description is HTML from the
+// rich-text editor and is sanitized by the service; an omitted priority
+// keeps the current one.
 type updateTaskRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Priority    string `json:"priority"`
+}
+
+func (r updateTaskRequest) edit() task.TaskEdit {
+	return task.TaskEdit{Name: r.Name, Description: r.Description, Priority: r.Priority}
 }
 
 type taskStatusResponse struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Category string `json:"category"`
-	Color    string `json:"color"`
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color"`
 }
 
 type taskResponse struct {
@@ -47,6 +54,7 @@ type taskResponse struct {
 	BoardID     int64              `json:"board_id"`
 	Name        string             `json:"name"`
 	Description string             `json:"description"`
+	Priority    string             `json:"priority"`
 	StatusID    int64              `json:"status_id"`
 	Status      taskStatusResponse `json:"status"`
 	Position    int64              `json:"position"`
@@ -90,12 +98,12 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 		BoardID:     taskData.BoardID,
 		Name:        taskData.Name,
 		Description: taskData.Description,
+		Priority:    taskData.Priority,
 		StatusID:    taskData.Status.ID,
 		Status: taskStatusResponse{
-			ID:       taskData.Status.ID,
-			Name:     taskData.Status.Name,
-			Category: taskData.Status.Category,
-			Color:    taskData.Status.Color,
+			ID:    taskData.Status.ID,
+			Name:  taskData.Status.Name,
+			Color: taskData.Status.Color,
 		},
 		Position:    taskData.Position,
 		CreatedAt:   taskData.CreatedAt,

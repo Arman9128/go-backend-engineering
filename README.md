@@ -99,6 +99,9 @@ The following functionality has already been implemented in the repository.
 
 - Go HTTP API.
 - Task creation, listing, editing, and deletion.
+- Task priorities with Jira's five levels: `highest`, `high`, `medium` (default), `low`, `lowest`.
+- Rich-text task descriptions stored as HTML and sanitized on the server with an allow-list (bluemonday): only the editor's formatting survives; scripts, styles, event handlers, images, and non-`http`/`https`/`mailto` links are removed.
+- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, and `tags`; `PATCH /tasks/{id}` accepts `name`, `description`, and `priority`.
 - Server-side task pagination with `limit`, `offset`, and `total` response metadata.
 - PostgreSQL persistence and database migrations.
 - Task ownership and access checks.
@@ -119,14 +122,13 @@ The following functionality has already been implemented in the repository.
 
 ### Dynamic Workflow
 
-- Every board has its own workflow: the columns are rows in `board_statuses` (name, color, category, position, initial flag), not constants in the code.
-- A new board gets a template workflow from a database trigger: **To Do** (initial), **In Progress**, **Done**.
-- Each status has a category — `todo`, `in_progress` or `done` — that tells the dashboard what a column means, whatever its name.
-- Workflow API (owner or administrator only): `GET /boards/{id}/statuses`, `POST /boards/{id}/statuses` (`{name, color, category, is_initial}`), `PATCH /boards/{id}/statuses/{statusId}`, `PUT /boards/{id}/statuses/order` (`{status_ids}`) and `DELETE /boards/{id}/statuses/{statusId}?target_status_id=N`. Members of any role may read the workflow.
+- Every board has its own workflow: the columns are rows in `board_statuses` (name, color, position, initial flag), not constants in the code.
+- A new board gets a software development workflow from a database trigger: **Pending** (initial) → **Assigned** → **In Development** → **Code Review** → **Testing** → **Returned** / **Done**. A manager creates tasks in Pending, assigns them, and they move through development, review and testing until they are returned or done. Migration 017 moved existing boards to this workflow too.
+- Workflow API (owner or administrator only): `GET /boards/{id}/statuses`, `POST /boards/{id}/statuses` (`{name, color, is_initial}`), `PATCH /boards/{id}/statuses/{statusId}`, `PUT /boards/{id}/statuses/order` (`{status_ids}`) and `DELETE /boards/{id}/statuses/{statusId}?target_status_id=N`. Members of any role may read the workflow.
 - New tasks start in the board's initial status. A board has exactly one initial status and at most 20 statuses; names are unique per board, ignoring case.
 - Deleting a status that holds tasks moves them to the chosen target status of the same board, after its existing tasks, and records a move in each task's activity. The initial status and the last status cannot be deleted.
 - A task may move to any status of its own board.
-- Workflow editor on the Kanban page for the board owner: add, rename, recolor, recategorize, reorder, choose the initial column, and delete a column after choosing where its tasks go.
+- Workflow editor on the Kanban page for the board owner: add, rename, recolor, reorder, choose the initial column, and delete a column after choosing where its tasks go.
 
 ### Kanban and Task Ordering
 
@@ -194,10 +196,11 @@ The following functionality has already been implemented in the repository.
 - Board creation from the dashboard.
 - Boards page listing boards with their task counts.
 - Pagination controls for the dashboard task list.
-- Task creation in the currently selected board.
+- Task popup with a rich-text editor (TipTap) and a priority picker, used to create tasks on the Kanban board (from the header or a column's **+** button) and on the dashboard, and to open and edit a task by clicking its card.
+- Priority icons on Kanban cards and in the dashboard task list.
 - Next.js API proxy routes for boards, board tasks, members, and workflow statuses.
 - Kanban columns rendered from the board's workflow, and the workflow editor.
-- Dashboard task statistics by status category.
+- Dashboard task statistics by priority.
 - Live connection status.
 - Real-time task updates.
 - Responsive dashboard interface.
@@ -293,7 +296,7 @@ The board owner (and administrators) manage the columns displayed on a board.
 
 Example workflow:
 
-`Backlog → To Do → In Progress → Review → Testing → Done`
+`Pending → Assigned → In Development → Code Review → Testing → Returned / Done` (the default template of new boards)
 
 The workflow must remain configurable. Adding a new status must not require changing application source code.
 
@@ -357,10 +360,10 @@ Status: IN PROGRESS
 
 ### Phase 7 — Extended Project Management
 
-Status: PLANNED
+Status: IN PROGRESS
 
 - [ ] Task assignment.
-- [ ] Task priorities.
+- [x] Task priorities.
 - [ ] Comments.
 - [ ] Due dates.
 - [ ] Labels and tags.
@@ -517,12 +520,24 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 Migration 014 replaces the fixed task statuses (`pending`, `processing`, `completed`, `failed`, `rejected`) with per-board workflows.
 
 - **Statuses are data.** `board_statuses` holds each board's columns. `tasks.status_id` references a status through a composite foreign key on `(board_id, status_id)`, so a task can never sit in another board's column. Unique indexes allow one initial status per board and one status per name (ignoring case).
-- **Categories.** Column names are free text, so code that needs a meaning — dashboard statistics, for example — uses the status category (`todo`, `in_progress`, `done`) instead of the name.
-- **Template workflow.** An `AFTER INSERT` trigger on `boards` creates To Do, In Progress and Done, so every code path that creates a board, registration included, gets the same columns. Existing boards were migrated to their old five statuses, with tasks keeping their status by name.
+- **No categories.** Migration 014 also gave each status a category (`todo`, `in_progress`, `done`); migration 015 removed it. A task's state is the column it is in, so the dashboard summarizes priorities instead.
+- **Template workflow.** An `AFTER INSERT` trigger on `boards` creates the default columns — since migration 016 Pending, Assigned, In Development, Code Review, Testing, Returned and Done — so every code path that creates a board, registration included, gets the same columns. Existing boards were migrated to their old five statuses, with tasks keeping their status by name.
 - **The worker no longer changes statuses.** A status now belongs to people working on the board, so background processing only sets `tasks.processed_at`, once.
 - **Locking.** Workflow changes lock the board row, as task moves do, so deleting a column cannot race a move into it.
 - **Deleting a column.** Its tasks move to the target column in one statement, after the target's own tasks, and each gets a `moved` activity with `reason: status_deleted`. Clients learn about it from a single `board.workflow_changed` event and reload the board, instead of one event per task.
 - **Removed legacy.** Board-less tasks, the in-memory storage, the unauthenticated task routes, `PATCH /tasks/{id}/status`, and the `task.status_changed` event were removed. Migration 014 deletes tasks without a board.
+
+### Rich-text descriptions and priorities
+
+Migration 015 adds `tasks.priority` (checked against the five levels, default `medium`) and converts existing plain-text descriptions to HTML: the text is escaped, wrapped in a paragraph, and line breaks become `<br>`.
+
+- **Sanitize on write.** The task service sanitizes every description with an allow-list before it is stored, so the database, events and API responses only ever carry safe HTML. A description without visible text, such as the editor's empty `<p></p>`, is stored as `""`.
+- **No raw HTML in the frontend.** Cards and the dashboard show a plain-text preview, rendered as text. The full description is shown only in the TipTap editor, which parses it into its own document model.
+- **Partial priority updates.** An edit without `priority` keeps the current one, so older clients cannot reset it by accident.
+
+### Moving existing boards to the development workflow
+
+Migration 017 gives every board the seven template columns and maps the old ones by name: Pending and To Do → **Pending**, In Progress → **In Development**, Completed → **Done**, Failed and Rejected → **Returned**, and any other column → **Pending**. Moved tasks go after the target column's tasks in their old order and get a `moved` activity with `reason: workflow_migrated`; the old columns are deleted. The migration cannot be reversed: its down file does nothing.
 
 ## Progress Tracking
 

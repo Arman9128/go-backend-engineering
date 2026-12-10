@@ -9,15 +9,16 @@ import {
   type BoardStatus,
   type BoardTask as TaskItem,
   type ConnectionState,
-  type StatusCategory,
 } from "@/components/boards/use-board-live-updates";
 import BoardMembers, {
   roleLabels,
   type BoardRole,
 } from "@/components/boards/board-members";
-import BoardWorkflow, {
-  categoryLabels,
-} from "@/components/boards/board-workflow";
+import BoardWorkflow from "@/components/boards/board-workflow";
+import TaskModal from "@/components/tasks/task-modal";
+import { PriorityIcon, descriptionText } from "@/components/tasks/priority";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faPlus } from "@fortawesome/free-solid-svg-icons";
 
 type BoardItem = {
   id: number;
@@ -53,40 +54,13 @@ function BackIcon() {
   );
 }
 
-function StatusIcon({ category }: { category: StatusCategory }) {
-  const common = {
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.7,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true as const,
-  };
-
-  switch (category) {
-    case "todo":
-      return (
-        <svg viewBox="0 0 20 20" {...common}>
-          <circle cx="10" cy="10" r="7" />
-          <path d="M10 6v4l2.5 1.5" />
-        </svg>
-      );
-    case "in_progress":
-      return (
-        <svg viewBox="0 0 20 20" {...common}>
-          <path d="M16.2 8A6.5 6.5 0 0 0 5 5.1L3.5 7" />
-          <path d="M3.5 3.5V7H7" />
-          <path d="M3.8 12A6.5 6.5 0 0 0 15 14.9l1.5-1.9" />
-          <path d="M16.5 16.5V13H13" />
-        </svg>
-      );
-    case "done":
-      return (
-        <svg viewBox="0 0 20 20" {...common}>
-          <path d="m4.5 10.5 3.5 3.5 7.5-8" />
-        </svg>
-      );
-  }
+// StatusIcon marks a column; its color comes from --status-color.
+function StatusIcon() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <circle cx="10" cy="10" r="4.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
 }
 
 function GripIcon() {
@@ -139,6 +113,10 @@ export default function KanbanBoard({
   // Only the owner (and admins) shape the workflow; the API enforces it.
   const canManageWorkflow = board.role === "owner" || board.role === "admin";
   const [panel, setPanel] = useState<"members" | "workflow" | null>(null);
+  // The task popup: a new task (in a chosen column) or an existing task.
+  const [modal, setModal] = useState<
+    { kind: "create"; statusId?: number } | { kind: "edit"; taskId: number } | null
+  >(null);
   const [statuses, setStatuses] = useState(initialStatuses);
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
@@ -175,6 +153,12 @@ export default function KanbanBoard({
     setStatuses,
     onUnauthorized: redirectToLogin,
   });
+
+  // The task open in the popup; the popup closes if the task disappears.
+  const editingTask =
+    modal?.kind === "edit"
+      ? tasks.find((task) => task.id === modal.taskId)
+      : undefined;
 
   const columns = [...statuses].sort(
     (a, b) => a.position - b.position || a.id - b.id,
@@ -293,12 +277,7 @@ export default function KanbanBoard({
           return {
             ...item,
             status_id: status.id,
-            status: {
-              id: status.id,
-              name: status.name,
-              category: status.category,
-              color: status.color,
-            },
+            status: { id: status.id, name: status.name, color: status.color },
             position,
           };
         }),
@@ -352,6 +331,15 @@ export default function KanbanBoard({
                 aria-expanded={panel === "workflow"}
               >
                 Workflow
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                className="kanban-create-button"
+                onClick={() => setModal({ kind: "create" })}
+              >
+                <FontAwesomeIcon icon={faPlus} /> Create task
               </button>
             )}
           </div>
@@ -420,16 +408,24 @@ export default function KanbanBoard({
             >
               <header className="kanban-column-header">
                 <div className="kanban-column-title-wrap">
-                  <span className="kanban-status-indicator"><StatusIcon category={column.category} /></span>
+                  <span className="kanban-status-indicator"><StatusIcon /></span>
                   <h2>{column.name}</h2>
                   <span className="kanban-column-count">
                     {columnTasks.length}
                   </span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="kanban-column-add"
+                      onClick={() => setModal({ kind: "create", statusId: column.id })}
+                      aria-label={`Create task in ${column.name}`}
+                      title={`Create task in ${column.name}`}
+                    >
+                      <FontAwesomeIcon icon={faPlus} />
+                    </button>
+                  )}
                 </div>
-                <p>
-                  {categoryLabels[column.category]}
-                  {column.is_initial && " · new tasks start here"}
-                </p>
+                {column.is_initial && <p>New tasks start here</p>}
               </header>
 
               <div className="kanban-column-body">
@@ -456,9 +452,20 @@ export default function KanbanBoard({
                           : undefined
                       }
                       onDragEnd={() => setDraggedTaskId(null)}
+                      onClick={() => setModal({ kind: "edit", taskId: task.id })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setModal({ kind: "edit", taskId: task.id });
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Open TASK-${task.id}: ${task.name}`}
                     >
                       <div className="kanban-task-card-top">
                         <span className="kanban-task-id">TASK-{task.id}</span>
+                        <PriorityIcon priority={task.priority} />
                         {isMoving && (
                           <span className="kanban-task-saving">Saving…</span>
                         )}
@@ -468,7 +475,7 @@ export default function KanbanBoard({
 
                       {task.description && (
                         <p className="kanban-task-description">
-                          {task.description}
+                          {descriptionText(task.description)}
                         </p>
                       )}
 
@@ -508,6 +515,29 @@ export default function KanbanBoard({
           );
         })}
       </div>
+
+      {modal?.kind === "create" && (
+        <TaskModal
+          boardId={board.id}
+          statuses={columns}
+          initialStatusId={
+            modal.statusId ?? columns.find((column) => column.is_initial)?.id
+          }
+          onSaved={resync}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {editingTask && (
+        <TaskModal
+          key={editingTask.id}
+          boardId={board.id}
+          task={editingTask}
+          readOnly={!canEdit}
+          onSaved={resync}
+          onClose={() => setModal(null)}
+        />
+      )}
     </section>
   );
 }

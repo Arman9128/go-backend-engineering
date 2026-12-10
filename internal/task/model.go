@@ -23,26 +23,32 @@ var (
 	ErrInvalidBoardRole = errors.New("invalid board role")
 	// ErrStatusNotFound means the status does not exist on the board.
 	ErrStatusNotFound = errors.New("status not found on this board")
-	// ErrInvalidStatus means a status's name, color or category is invalid.
+	// ErrInvalidStatus means a status's name or color is invalid.
 	ErrInvalidStatus = errors.New("invalid status")
 	// ErrStatusExists means the board already has a status with that name.
 	ErrStatusExists = errors.New("a status with this name already exists on the board")
 	// ErrWorkflowConflict means a workflow change would leave the board in an
 	// unusable state, such as deleting its last or initial status.
 	ErrWorkflowConflict = errors.New("workflow change is not allowed")
+	// ErrInvalidTask means a task's name, description or priority is invalid.
+	ErrInvalidTask = errors.New("invalid task")
 )
 
-// Status categories group a board's statuses for statistics: work that has
-// not started, work in progress, and finished work.
+// Task priorities, from most to least urgent, as in Jira.
 const (
-	CategoryTodo       = "todo"
-	CategoryInProgress = "in_progress"
-	CategoryDone       = "done"
+	PriorityHighest = "highest"
+	PriorityHigh    = "high"
+	PriorityMedium  = "medium"
+	PriorityLow     = "low"
+	PriorityLowest  = "lowest"
 )
 
-func IsValidCategory(category string) bool {
-	switch category {
-	case CategoryTodo, CategoryInProgress, CategoryDone:
+// DefaultPriority is the priority of a task created without one.
+const DefaultPriority = PriorityMedium
+
+func IsValidPriority(priority string) bool {
+	switch priority {
+	case PriorityHighest, PriorityHigh, PriorityMedium, PriorityLow, PriorityLowest:
 		return true
 	default:
 		return false
@@ -59,7 +65,6 @@ type BoardStatus struct {
 	BoardID   int64
 	Name      string
 	Color     string
-	Category  string
 	Position  int
 	IsInitial bool
 	TaskCount int
@@ -69,10 +74,9 @@ type BoardStatus struct {
 
 // StatusRef is the status of a task as tasks report it.
 type StatusRef struct {
-	ID       int64
-	Name     string
-	Category string
-	Color    string
+	ID    int64
+	Name  string
+	Color string
 }
 
 // StatusDraft holds the editable fields of a status. A nil field is left
@@ -80,7 +84,6 @@ type StatusRef struct {
 type StatusDraft struct {
 	Name      *string
 	Color     *string
-	Category  *string
 	IsInitial *bool
 }
 
@@ -151,16 +154,41 @@ type Board struct {
 }
 
 type Task struct {
-	ID          int64
-	UserID      *uuid.UUID
-	BoardID     int64
-	Name        string
+	ID      int64
+	UserID  *uuid.UUID
+	BoardID int64
+	Name    string
+	// Description is sanitized HTML from the rich-text editor.
 	Description string
-	Status      StatusRef
-	Position    int64
-	CreatedAt   time.Time
+	Priority    string
+	// Status is the task's column. When saving a new task, a non-zero
+	// Status.ID chooses the column; otherwise the board's initial status
+	// is used.
+	Status    StatusRef
+	Position  int64
+	CreatedAt time.Time
 	// ProcessedAt is set once the background worker has handled the task.
 	ProcessedAt *time.Time
+	Tags        []string
+}
+
+// TaskEdit holds the editable fields of a task. An empty Priority leaves the
+// priority unchanged.
+type TaskEdit struct {
+	Name        string
+	Description string
+	Priority    string
+}
+
+// NewTask describes a task to create. A nil BoardID means the user's
+// default board; a zero StatusID means the board's initial status; an
+// empty Priority means DefaultPriority.
+type NewTask struct {
+	BoardID     *int64
+	StatusID    int64
+	Name        string
+	Description string
+	Priority    string
 	Tags        []string
 }
 

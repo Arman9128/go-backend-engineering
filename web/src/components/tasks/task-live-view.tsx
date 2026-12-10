@@ -2,16 +2,23 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import CreateTaskForm from "@/components/tasks/create-task-form";
-import type {
-  StatusCategory,
-  TaskStatusRef,
-} from "@/components/boards/use-board-live-updates";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faPlus } from "@fortawesome/free-solid-svg-icons";
+import type { TaskStatusRef } from "@/components/boards/use-board-live-updates";
+import TaskModal from "@/components/tasks/task-modal";
+import {
+  PriorityIcon,
+  descriptionText,
+  isPriority,
+  type TaskPriority,
+} from "@/components/tasks/priority";
 
 type TaskItem = {
   id: number;
   name: string;
+  // Sanitized HTML from the rich-text editor.
   description: string;
+  priority: TaskPriority;
   status_id: number;
   status: TaskStatusRef;
   created_at: string;
@@ -51,12 +58,6 @@ type TaskActivityListResponse = {
 
 const ACTIVITY_PAGE_SIZE = 10;
 
-const categoryLabels: Record<StatusCategory, string> = {
-  todo: "To do",
-  in_progress: "In progress",
-  done: "Done",
-};
-
 function activityDescription(activity: TaskActivity): string {
   const details = activity.details;
   const value = (key: string): string =>
@@ -68,7 +69,7 @@ function activityDescription(activity: TaskActivity): string {
     case "updated": {
       const changes: string[] = [];
 
-      for (const field of ["name", "description"]) {
+      for (const field of ["name", "description", "priority"]) {
         const change = details[field];
 
         if (typeof change !== "object" || change === null) continue;
@@ -81,7 +82,9 @@ function activityDescription(activity: TaskActivity): string {
           changes.push(
             field === "name"
               ? `Name: "${oldValue}" → "${newValue}"`
-              : "Description updated",
+              : field === "priority"
+                ? `Priority: ${oldValue} → ${newValue}`
+                : "Description updated",
           );
         }
       }
@@ -89,6 +92,9 @@ function activityDescription(activity: TaskActivity): string {
       return changes.length > 0 ? changes.join(" · ") : "Task updated.";
     }
     case "moved":
+      if (value("reason") === "workflow_migrated") {
+        return `Moved: ${value("old_status")} → ${value("new_status")} (board workflow updated).`;
+      }
       if (value("reason") === "status_deleted") {
         return `Moved: ${value("old_status")} → ${value("new_status")} (column "${value("old_status")}" was deleted).`;
       }
@@ -139,6 +145,7 @@ type TaskUpdatedEvent = {
     user_id: string | null;
     name: string;
     description: string;
+    priority: TaskPriority;
   };
 };
 
@@ -247,7 +254,8 @@ function isTaskUpdatedEvent(value: unknown): value is TaskUpdatedEvent {
     (payload.user_id === null || typeof payload.user_id === "string") &&
     typeof payload.name === "string" &&
     payload.name.trim().length > 0 &&
-    typeof payload.description === "string"
+    typeof payload.description === "string" &&
+    isPriority(payload.priority)
   );
 }
 
@@ -318,9 +326,10 @@ export default function TaskLiveView({
   const [currentPage, setCurrentPage] = useState(1);
   const currentPageRef = useRef(1);
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
-  const [editingTaskID, setEditingTaskID] = useState<number | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editDescription, setEditDescription] = useState("");
+  // The task popup: a new task, or the ID of the task being edited.
+  const [modal, setModal] = useState<
+    { kind: "create" } | { kind: "edit"; taskId: number } | null
+  >(null);
   const [busyTaskID, setBusyTaskID] = useState<number | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [activityTaskID, setActivityTaskID] = useState<number | null>(null);
@@ -338,7 +347,7 @@ export default function TaskLiveView({
     setTasks([]);
     setTotal(0);
     setBoardError(null);
-    setEditingTaskID(null);
+    setModal(null);
     setActivityTaskID(null);
     setActivityItems([]);
     setActivityTotal(0);
@@ -431,76 +440,16 @@ export default function TaskLiveView({
     window.dispatchEvent(new Event("tasks:refresh"));
   }
 
-  function startEditing(task: TaskItem) {
-    setEditingTaskID(task.id);
-    setEditName(task.name);
-    setEditDescription(task.description);
-    setMutationError(null);
+  function refreshTasks() {
+    window.dispatchEvent(new Event("tasks:refresh"));
   }
 
-  function cancelEditing() {
-    setEditingTaskID(null);
-    setEditName("");
-    setEditDescription("");
-    setMutationError(null);
-  }
-
-  useEffect(() => {
-    if (editingTaskID === null) return;
-
-    const editingTask = tasks.find((task) => task.id === editingTaskID);
-
-    if (!editingTask) {
-      setEditingTaskID(null);
-      setEditName("");
-      setEditDescription("");
-      setMutationError("This task is no longer available.");
-    }
-  }, [tasks, editingTaskID]);
-
-  async function updateTask(taskID: number) {
-    const name = editName.trim();
-
-    if (!name) {
-      setMutationError("Task name cannot be empty.");
-      return;
-    }
-
-    setBusyTaskID(taskID);
-    setMutationError(null);
-
-    try {
-      const response = await fetch(`/api/tasks/${taskID}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          description: editDescription.trim(),
-        }),
-      });
-
-      if (response.status === 401) {
-        router.replace("/login");
-        return;
-      }
-
-      if (!response.ok) {
-        setMutationError(
-          response.status === 404
-            ? "Task not found."
-            : `Unable to update task (${response.status}).`,
-        );
-        return;
-      }
-
-      cancelEditing();
-      window.dispatchEvent(new Event("tasks:refresh"));
-    } catch {
-      setMutationError("Network error. Please try again.");
-    } finally {
-      setBusyTaskID(null);
-    }
-  }
+  // The task open in the popup; the popup closes if the task leaves the
+  // current page.
+  const editingTask =
+    modal?.kind === "edit"
+      ? tasks.find((task) => task.id === modal.taskId)
+      : undefined;
 
   async function deleteTask(taskID: number) {
     if (!window.confirm("Are you sure you want to delete this task?")) return;
@@ -529,7 +478,7 @@ export default function TaskLiveView({
         return;
       }
 
-      if (editingTaskID === taskID) cancelEditing();
+      if (modal?.kind === "edit" && modal.taskId === taskID) setModal(null);
       window.dispatchEvent(new Event("tasks:refresh"));
     } catch {
       setMutationError("Network error. Please try again.");
@@ -590,6 +539,7 @@ export default function TaskLiveView({
                   ...task,
                   name: event.payload.name,
                   description: event.payload.description,
+                  priority: event.payload.priority,
                 }
               : task,
           ),
@@ -783,9 +733,9 @@ export default function TaskLiveView({
     };
   }, [router, wsUrl, selectedBoardId]);
 
-  // Columns are per board, so the dashboard groups tasks by category.
-  function countByCategory(category: StatusCategory): number {
-    return tasks.filter((task) => task.status.category === category).length;
+  // Columns differ between boards, so the dashboard summarizes priorities.
+  function countPriorities(...values: TaskPriority[]): number {
+    return tasks.filter((task) => values.includes(task.priority)).length;
   }
 
   const stats = [
@@ -797,24 +747,24 @@ export default function TaskLiveView({
       color: "blue",
     },
     {
-      label: "To do",
-      value: String(countByCategory("todo")),
+      label: "High priority",
+      value: String(countPriorities("highest", "high")),
       note: `of latest ${tasks.length} tasks`,
-      icon: "list" as const,
+      icon: "alert" as const,
       color: "red",
     },
     {
-      label: "In progress",
-      value: String(countByCategory("in_progress")),
+      label: "Medium priority",
+      value: String(countPriorities("medium")),
       note: `of latest ${tasks.length} tasks`,
       icon: "clock" as const,
       color: "orange",
     },
     {
-      label: "Done",
-      value: String(countByCategory("done")),
+      label: "Low priority",
+      value: String(countPriorities("low", "lowest")),
       note: `of latest ${tasks.length} tasks`,
-      icon: "check" as const,
+      icon: "list" as const,
       color: "green",
     },
   ];
@@ -880,7 +830,15 @@ export default function TaskLiveView({
             </form>
             {boardError && <p className="board-error" role="alert">{boardError}</p>}
           </div>
-          <CreateTaskForm boardId={selectedBoardId} />
+          <div className="task-create">
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => setModal({ kind: "create" })}
+            >
+              <FontAwesomeIcon icon={faPlus} /> Create task
+            </button>
+          </div>
         </div>
 
         {mutationError && (
@@ -903,40 +861,24 @@ export default function TaskLiveView({
                 <tr><td colSpan={5} className="empty-state">No tasks yet. Create your first task to see it here.</td></tr>
               ) : (
                 tasks.map((task) => {
-                  const isEditing = editingTaskID === task.id;
                   const isBusy = busyTaskID === task.id;
 
                   return (
                     <Fragment key={task.id}>
                     <tr>
                       <td>
-                        {isEditing ? (
-                          <div className="task-edit-form">
-                            <input
-                              aria-label="Task name"
-                              value={editName}
-                              onChange={(event) => setEditName(event.target.value)}
-                              maxLength={200}
-                              disabled={isBusy}
-                            />
-                            <textarea
-                              aria-label="Task description"
-                              value={editDescription}
-                              onChange={(event) => setEditDescription(event.target.value)}
-                              rows={3}
-                              maxLength={5000}
-                              disabled={isBusy}
-                            />
-                          </div>
-                        ) : (
-                          <div className="task-name">
+                        <div className="task-name">
+                          <div className="task-name-title">
+                            <PriorityIcon priority={task.priority} />
                             {task.name}
-                            <span>#{task.id}</span>
-                            {task.description && (
-                              <p className="task-description">{task.description}</p>
-                            )}
                           </div>
-                        )}
+                          <span>#{task.id}</span>
+                          {task.description && (
+                            <p className="task-description">
+                              {descriptionText(task.description)}
+                            </p>
+                          )}
+                        </div>
                       </td>
                       <td>
                         <div className="task-tags">
@@ -949,7 +891,6 @@ export default function TaskLiveView({
                         <span
                           className="status"
                           style={{ "--status-color": task.status.color } as React.CSSProperties}
-                          title={categoryLabels[task.status.category]}
                         >
                           <i />{task.status.name}
                         </span>
@@ -973,45 +914,22 @@ export default function TaskLiveView({
                           >
                             {activityTaskID === task.id ? "Hide activity" : "Activity"}
                           </button>
-                          {isEditing ? (
-                            <>
-                              <button
-                                type="button"
-                                className="task-action-button"
-                                onClick={() => void updateTask(task.id)}
-                                disabled={isBusy}
-                              >
-                                {isBusy ? "Saving…" : "Save"}
-                              </button>
-                              <button
-                                type="button"
-                                className="task-action-button secondary"
-                                onClick={cancelEditing}
-                                disabled={isBusy}
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                className="task-action-button"
-                                onClick={() => startEditing(task)}
-                                disabled={busyTaskID !== null}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                className="task-action-button danger"
-                                onClick={() => void deleteTask(task.id)}
-                                disabled={busyTaskID !== null}
-                              >
-                                {isBusy ? "Deleting…" : "Delete"}
-                              </button>
-                            </>
-                          )}
+                          <button
+                            type="button"
+                            className="task-action-button"
+                            onClick={() => setModal({ kind: "edit", taskId: task.id })}
+                            disabled={busyTaskID !== null}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="task-action-button danger"
+                            onClick={() => void deleteTask(task.id)}
+                            disabled={busyTaskID !== null}
+                          >
+                            {isBusy ? "Deleting…" : "Delete"}
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1101,6 +1019,24 @@ export default function TaskLiveView({
           </div>
         </div>
       </section>
+
+      {modal?.kind === "create" && (
+        <TaskModal
+          boardId={selectedBoardId}
+          onSaved={refreshTasks}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {editingTask && (
+        <TaskModal
+          key={editingTask.id}
+          boardId={selectedBoardId}
+          task={editingTask}
+          onSaved={refreshTasks}
+          onClose={() => setModal(null)}
+        />
+      )}
     </>
   );
 }

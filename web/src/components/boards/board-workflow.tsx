@@ -4,21 +4,10 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowLeft, faArrowRight } from "@fortawesome/free-solid-svg-icons";
-import type {
-  BoardStatus,
-  StatusCategory,
-} from "@/components/boards/use-board-live-updates";
+import type { BoardStatus } from "@/components/boards/use-board-live-updates";
 
 // The API allows at most this many statuses on one board.
 const MAX_STATUSES = 20;
-
-export const categoryLabels: Record<StatusCategory, string> = {
-  todo: "To do",
-  in_progress: "In progress",
-  done: "Done",
-};
-
-const categories = Object.keys(categoryLabels) as StatusCategory[];
 
 type BoardWorkflowProps = {
   boardId: number;
@@ -29,7 +18,7 @@ type BoardWorkflowProps = {
 };
 
 type StatusPatch = Partial<
-  Pick<BoardStatus, "name" | "color" | "category" | "is_initial">
+  Pick<BoardStatus, "name" | "color" | "is_initial">
 >;
 
 async function readError(response: Response, fallback: string): Promise<string> {
@@ -41,7 +30,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 /**
  * BoardWorkflow lets the board's owner (or an admin) edit its columns:
- * add, rename, recolor, recategorize, reorder, choose the column new tasks
+ * add, rename, recolor, reorder, choose the column new tasks
  * start in, and delete a column after choosing where its tasks go.
  */
 export default function BoardWorkflow({
@@ -54,7 +43,6 @@ export default function BoardWorkflow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
-  const [newCategory, setNewCategory] = useState<StatusCategory>("in_progress");
   const [newColor, setNewColor] = useState("#5b67e8");
   // Names and colors being edited, by status ID; saved on blur (or Enter
   // for a name), so picking a color sends one request, not one per step.
@@ -111,7 +99,6 @@ export default function BoardWorkflow({
           method: "POST",
           body: JSON.stringify({
             name: newName.trim(),
-            category: newCategory,
             color: newColor,
           }),
         },
@@ -213,8 +200,8 @@ export default function BoardWorkflow({
       </header>
 
       <p className="board-workflow-hint">
-        New tasks start in the <strong>initial</strong> column. The category
-        tells the dashboard whether a task is still to do, in progress or done.
+        New tasks start in the <strong>initial</strong> column unless they are
+        created in another one.
       </p>
 
       {error && (
@@ -263,23 +250,6 @@ export default function BoardWorkflow({
                 disabled={busy}
                 aria-label={`Name of ${status.name}`}
               />
-
-              <select
-                value={status.category}
-                onChange={(event) =>
-                  updateStatus(status, {
-                    category: event.target.value as StatusCategory,
-                  })
-                }
-                disabled={busy}
-                aria-label={`Category of ${status.name}`}
-              >
-                {categories.map((category) => (
-                  <option key={category} value={category}>
-                    {categoryLabels[category]}
-                  </option>
-                ))}
-              </select>
 
               <span className="board-workflow-count">
                 {status.task_count} {status.task_count === 1 ? "task" : "tasks"}
@@ -397,18 +367,6 @@ export default function BoardWorkflow({
             disabled={busy}
             aria-label="New column name"
           />
-          <select
-            value={newCategory}
-            onChange={(event) => setNewCategory(event.target.value as StatusCategory)}
-            disabled={busy}
-            aria-label="New column category"
-          >
-            {categories.map((category) => (
-              <option key={category} value={category}>
-                {categoryLabels[category]}
-              </option>
-            ))}
-          </select>
           <button type="submit" disabled={busy || newName.trim() === ""}>
             Add column
           </button>

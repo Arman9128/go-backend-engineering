@@ -93,8 +93,8 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 14 {
-		t.Fatalf("migration files = %d, want 14", len(migrations))
+	if len(migrations) != 17 {
+		t.Fatalf("migration files = %d, want 17", len(migrations))
 	}
 
 	for _, migration := range migrations {
@@ -159,7 +159,7 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		t.Fatalf("created task ID = %d, want positive ID", created.ID)
 	}
 	initialStatus := created.Status
-	if initialStatus.ID <= 0 || initialStatus.Category != task.CategoryTodo {
+	if initialStatus.ID <= 0 || initialStatus.Name != "Pending" {
 		t.Fatalf("initial task status = %+v, want the board's initial to-do status", initialStatus)
 	}
 

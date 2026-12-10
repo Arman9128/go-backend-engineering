@@ -24,12 +24,11 @@ type WorkflowService interface {
 type statusRequest struct {
 	Name      *string `json:"name"`
 	Color     *string `json:"color"`
-	Category  *string `json:"category"`
 	IsInitial *bool   `json:"is_initial"`
 }
 
 func (r statusRequest) draft() task.StatusDraft {
-	return task.StatusDraft{Name: r.Name, Color: r.Color, Category: r.Category, IsInitial: r.IsInitial}
+	return task.StatusDraft{Name: r.Name, Color: r.Color, IsInitial: r.IsInitial}
 }
 
 type reorderStatusesRequest struct {
@@ -41,7 +40,6 @@ type boardStatusResponse struct {
 	BoardID   int64     `json:"board_id"`
 	Name      string    `json:"name"`
 	Color     string    `json:"color"`
-	Category  string    `json:"category"`
 	Position  int       `json:"position"`
 	IsInitial bool      `json:"is_initial"`
 	TaskCount int       `json:"task_count"`
@@ -59,7 +57,6 @@ func newBoardStatusResponse(status task.BoardStatus) boardStatusResponse {
 		BoardID:   status.BoardID,
 		Name:      status.Name,
 		Color:     status.Color,
-		Category:  status.Category,
 		Position:  status.Position,
 		IsInitial: status.IsInitial,
 		TaskCount: status.TaskCount,

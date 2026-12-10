@@ -27,8 +27,8 @@ type moveTestBoard struct {
 	todo, progress, done int64
 }
 
-// newMoveTestBoard creates a user, a board and three tasks in its initial
-// "To Do" status.
+// newMoveTestBoard creates a user, a board with the first three columns of
+// the template workflow, and three tasks in its initial "Pending" status.
 func newMoveTestBoard(t *testing.T) *moveTestBoard {
 	t.Helper()
 
@@ -48,6 +48,7 @@ func newMoveTestBoard(t *testing.T) *moveTestBoard {
 	if err != nil {
 		t.Fatalf("create test board: %v", err)
 	}
+	trimTemplateWorkflow(t, ctx, db, board.ID)
 
 	pending := make([]*task.Task, 3)
 	for i := range pending {
@@ -212,8 +213,8 @@ func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
 	if activities[0].ActorID == nil || *activities[0].ActorID != b.userID {
 		t.Errorf("moved activity actor = %v, want %s", activities[0].ActorID, b.userID)
 	}
-	if activities[0].Details["old_status"] != "To Do" ||
-		activities[0].Details["new_status"] != "In Progress" {
+	if activities[0].Details["old_status"] != "Pending" ||
+		activities[0].Details["new_status"] != "Assigned" {
 		t.Errorf("moved activity details = %v", activities[0].Details)
 	}
 }

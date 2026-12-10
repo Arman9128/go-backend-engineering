@@ -217,7 +217,7 @@ func TestPostgresStorageSharedBoardAccessByRole(t *testing.T) {
 	if _, err := b.storage.GetByIDForUserContext(ctx, strangerID, ownerTask.ID); !errors.Is(err, task.ErrNotFound) {
 		t.Errorf("stranger getting a task error = %v, want ErrNotFound", err)
 	}
-	if err := b.storage.UpdateForUserContext(ctx, strangerID, ownerTask.ID, "x", ""); !errors.Is(err, task.ErrNotFound) {
+	if err := b.storage.UpdateForUserContext(ctx, strangerID, ownerTask.ID, task.TaskEdit{Name: "x", Description: ""}); !errors.Is(err, task.ErrNotFound) {
 		t.Errorf("stranger updating a task error = %v, want ErrNotFound", err)
 	}
 
@@ -225,7 +225,7 @@ func TestPostgresStorageSharedBoardAccessByRole(t *testing.T) {
 	viewerTask := &task.Task{UserID: &viewerID, BoardID: b.board.ID, Name: "viewer task"}
 	writes := map[string]error{
 		"create": b.storage.SaveForUserContext(ctx, viewerTask),
-		"update": b.storage.UpdateForUserContext(ctx, viewerID, ownerTask.ID, "renamed", ""),
+		"update": b.storage.UpdateForUserContext(ctx, viewerID, ownerTask.ID, task.TaskEdit{Name: "renamed", Description: ""}),
 		"delete": b.storage.DeleteForUserContext(ctx, viewerID, ownerTask.ID),
 		"reorder": b.storage.ReorderTasksForUserContext(ctx, viewerID, b.board.ID, b.todo, []int64{
 			b.pending[2].ID, b.pending[1].ID, b.pending[0].ID,
@@ -245,7 +245,7 @@ func TestPostgresStorageSharedBoardAccessByRole(t *testing.T) {
 	if err := b.storage.SaveForUserContext(ctx, editorTask); err != nil {
 		t.Fatalf("editor creating a task: %v", err)
 	}
-	if err := b.storage.UpdateForUserContext(ctx, editorID, ownerTask.ID, "renamed by editor", ""); err != nil {
+	if err := b.storage.UpdateForUserContext(ctx, editorID, ownerTask.ID, task.TaskEdit{Name: "renamed by editor", Description: ""}); err != nil {
 		t.Fatalf("editor updating the owner's task: %v", err)
 	}
 	if err := b.storage.MoveTaskForUserContext(ctx, editorID, task.TaskMove{

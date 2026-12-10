@@ -53,6 +53,29 @@ func (f *storageFixture) createBoard(userID uuid.UUID, name string) task.Board {
 	return board
 }
 
+// threeColumnBoard creates a board and keeps only the first three columns
+// of its template workflow (Pending, Assigned, In Development), for tests
+// about moves and deletions rather than the template itself.
+func (f *storageFixture) threeColumnBoard(userID uuid.UUID, name string) task.Board {
+	f.t.Helper()
+
+	board := f.createBoard(userID, name)
+	trimTemplateWorkflow(f.t, f.ctx, f.db, board.ID)
+	return board
+}
+
+// trimTemplateWorkflow deletes all but the first three statuses of an
+// empty board.
+func trimTemplateWorkflow(t *testing.T, ctx context.Context, db *sql.DB, boardID int64) {
+	t.Helper()
+
+	if _, err := db.ExecContext(ctx, `
+		DELETE FROM board_statuses WHERE board_id = $1 AND position >= 3
+	`, boardID); err != nil {
+		t.Fatalf("trim workflow of board %d: %v", boardID, err)
+	}
+}
+
 // statuses returns the board's statuses in column order.
 func (f *storageFixture) statuses(boardID int64) []task.BoardStatus {
 	f.t.Helper()
@@ -77,6 +100,7 @@ func (f *storageFixture) saveTask(userID uuid.UUID, boardID int64, name string) 
 }
 
 // eventPayload returns the payload of the task's only event of eventType.
+// eventPayload returns the payload of the task's latest event of eventType.
 func (f *storageFixture) eventPayload(taskID int64, eventType string) map[string]any {
 	f.t.Helper()
 
@@ -84,6 +108,8 @@ func (f *storageFixture) eventPayload(taskID int64, eventType string) map[string
 	if err := f.db.QueryRowContext(f.ctx, `
 		SELECT payload FROM outbox_events
 		WHERE aggregate_type = 'task' AND aggregate_id = $1 AND event_type = $2
+		ORDER BY id DESC
+		LIMIT 1
 	`, taskID, eventType).Scan(&payload); err != nil {
 		f.t.Fatalf("read %s event of task %d: %v", eventType, taskID, err)
 	}
@@ -103,18 +129,22 @@ func TestPostgresStorageNewBoardsGetTemplateWorkflow(t *testing.T) {
 	statuses := f.statuses(board.ID)
 
 	want := []struct {
-		name, category string
-		initial        bool
+		name    string
+		initial bool
 	}{
-		{"To Do", task.CategoryTodo, true},
-		{"In Progress", task.CategoryInProgress, false},
-		{"Done", task.CategoryDone, false},
+		{"Pending", true},
+		{"Assigned", false},
+		{"In Development", false},
+		{"Code Review", false},
+		{"Testing", false},
+		{"Returned", false},
+		{"Done", false},
 	}
 	if len(statuses) != len(want) {
 		t.Fatalf("statuses = %+v, want %d", statuses, len(want))
 	}
 	for i, status := range statuses {
-		if status.Name != want[i].name || status.Category != want[i].category ||
+		if status.Name != want[i].name ||
 			status.IsInitial != want[i].initial || status.Position != i {
 			t.Errorf("status %d = %+v, want %+v at position %d", i, status, want[i], i)
 		}
@@ -137,7 +167,7 @@ func TestPostgresStorageSaveTaskInInitialStatus(t *testing.T) {
 	}
 	statuses := f.statuses(first.BoardID)
 	initial := statuses[0]
-	if first.Status.ID != initial.ID || first.Status.Name != "To Do" || first.Status.Category != task.CategoryTodo {
+	if first.Status.ID != initial.ID || first.Status.Name != "Pending" || first.Priority != task.PriorityMedium {
 		t.Fatalf("task status = %+v, want the initial status %+v", first.Status, initial)
 	}
 
@@ -149,7 +179,7 @@ func TestPostgresStorageSaveTaskInInitialStatus(t *testing.T) {
 	// task.created carries the status for the worker and live clients.
 	payload := f.eventPayload(first.ID, "task.created")
 	status, _ := payload["status"].(map[string]any)
-	if payload["status_id"] != float64(initial.ID) || status["name"] != "To Do" ||
+	if payload["status_id"] != float64(initial.ID) || status["name"] != "Pending" ||
 		payload["board_id"] != float64(first.BoardID) || payload["user_id"] != userID.String() {
 		t.Errorf("task.created payload = %v", payload)
 	}
@@ -167,7 +197,7 @@ func TestPostgresStorageSaveTaskInInitialStatus(t *testing.T) {
 
 	activities, _, err := f.storage.ListActivityForAdminContext(f.ctx, first.ID, 20, 0)
 	if err != nil || len(activities) != 1 || activities[0].Action != task.ActivityCreated ||
-		activities[0].Details["status"] != "To Do" {
+		activities[0].Details["status"] != "Pending" {
 		t.Errorf("creation activity = %+v, %v", activities, err)
 	}
 }
@@ -262,7 +292,7 @@ func TestPostgresStorageTaskReadsAndLists(t *testing.T) {
 		t.Fatalf("owner reading own task: %v", err)
 	}
 	if found.UserID == nil || *found.UserID != userA || found.Description != a1.Description ||
-		found.Status.Name != "To Do" || found.BoardID != a1.BoardID {
+		found.Status.Name != "Pending" || found.BoardID != a1.BoardID {
 		t.Errorf("found task = %+v", found)
 	}
 	if _, err := f.storage.GetByIDForUserContext(f.ctx, userB, a1.ID); !errors.Is(err, task.ErrNotFound) {
@@ -314,10 +344,10 @@ func TestPostgresStorageTaskCRUD(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("move task to done: %v", err)
 	}
-	if err := f.storage.UpdateForUserContext(f.ctx, owner, created.ID, "renamed", "new description"); err != nil {
+	if err := f.storage.UpdateForUserContext(f.ctx, owner, created.ID, task.TaskEdit{Name: "renamed", Description: "new description"}); err != nil {
 		t.Fatalf("update finished task: %v", err)
 	}
-	if err := f.storage.UpdateForUserContext(f.ctx, stranger, created.ID, "hijacked", ""); !errors.Is(err, task.ErrNotFound) {
+	if err := f.storage.UpdateForUserContext(f.ctx, stranger, created.ID, task.TaskEdit{Name: "hijacked", Description: ""}); !errors.Is(err, task.ErrNotFound) {
 		t.Errorf("foreign update error = %v, want ErrNotFound", err)
 	}
 
@@ -346,7 +376,7 @@ func TestPostgresStorageTaskCRUD(t *testing.T) {
 	}
 	deleted := activities[0]
 	if deleted.Action != task.ActivityDeleted || deleted.ActorID == nil || *deleted.ActorID != admin ||
-		deleted.Details["status"] != "Done" {
+		deleted.Details["status"] != done.Name {
 		t.Errorf("deletion activity = %+v", deleted)
 	}
 	deletedPayload := f.eventPayload(created.ID, "task.deleted")
@@ -414,4 +444,72 @@ func lockColumnTaskIDsForTest(f *storageFixture, statusID int64) ([]int64, error
 	}
 	defer tx.Rollback()
 	return lockColumnTaskIDs(f.ctx, tx, statusID)
+}
+
+func TestPostgresStorageSaveTaskInChosenStatusWithPriority(t *testing.T) {
+	f := newStorageFixture(t)
+	owner := f.createUser("chosen")
+	board := f.createBoard(owner, "Chosen status")
+	other := f.createBoard(owner, "Other board")
+	progress := f.statuses(board.ID)[1]
+
+	first := &task.Task{
+		UserID: &owner, BoardID: board.ID, Name: "in progress",
+		Description: "<p>rich</p>", Priority: task.PriorityHighest,
+		Status: task.StatusRef{ID: progress.ID},
+	}
+	if err := f.storage.SaveForUserContext(f.ctx, first); err != nil {
+		t.Fatalf("save in chosen status: %v", err)
+	}
+	second := &task.Task{UserID: &owner, BoardID: board.ID, Name: "second", Status: task.StatusRef{ID: progress.ID}}
+	if err := f.storage.SaveForUserContext(f.ctx, second); err != nil {
+		t.Fatalf("save second: %v", err)
+	}
+	if first.Status.ID != progress.ID || first.Status.Name != progress.Name || second.Position != first.Position+1 {
+		t.Errorf("saved tasks = %+v / %+v, want both in %q, appended", first, second, progress.Name)
+	}
+	if second.Priority != task.DefaultPriority {
+		t.Errorf("default priority = %q, want %q", second.Priority, task.DefaultPriority)
+	}
+
+	stored, err := f.storage.GetByIDContext(f.ctx, first.ID)
+	if err != nil || stored.Priority != task.PriorityHighest || stored.Description != "<p>rich</p>" {
+		t.Fatalf("stored task = %+v, %v", stored, err)
+	}
+	if payload := f.eventPayload(first.ID, "task.created"); payload["priority"] != task.PriorityHighest {
+		t.Errorf("task.created payload = %v, want priority", payload)
+	}
+
+	// A status of another board is not accepted.
+	foreign := &task.Task{
+		UserID: &owner, BoardID: board.ID, Name: "foreign",
+		Status: task.StatusRef{ID: f.statuses(other.ID)[0].ID},
+	}
+	if err := f.storage.SaveForUserContext(f.ctx, foreign); !errors.Is(err, task.ErrStatusNotFound) {
+		t.Errorf("foreign status error = %v, want ErrStatusNotFound", err)
+	}
+}
+
+func TestPostgresStorageUpdateTaskPriority(t *testing.T) {
+	f := newStorageFixture(t)
+	owner := f.createUser("priority")
+	created := f.saveTask(owner, 0, "priority task")
+
+	if err := f.storage.UpdateForUserContext(f.ctx, owner, created.ID, task.TaskEdit{
+		Name: "priority task", Priority: task.PriorityLow,
+	}); err != nil {
+		t.Fatalf("set priority: %v", err)
+	}
+	// An empty priority keeps the current one.
+	if err := f.storage.UpdateForUserContext(f.ctx, owner, created.ID, task.TaskEdit{Name: "renamed"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	stored, err := f.storage.GetByIDContext(f.ctx, created.ID)
+	if err != nil || stored.Priority != task.PriorityLow || stored.Name != "renamed" {
+		t.Fatalf("stored task = %+v, %v, want priority low kept", stored, err)
+	}
+	if payload := f.eventPayload(created.ID, "task.updated"); payload["priority"] != task.PriorityLow {
+		t.Errorf("task.updated payload = %v, want priority low", payload)
+	}
 }

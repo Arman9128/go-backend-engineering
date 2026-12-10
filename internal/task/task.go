@@ -51,8 +51,8 @@ type TaskMoveStorage interface {
 }
 
 type TaskMutationStorage interface {
-	UpdateForUserContext(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
-	UpdateForAdminContext(ctx context.Context, id int64, name, description string) error
+	UpdateForUserContext(ctx context.Context, userID uuid.UUID, id int64, edit TaskEdit) error
+	UpdateForAdminContext(ctx context.Context, id int64, edit TaskEdit) error
 	DeleteForUserContext(ctx context.Context, userID uuid.UUID, id int64) error
 	DeleteForAdminContext(ctx context.Context, id int64) error
 }
@@ -118,7 +118,7 @@ func (s *Service) ListAnyTaskActivity(
 }
 
 type TaskActorMutationStorage interface {
-	UpdateForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64, name, description string) error
+	UpdateForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64, edit TaskEdit) error
 	DeleteForAdminActorContext(ctx context.Context, actorID uuid.UUID, id int64) error
 }
 
@@ -161,18 +161,40 @@ func (s *Service) SubmitUserTaskWithDetailsInBoard(
 	description string,
 	tags []string,
 ) (*Task, error) {
+	return s.CreateUserTask(ctx, userID, NewTask{
+		BoardID:     boardID,
+		Name:        taskName,
+		Description: description,
+		Tags:        tags,
+	})
+}
+
+// CreateUserTask creates a task for userID. The description is sanitized
+// HTML; see SanitizeDescription.
+func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft NewTask) (*Task, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	taskName = strings.TrimSpace(taskName)
-	if taskName == "" {
-		return nil, fmt.Errorf("task name cannot be empty")
 	}
 	if userID == uuid.Nil {
 		return nil, fmt.Errorf("submit user task: invalid user ID")
 	}
-	if boardID != nil && *boardID <= 0 {
+	if draft.BoardID != nil && *draft.BoardID <= 0 {
 		return nil, fmt.Errorf("submit user task: invalid board ID")
+	}
+	if draft.StatusID < 0 {
+		return nil, fmt.Errorf("submit user task: %w", ErrStatusNotFound)
+	}
+	if draft.StatusID > 0 && draft.BoardID == nil {
+		// A status belongs to a board, so it cannot apply to the default
+		// board chosen by the server.
+		return nil, fmt.Errorf("submit user task: a status needs a board: %w", ErrInvalidTask)
+	}
+	name, description, priority, err := normalizeTaskFields(draft.Name, draft.Description, draft.Priority)
+	if err != nil {
+		return nil, fmt.Errorf("submit user task: %w", err)
+	}
+	if priority == "" {
+		priority = DefaultPriority
 	}
 
 	storage, ok := s.storage.(OwnedTaskStorage)
@@ -183,20 +205,31 @@ func (s *Service) SubmitUserTaskWithDetailsInBoard(
 	userIDCopy := userID
 	newTask := &Task{
 		UserID:      &userIDCopy,
-		Name:        taskName,
-		Description: strings.TrimSpace(description),
+		Name:        name,
+		Description: description,
+		Priority:    priority,
+		Status:      StatusRef{ID: draft.StatusID},
 		CreatedAt:   time.Now().UTC(),
-		Tags:        append([]string(nil), tags...),
+		Tags:        append([]string(nil), draft.Tags...),
 	}
 	// Without a board, the task goes to the user's default board.
-	if boardID != nil {
-		newTask.BoardID = *boardID
+	if draft.BoardID != nil {
+		newTask.BoardID = *draft.BoardID
 	}
 
 	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
-		return nil, fmt.Errorf("submit user task %q: %w", taskName, err)
+		return nil, fmt.Errorf("submit user task %q: %w", name, err)
 	}
 	return newTask, nil
+}
+
+// normalizeEdit validates an edit; see normalizeTaskFields.
+func normalizeEdit(edit TaskEdit) (TaskEdit, error) {
+	name, description, priority, err := normalizeTaskFields(edit.Name, edit.Description, edit.Priority)
+	if err != nil {
+		return TaskEdit{}, err
+	}
+	return TaskEdit{Name: name, Description: description, Priority: priority}, nil
 }
 
 func (s *Service) GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (Task, error) {
@@ -551,7 +584,7 @@ func (s *Service) UpdateUserTask(
 	ctx context.Context,
 	userID uuid.UUID,
 	id int64,
-	name, description string,
+	edit TaskEdit,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -560,16 +593,16 @@ func (s *Service) UpdateUserTask(
 		return fmt.Errorf("update user task: invalid user or task ID")
 	}
 
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("update task: task name cannot be empty")
+	edit, err := normalizeEdit(edit)
+	if err != nil {
+		return fmt.Errorf("update task: %w", err)
 	}
 
 	storage, ok := s.storage.(TaskMutationStorage)
 	if !ok {
 		return fmt.Errorf("update user task: storage does not support task mutations")
 	}
-	if err := storage.UpdateForUserContext(ctx, userID, id, name, strings.TrimSpace(description)); err != nil {
+	if err := storage.UpdateForUserContext(ctx, userID, id, edit); err != nil {
 		return fmt.Errorf("update user task %d: %w", id, err)
 	}
 	return nil
@@ -578,7 +611,7 @@ func (s *Service) UpdateUserTask(
 func (s *Service) UpdateAnyTask(
 	ctx context.Context,
 	id int64,
-	name, description string,
+	edit TaskEdit,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -587,16 +620,16 @@ func (s *Service) UpdateAnyTask(
 		return fmt.Errorf("update task: invalid ID %d", id)
 	}
 
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("update task: task name cannot be empty")
+	edit, err := normalizeEdit(edit)
+	if err != nil {
+		return fmt.Errorf("update task: %w", err)
 	}
 
 	storage, ok := s.storage.(TaskMutationStorage)
 	if !ok {
 		return fmt.Errorf("update task: storage does not support task mutations")
 	}
-	if err := storage.UpdateForAdminContext(ctx, id, name, strings.TrimSpace(description)); err != nil {
+	if err := storage.UpdateForAdminContext(ctx, id, edit); err != nil {
 		return fmt.Errorf("update task %d: %w", id, err)
 	}
 	return nil
@@ -642,7 +675,7 @@ func (s *Service) UpdateAnyTaskByActor(
 	ctx context.Context,
 	actorID uuid.UUID,
 	id int64,
-	name, description string,
+	edit TaskEdit,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -651,16 +684,16 @@ func (s *Service) UpdateAnyTaskByActor(
 		return fmt.Errorf("update task: invalid actor or task ID")
 	}
 
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("update task: task name cannot be empty")
+	edit, err := normalizeEdit(edit)
+	if err != nil {
+		return fmt.Errorf("update task: %w", err)
 	}
 
 	storage, ok := s.storage.(TaskActorMutationStorage)
 	if !ok {
 		return fmt.Errorf("update task: storage does not support actor-aware mutations")
 	}
-	if err := storage.UpdateForAdminActorContext(ctx, actorID, id, name, strings.TrimSpace(description)); err != nil {
+	if err := storage.UpdateForAdminActorContext(ctx, actorID, id, edit); err != nil {
 		return fmt.Errorf("update task %d: %w", id, err)
 	}
 	return nil

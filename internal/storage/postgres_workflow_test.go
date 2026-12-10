@@ -43,31 +43,31 @@ func TestPostgresStorageWorkflowCreateAndUpdate(t *testing.T) {
 	board := f.createBoard(ownerID, "Workflow board")
 
 	review, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
-		Name: strPtr("Review"), Color: strPtr("#aa00ff"), Category: strPtr(task.CategoryInProgress),
+		Name: strPtr("Review"), Color: strPtr("#aa00ff"),
 	})
 	if err != nil {
 		t.Fatalf("create status: %v", err)
 	}
-	if review.Position != 3 || review.IsInitial || review.BoardID != board.ID || review.TaskCount != 0 {
-		t.Errorf("created status = %+v, want the fourth, non-initial column", review)
+	if review.Position != 7 || review.IsInitial || review.BoardID != board.ID || review.TaskCount != 0 {
+		t.Errorf("created status = %+v, want a non-initial column after the seven template columns", review)
 	}
 
 	// Names are unique per board, ignoring case.
 	_, err = f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
-		Name: strPtr("review"), Color: strPtr("#000000"), Category: strPtr(task.CategoryDone),
+		Name: strPtr("review"), Color: strPtr("#000000"),
 	})
 	if !errors.Is(err, task.ErrStatusExists) {
 		t.Errorf("duplicate name error = %v, want ErrStatusExists", err)
 	}
 
 	renamed, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, review.ID, task.StatusDraft{
-		Name: strPtr("Code review"), Color: strPtr("#112233"),
+		Name: strPtr("Design review"), Color: strPtr("#112233"),
 	})
 	if err != nil {
 		t.Fatalf("rename status: %v", err)
 	}
-	if renamed.Name != "Code review" || renamed.Color != "#112233" || renamed.Category != task.CategoryInProgress {
-		t.Errorf("renamed status = %+v, want name and color changed, category kept", renamed)
+	if renamed.Name != "Design review" || renamed.Color != "#112233" {
+		t.Errorf("renamed status = %+v, want name and color changed", renamed)
 	}
 
 	// Making a status initial moves the flag from the previous one.
@@ -119,11 +119,11 @@ func TestPostgresStorageWorkflowPermissions(t *testing.T) {
 			t.Fatalf("add member: %v", err)
 		}
 	}
-	draft := task.StatusDraft{Name: strPtr("Blocked"), Color: strPtr("#d14343"), Category: strPtr(task.CategoryTodo)}
+	draft := task.StatusDraft{Name: strPtr("Blocked"), Color: strPtr("#d14343")}
 
 	// Members read the workflow; only the owner and administrators change it.
 	for _, id := range []uuid.UUID{editorID, viewerID} {
-		if statuses, err := f.storage.ListBoardStatusesContext(f.ctx, task.Actor{ID: id}, board.ID); err != nil || len(statuses) != 3 {
+		if statuses, err := f.storage.ListBoardStatusesContext(f.ctx, task.Actor{ID: id}, board.ID); err != nil || len(statuses) != 7 {
 			t.Errorf("member listing statuses = %d, %v", len(statuses), err)
 		}
 		if _, err := f.storage.CreateBoardStatusContext(f.ctx, task.Actor{ID: id}, board.ID, draft); !errors.Is(err, task.ErrForbidden) {
@@ -145,7 +145,7 @@ func TestPostgresStorageWorkflowReorder(t *testing.T) {
 	f := newStorageFixture(t)
 	ownerID := f.createUser("reorder-statuses")
 	owner := task.Actor{ID: ownerID}
-	board := f.createBoard(ownerID, "Reorder statuses")
+	board := f.threeColumnBoard(ownerID, "Reorder statuses")
 	s := f.statuses(board.ID)
 
 	reordered, err := f.storage.ReorderBoardStatusesContext(f.ctx, owner, board.ID, []int64{s[2].ID, s[0].ID, s[1].ID})
@@ -176,7 +176,7 @@ func TestPostgresStorageWorkflowDeleteMovesTasks(t *testing.T) {
 	f := newStorageFixture(t)
 	ownerID := f.createUser("delete-statuses")
 	owner := task.Actor{ID: ownerID}
-	board := f.createBoard(ownerID, "Delete statuses")
+	board := f.threeColumnBoard(ownerID, "Delete statuses")
 	s := f.statuses(board.ID)
 	todo, progress, done := s[0].ID, s[1].ID, s[2].ID
 
@@ -215,7 +215,8 @@ func TestPostgresStorageWorkflowDeleteMovesTasks(t *testing.T) {
 		t.Fatalf("statuses after refused deletions = %d, want 3", got)
 	}
 
-	// Deleting "In Progress" moves its tasks, in order, after "Done"'s.
+	// Deleting "Assigned" moves its tasks, in order, after those of "In
+	// Development".
 	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{
 		BoardID: board.ID, StatusID: progress, TargetStatusID: done,
 	}); err != nil {
@@ -224,7 +225,7 @@ func TestPostgresStorageWorkflowDeleteMovesTasks(t *testing.T) {
 
 	remaining := f.statuses(board.ID)
 	if len(remaining) != 2 || remaining[0].ID != todo || remaining[1].ID != done || remaining[1].Position != 1 {
-		t.Fatalf("remaining statuses = %+v, want To Do and Done at positions 0 and 1", remaining)
+		t.Fatalf("remaining statuses = %+v, want Pending and In Development at positions 0 and 1", remaining)
 	}
 	column, err := lockColumnTaskIDsForTest(f, done)
 	if err != nil {
@@ -238,7 +239,7 @@ func TestPostgresStorageWorkflowDeleteMovesTasks(t *testing.T) {
 	}
 	latest := activities[0]
 	if latest.Action != task.ActivityMoved || latest.Details["reason"] != "status_deleted" ||
-		latest.Details["old_status"] != "In Progress" || latest.Details["new_status"] != "Done" {
+		latest.Details["old_status"] != "Assigned" || latest.Details["new_status"] != "In Development" {
 		t.Errorf("activity after deletion = %+v", latest)
 	}
 

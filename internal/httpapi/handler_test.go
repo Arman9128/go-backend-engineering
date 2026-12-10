@@ -75,7 +75,7 @@ func TestTaskResponseIncludesStatusAndProcessing(t *testing.T) {
 		UserID:      &userID,
 		BoardID:     3,
 		Name:        "write docs",
-		Status:      task.StatusRef{ID: 9, Name: "Review", Category: task.CategoryInProgress, Color: "#5b67e8"},
+		Status:      task.StatusRef{ID: 9, Name: "Review", Color: "#5b67e8"},
 		ProcessedAt: &processedAt,
 	})
 
@@ -89,7 +89,7 @@ func TestTaskResponseIncludesStatusAndProcessing(t *testing.T) {
 	}
 
 	status, _ := decoded["status"].(map[string]any)
-	if decoded["status_id"] != float64(9) || status["name"] != "Review" || status["category"] != "in_progress" {
+	if decoded["status_id"] != float64(9) || status["name"] != "Review" || status["color"] != "#5b67e8" {
 		t.Errorf("status fields = %v / %v", decoded["status_id"], status)
 	}
 	if decoded["board_id"] != float64(3) || decoded["processed_at"] == nil {

@@ -17,13 +17,13 @@ import (
 )
 
 type OwnedTaskService interface {
-	SubmitUserTaskWithDetailsInBoard(ctx context.Context, userID uuid.UUID, boardID *int64, name, description string, tags []string) (*task.Task, error)
+	CreateUserTask(ctx context.Context, userID uuid.UUID, draft task.NewTask) (*task.Task, error)
 	GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (task.Task, error)
 	GetAnyTask(ctx context.Context, id int64) (task.Task, error)
 	ListUserTasks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]task.Task, int, error)
 	ListAnyTasks(ctx context.Context, limit, offset int) ([]task.Task, int, error)
-	UpdateUserTask(ctx context.Context, userID uuid.UUID, id int64, name, description string) error
-	UpdateAnyTask(ctx context.Context, id int64, name, description string) error
+	UpdateUserTask(ctx context.Context, userID uuid.UUID, id int64, edit task.TaskEdit) error
+	UpdateAnyTask(ctx context.Context, id int64, edit task.TaskEdit) error
 	DeleteUserTask(ctx context.Context, userID uuid.UUID, id int64) error
 	DeleteAnyTask(ctx context.Context, id int64) error
 	CreateUserBoard(ctx context.Context, userID uuid.UUID, name string) (task.Board, error)
@@ -38,11 +38,15 @@ type TaskOrderingService interface {
 	ReorderAnyBoardTasks(ctx context.Context, boardID, statusID int64, taskIDs []int64) error
 }
 
+// createOwnedTaskRequest creates a task. StatusID chooses the column and
+// needs BoardID; without it the task starts in the board's initial status.
 type createOwnedTaskRequest struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
+	Priority    string   `json:"priority"`
 	Tags        []string `json:"tags"`
 	BoardID     *int64   `json:"board_id,omitempty"`
+	StatusID    *int64   `json:"status_id,omitempty"`
 }
 
 type taskListResponse struct {
@@ -242,7 +246,25 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
-	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(r.Context(), user.ID, request.BoardID, request.Name, request.Description, request.Tags)
+	var statusID int64
+	if request.StatusID != nil {
+		if *request.StatusID <= 0 || request.BoardID == nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{
+				Error: "status_id must be positive and needs board_id",
+			})
+			return
+		}
+		statusID = *request.StatusID
+	}
+
+	createdTask, err := service.CreateUserTask(r.Context(), user.ID, task.NewTask{
+		BoardID:     request.BoardID,
+		StatusID:    statusID,
+		Name:        request.Name,
+		Description: request.Description,
+		Priority:    request.Priority,
+		Tags:        request.Tags,
+	})
 	if err != nil {
 		if errors.Is(err, task.ErrForbidden) {
 			writeForbiddenBoardRole(w)
@@ -252,6 +274,14 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 			writeJSON(w, http.StatusNotFound, errorResponse{
 				Error: "board not found",
 			})
+			return
+		}
+		if errors.Is(err, task.ErrStatusNotFound) {
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: "status not found"})
+			return
+		}
+		if errors.Is(err, task.ErrInvalidTask) {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: reason(err, task.ErrInvalidTask)})
 			return
 		}
 
@@ -744,18 +774,20 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 
 	if user.Role == identity.RoleAdmin {
 		if actorService, ok := service.(interface {
-			UpdateAnyTaskByActor(context.Context, uuid.UUID, int64, string, string) error
+			UpdateAnyTaskByActor(context.Context, uuid.UUID, int64, task.TaskEdit) error
 		}); ok {
-			err = actorService.UpdateAnyTaskByActor(r.Context(), user.ID, id, request.Name, request.Description)
+			err = actorService.UpdateAnyTaskByActor(r.Context(), user.ID, id, request.edit())
 		} else {
-			err = service.UpdateAnyTask(r.Context(), id, request.Name, request.Description)
+			err = service.UpdateAnyTask(r.Context(), id, request.edit())
 		}
 	} else {
-		err = service.UpdateUserTask(r.Context(), user.ID, id, request.Name, request.Description)
+		err = service.UpdateUserTask(r.Context(), user.ID, id, request.edit())
 	}
 
 	if err != nil {
 		switch {
+		case errors.Is(err, task.ErrInvalidTask):
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: reason(err, task.ErrInvalidTask)})
 		case errors.Is(err, task.ErrForbidden):
 			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):
