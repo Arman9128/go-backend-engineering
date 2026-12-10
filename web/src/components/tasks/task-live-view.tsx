@@ -7,6 +7,12 @@ import { faPlus } from "@fortawesome/free-solid-svg-icons";
 import TaskModal from "@/components/tasks/task-modal";
 import { DueDateBadge, formatDueDate } from "@/components/tasks/due-date";
 import {
+  announceLabelsChanged,
+  isLabelList,
+  LabelChip,
+  type TaskLabel,
+} from "@/components/tasks/labels";
+import {
   PriorityIcon,
   descriptionText,
   isPriority,
@@ -37,7 +43,7 @@ type TaskItem = {
   status_id: number;
   status: TaskStatusRef;
   created_at: string;
-  tags: string[];
+  labels: TaskLabel[];
 };
 
 type TaskListResponse = {
@@ -86,7 +92,7 @@ function activityDescription(activity: TaskActivity): string {
     case "updated": {
       const changes: string[] = [];
 
-      for (const field of ["name", "description", "priority", "assignee", "due_date"]) {
+      for (const field of ["name", "description", "priority", "assignee", "due_date", "labels"]) {
         const change = details[field];
 
         if (typeof change !== "object" || change === null) continue;
@@ -105,7 +111,9 @@ function activityDescription(activity: TaskActivity): string {
                   ? `Assignee: ${oldValue || "Unassigned"} → ${newValue || "Unassigned"}`
                   : field === "due_date"
                     ? `Due date: ${oldValue ? formatDueDate(oldValue, true) : "None"} → ${newValue ? formatDueDate(newValue, true) : "None"}`
-                    : "Description updated",
+                    : field === "labels"
+                      ? `Labels: ${oldValue || "None"} → ${newValue || "None"}`
+                      : "Description updated",
           );
         }
       }
@@ -175,6 +183,7 @@ type TaskUpdatedEvent = {
     priority: TaskPriority;
     assignee: TaskAssignee | null;
     due_date: string | null;
+    labels: TaskLabel[];
   };
 };
 
@@ -248,6 +257,24 @@ function isBoardChangeEvent(value: unknown): value is BoardChangeEvent {
   );
 }
 
+type LabelsChangedEvent = {
+  event_id: number;
+  event_type: "board.labels_changed";
+  payload: { board_id: number };
+};
+
+function isLabelsChangedEvent(value: unknown): value is LabelsChangedEvent {
+  if (typeof value !== "object" || value === null) return false;
+  const event = value as Partial<LabelsChangedEvent>;
+  return (
+    isPositiveInteger(event.event_id) &&
+    event.event_type === "board.labels_changed" &&
+    typeof event.payload === "object" &&
+    event.payload !== null &&
+    isPositiveInteger(event.payload.board_id)
+  );
+}
+
 function isWorkflowChangedEvent(value: unknown): value is WorkflowChangedEvent {
   if (typeof value !== "object" || value === null) return false;
 
@@ -308,8 +335,7 @@ function isTaskCreatedEvent(value: unknown): value is TaskCreatedEvent {
     typeof payload.status.name === "string" &&
     typeof payload.created_at === "string" &&
     Number.isFinite(Date.parse(payload.created_at)) &&
-    Array.isArray(payload.tags) &&
-    payload.tags.every((tag) => typeof tag === "string")
+    isLabelList(payload.labels)
   );
 }
 
@@ -333,7 +359,8 @@ function isTaskUpdatedEvent(value: unknown): value is TaskUpdatedEvent {
     typeof payload.description === "string" &&
     isPriority(payload.priority) &&
     isAssignee(payload.assignee) &&
-    isDueDate(payload.due_date)
+    isDueDate(payload.due_date) &&
+    isLabelList(payload.labels)
   );
 }
 
@@ -683,6 +710,7 @@ export default function TaskLiveView({
                   priority: event.payload.priority,
                   assignee: event.payload.assignee,
                   due_date: event.payload.due_date,
+                  labels: event.payload.labels,
                 }
               : task,
           ),
@@ -835,6 +863,15 @@ export default function TaskLiveView({
         // board's tasks look: reload them.
         if (isWorkflowChangedEvent(event)) {
           if (event.payload.board_id === selectedBoardId) reloadTasks();
+          return;
+        }
+
+        // Renamed, recolored or deleted labels change the task rows too.
+        if (isLabelsChangedEvent(event)) {
+          if (event.payload.board_id === selectedBoardId) {
+            reloadTasks();
+            announceLabelsChanged(selectedBoardId);
+          }
           return;
         }
 
@@ -998,7 +1035,7 @@ export default function TaskLiveView({
             <thead>
               <tr>
                 <th>TASK</th>
-                <th>TAGS</th>
+                <th>LABELS</th>
                 <th>STATUS</th>
                 <th>ASSIGNEE</th>
                 <th>DUE</th>
@@ -1036,8 +1073,8 @@ export default function TaskLiveView({
                       </td>
                       <td>
                         <div className="task-tags">
-                          {task.tags.length > 0
-                            ? task.tags.map((tag) => <span className="tag-chip" key={tag}>{tag}</span>)
+                          {task.labels.length > 0
+                            ? task.labels.map((label) => <LabelChip key={label.id} label={label} />)
                             : <span className="muted-text">—</span>}
                         </div>
                       </td>

@@ -24,7 +24,7 @@ type mockOwnedTaskService struct {
 	createdName              string
 	createdDescription       string
 	createdBoardID           *int64
-	createdTags              []string
+	createdLabelIDs          []int64
 	createdDraft             task.NewTask
 	updatedEdit              task.TaskEdit
 	queriedID                int64
@@ -103,7 +103,7 @@ func (m *mockOwnedTaskService) CreateUserTask(
 	m.createdDraft = draft
 	m.createdName = draft.Name
 	m.createdDescription = draft.Description
-	m.createdTags = append([]string(nil), draft.Tags...)
+	m.createdLabelIDs = append([]int64(nil), draft.LabelIDs...)
 	return m.createdTask, m.createErr
 }
 
@@ -463,7 +463,7 @@ func TestProtectedCreateTaskUsesAuthenticatedUser(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/tasks",
-		strings.NewReader(`{"name":"new-task","description":"Protected task description","tags":["backend"]}`),
+		strings.NewReader(`{"name":"new-task","description":"Protected task description","label_ids":[3,4]}`),
 	)
 	request.Header.Set("Origin", "http://localhost:8080")
 	addSessionCookie(request)
@@ -482,6 +482,9 @@ func TestProtectedCreateTaskUsesAuthenticatedUser(t *testing.T) {
 	}
 	if service.createdDescription != "Protected task description" {
 		t.Errorf("created task description = %q, want %q", service.createdDescription, "Protected task description")
+	}
+	if len(service.createdLabelIDs) != 2 || service.createdLabelIDs[0] != 3 {
+		t.Errorf("created task label IDs = %v, want [3 4]", service.createdLabelIDs)
 	}
 	if service.createdBoardID != nil {
 		t.Errorf("created task board ID = %v, want nil when board_id is omitted", *service.createdBoardID)
@@ -1658,5 +1661,44 @@ func TestProtectedTaskDueDate(t *testing.T) {
 	service = newMockOwnedTaskService()
 	if recorder := serve(service, http.MethodPatch, "/tasks/125", `{"name":"t","due_date":"tomorrow"}`); recorder.Code != http.StatusBadRequest {
 		t.Errorf("invalid update due date: status = %d", recorder.Code)
+	}
+}
+
+func TestProtectedTaskLabels(t *testing.T) {
+	serve := func(service *mockOwnedTaskService, method, path, body string) *httptest.ResponseRecorder {
+		handler, _ := newProtectedTestHandler(t, service, identity.RoleUser)
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Origin", "http://localhost:8080")
+		addSessionCookie(request)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	for body, want := range map[string]struct {
+		set bool
+		ids string
+	}{
+		`{"name":"t"}`:                   {false, "[]"},
+		`{"name":"t","label_ids":null}`:  {false, "[]"},
+		`{"name":"t","label_ids":[]}`:    {true, "[]"},
+		`{"name":"t","label_ids":[2,1]}`: {true, "[2 1]"},
+	} {
+		service := newMockOwnedTaskService()
+		if recorder := serve(service, http.MethodPatch, "/tasks/125", body); recorder.Code != http.StatusNoContent {
+			t.Fatalf("%s: status = %d", body, recorder.Code)
+		}
+		edit := service.updatedEdit
+		if edit.SetLabels != want.set || fmt.Sprint(append([]int64{}, edit.LabelIDs...)) != want.ids {
+			t.Errorf("%s: edit = set %v, ids %v; want %+v", body, edit.SetLabels, edit.LabelIDs, want)
+		}
+	}
+
+	for _, err := range []error{task.ErrLabelNotFound, fmt.Errorf("too many: %w", task.ErrInvalidLabel)} {
+		service := newMockOwnedTaskService()
+		service.createErr = fmt.Errorf("create: %w", err)
+		if recorder := serve(service, http.MethodPost, "/tasks", `{"name":"t","board_id":1,"label_ids":[9]}`); recorder.Code != http.StatusBadRequest {
+			t.Errorf("create with %v: status = %d, want 400", err, recorder.Code)
+		}
 	}
 }

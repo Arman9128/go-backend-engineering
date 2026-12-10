@@ -178,7 +178,8 @@ type Task struct {
 	CreatedAt    time.Time
 	// ProcessedAt is set once the background worker has handled the task.
 	ProcessedAt *time.Time
-	Tags        []string
+	// Labels are the task's labels, by name; never nil once loaded.
+	Labels []LabelRef
 }
 
 // UserRef names a user: a task's assignee or a comment's author.
@@ -194,7 +195,8 @@ type Assignee = UserRef
 // TaskEdit holds the editable fields of a task. An empty Priority leaves the
 // priority unchanged. The assignee changes only when SetAssignee is true:
 // to AssigneeID, or to nobody when AssigneeID is nil. The due date works
-// the same way with SetDueDate and DueDate.
+// the same way with SetDueDate and DueDate, and the labels with SetLabels
+// and LabelIDs.
 type TaskEdit struct {
 	Name        string
 	Description string
@@ -203,6 +205,8 @@ type TaskEdit struct {
 	AssigneeID  *uuid.UUID
 	SetDueDate  bool
 	DueDate     *time.Time
+	SetLabels   bool
+	LabelIDs    []int64
 }
 
 // NewTask describes a task to create. A nil BoardID means the user's
@@ -218,7 +222,8 @@ type NewTask struct {
 	AssigneeID *uuid.UUID
 	// DueDate is a calendar day; any time of day is dropped.
 	DueDate *time.Time
-	Tags    []string
+	// LabelIDs are labels of the task's board.
+	LabelIDs []int64
 }
 
 // DueDateLayout is how due dates are written in the API and events.

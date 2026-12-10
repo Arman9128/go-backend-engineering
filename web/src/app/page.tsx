@@ -10,6 +10,7 @@ import type {
   TaskStatusRef,
 } from "@/components/boards/use-board-live-updates";
 import type { TaskPriority } from "@/components/tasks/priority";
+import type { TaskLabel } from "@/components/tasks/labels";
 
 type UserResponse = {
   id: string;
@@ -29,7 +30,7 @@ type TaskItem = {
   status_id: number;
   status: TaskStatusRef;
   created_at: string;
-  tags: string[];
+  labels: TaskLabel[];
 };
 
 type TaskListResponse = {

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -44,10 +45,13 @@ type updateTaskRequest struct {
 	Priority    string       `json:"priority"`
 	AssigneeID  optionalUUID `json:"assignee_id"`
 	DueDate     optionalDate `json:"due_date"`
+	// LabelIDs replaces the task's labels; omitted or null keeps them and
+	// [] removes them all.
+	LabelIDs *[]int64 `json:"label_ids"`
 }
 
 func (r updateTaskRequest) edit() task.TaskEdit {
-	return task.TaskEdit{
+	edit := task.TaskEdit{
 		Name:        r.Name,
 		Description: r.Description,
 		Priority:    r.Priority,
@@ -56,6 +60,19 @@ func (r updateTaskRequest) edit() task.TaskEdit {
 		SetDueDate:  r.DueDate.Set,
 		DueDate:     r.DueDate.Value,
 	}
+	if r.LabelIDs != nil {
+		edit.SetLabels = true
+		edit.LabelIDs = *r.LabelIDs
+	}
+	return edit
+}
+
+// labelError describes an invalid label list of a task request.
+func labelError(err error) string {
+	if errors.Is(err, task.ErrLabelNotFound) {
+		return task.ErrLabelNotFound.Error()
+	}
+	return reason(err, task.ErrInvalidLabel)
 }
 
 // optionalDate is an optional, nullable "YYYY-MM-DD" day; see optionalUUID.
@@ -138,7 +155,7 @@ type taskResponse struct {
 	Position     int64              `json:"position"`
 	CreatedAt    time.Time          `json:"created_at"`
 	ProcessedAt  *time.Time         `json:"processed_at"`
-	Tags         []string           `json:"tags"`
+	Labels       []task.LabelRef    `json:"labels"`
 }
 
 type errorResponse struct {
@@ -166,9 +183,9 @@ func (h *Handler) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func newTaskResponse(taskData *task.Task) taskResponse {
-	tags := taskData.Tags
-	if tags == nil {
-		tags = []string{}
+	labels := taskData.Labels
+	if labels == nil {
+		labels = []task.LabelRef{}
 	}
 
 	var assignee *assigneeResponse
@@ -204,7 +221,7 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 		Position:    taskData.Position,
 		CreatedAt:   taskData.CreatedAt,
 		ProcessedAt: taskData.ProcessedAt,
-		Tags:        tags,
+		Labels:      labels,
 	}
 }
 

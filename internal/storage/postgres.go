@@ -32,9 +32,9 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 	}
 	userID := *taskData.UserID
 
-	tags := taskData.Tags
-	if tags == nil {
-		tags = []string{}
+	labelIDs := make([]int64, 0, len(taskData.Labels))
+	for _, label := range taskData.Labels {
+		labelIDs = append(labelIDs, label.ID)
 	}
 	priority := taskData.Priority
 	if priority == "" {
@@ -48,6 +48,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 		status    task.StatusRef
 		position  int64
 		assignee  *task.Assignee
+		labels    []task.LabelRef
 	)
 	err := s.withTx(ctx, "task creation", func(tx *sql.Tx) error {
 		if boardID == 0 {
@@ -80,14 +81,20 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				return err
 			}
 		}
+		if labels, err = resolveLabels(ctx, tx, boardID, labelIDs); err != nil {
+			return err
+		}
 
 		if err := tx.QueryRowContext(ctx, `
-			INSERT INTO tasks (user_id, board_id, status_id, name, description, priority, position, tags, assignee_id, due_date)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			INSERT INTO tasks (user_id, board_id, status_id, name, description, priority, position, assignee_id, due_date)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING id, created_at
-		`, userID, boardID, status.ID, taskData.Name, taskData.Description, priority, position, tags,
+		`, userID, boardID, status.ID, taskData.Name, taskData.Description, priority, position,
 			assigneeID(assignee), dueDateValue(taskData.DueDate)).Scan(&taskID, &createdAt); err != nil {
 			return fmt.Errorf("save task in PostgreSQL: %w", err)
+		}
+		if err := setTaskLabels(ctx, tx, boardID, taskID, labels); err != nil {
+			return err
 		}
 
 		return recordTaskChange(ctx, tx, taskID, &userID,
@@ -105,7 +112,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				"status":      statusPayload(status),
 				"position":    position,
 				"created_at":  createdAt,
-				"tags":        tags,
+				"labels":      labels,
 			},
 			task.ActivityCreated, map[string]any{
 				"name":        taskData.Name,
@@ -115,7 +122,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				"due_date":    dueDateValue(taskData.DueDate),
 				"status":      status.Name,
 				"status_id":   status.ID,
-				"tags":        tags,
+				"labels":      labelNames(labels),
 			},
 		)
 	})
@@ -130,7 +137,7 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 	taskData.Assignee = assignee
 	taskData.Position = position
 	taskData.CreatedAt = createdAt
-	taskData.Tags = tags
+	taskData.Labels = labels
 	return nil
 }
 
@@ -586,9 +593,9 @@ func (s *PostgresStorage) listActivityContext(
 // status (alias s).
 const taskSelect = `
 	SELECT t.id, t.user_id, t.board_id, s.id, s.name, s.color,
-	       t.name, t.description, t.priority, t.position, t.created_at, t.processed_at, t.tags,
+	       t.name, t.description, t.priority, t.position, t.created_at, t.processed_at,
 	       t.assignee_id, a.name, a.email, t.due_date,
-	       (SELECT COUNT(*) FROM task_comments AS c WHERE c.task_id = t.id)
+	       (SELECT COUNT(*) FROM task_comments AS c WHERE c.task_id = t.id),` + taskLabelsColumn + `
 	FROM tasks AS t
 	JOIN board_statuses AS s ON s.id = t.status_id
 	LEFT JOIN users AS a ON a.id = t.assignee_id
@@ -607,6 +614,7 @@ func scanTask(row rowScanner) (task.Task, error) {
 		assigneeName  sql.NullString
 		assigneeEmail sql.NullString
 		dueDate       sql.NullTime
+		labels        []byte
 	)
 	if err := row.Scan(
 		&foundTask.ID,
@@ -621,13 +629,17 @@ func scanTask(row rowScanner) (task.Task, error) {
 		&foundTask.Position,
 		&foundTask.CreatedAt,
 		&processedAt,
-		&foundTask.Tags,
 		&assigneeID,
 		&assigneeName,
 		&assigneeEmail,
 		&dueDate,
 		&foundTask.CommentCount,
+		&labels,
 	); err != nil {
+		return task.Task{}, err
+	}
+	var err error
+	if foundTask.Labels, err = decodeLabels(labels); err != nil {
 		return task.Task{}, err
 	}
 	if userID.Valid {
@@ -738,6 +750,19 @@ func (s *PostgresStorage) updateTaskContext(
 		if edit.SetDueDate {
 			dueDate = edit.DueDate
 		}
+		oldLabels, err := taskLabels(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		labels := oldLabels
+		if edit.SetLabels {
+			if labels, err = resolveLabels(ctx, tx, current.BoardID, edit.LabelIDs); err != nil {
+				return err
+			}
+			if err := setTaskLabels(ctx, tx, current.BoardID, id, labels); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE tasks
 			SET name = $1, description = $2, priority = $3, assignee_id = $4, due_date = $5
@@ -757,6 +782,7 @@ func (s *PostgresStorage) updateTaskContext(
 				"assignee_id": assigneeID(assignee),
 				"assignee":    assigneePayload(assignee),
 				"due_date":    dueDateValue(dueDate),
+				"labels":      labels,
 			},
 			task.ActivityUpdated, map[string]any{
 				"name": map[string]any{
@@ -782,6 +808,10 @@ func (s *PostgresStorage) updateTaskContext(
 				"due_date": map[string]any{
 					"old": dueDateValue(current.DueDate),
 					"new": dueDateValue(dueDate),
+				},
+				"labels": map[string]any{
+					"old": labelNames(oldLabels),
+					"new": labelNames(labels),
 				},
 			},
 		)

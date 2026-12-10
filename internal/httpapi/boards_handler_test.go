@@ -15,6 +15,7 @@ import (
 var (
 	_ BoardManagementService = (*task.Service)(nil)
 	_ CommentService         = (*task.Service)(nil)
+	_ LabelService           = (*task.Service)(nil)
 	_ WorkflowService        = (*task.Service)(nil)
 )
 

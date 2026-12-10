@@ -141,6 +141,10 @@ func unassignMemberTasks(
 		if item.owner.Valid {
 			owner = item.owner.UUID
 		}
+		labels, err := taskLabels(ctx, tx, item.id)
+		if err != nil {
+			return err
+		}
 		actor := actorID
 		if err := recordTaskChange(ctx, tx, item.id, &actor,
 			"task.updated", map[string]any{
@@ -153,6 +157,7 @@ func unassignMemberTasks(
 				"assignee_id": nil,
 				"assignee":    nil,
 				"due_date":    dueDateValue(scanDueDate(item.dueDate)),
+				"labels":      labels,
 			},
 			task.ActivityUpdated, map[string]any{
 				"assignee": map[string]any{

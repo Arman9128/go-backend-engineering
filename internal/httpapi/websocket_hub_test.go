@@ -153,7 +153,7 @@ func TestWebSocketHubBroadcastsTaskCreatedOnlyToOwner(t *testing.T) {
 		Description: "Created task description",
 		StatusID:    1,
 		CreatedAt:   time.Date(2026, time.December, 5, 10, 0, 0, 0, time.UTC),
-		Tags:        []string{"integration"},
+		Labels:      []json.RawMessage{json.RawMessage(`{"id":1,"name":"integration","color":"#5b67e8"}`)},
 	})
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
@@ -203,7 +203,7 @@ func TestWebSocketHubAdminReceivesUnownedCreatedTaskEvent(t *testing.T) {
                 "name": "internal-task",
                 "status_id": 1,
                 "created_at": "2026-12-05T10:00:00Z",
-                "tags": []
+                "labels": []
         }`)
 
 	if err := hub.Broadcast(10, "task.created", payload); err != nil {
@@ -222,12 +222,12 @@ func TestWebSocketHubRejectsInvalidCreatedTaskPayloads(t *testing.T) {
 		name    string
 		payload string
 	}{
-		{"invalid ID", `{"id":0,"name":"task","status_id":1,"created_at":"2026-12-05T10:00:00Z","tags":[]}`},
-		{"missing name", `{"id":1,"name":" ","status_id":1,"created_at":"2026-12-05T10:00:00Z","tags":[]}`},
-		{"missing status", `{"id":1,"name":"task","status_id":0,"created_at":"2026-12-05T10:00:00Z","tags":[]}`},
-		{"missing created_at", `{"id":1,"name":"task","status_id":1,"tags":[]}`},
-		{"null tags", `{"id":1,"name":"task","status_id":1,"created_at":"2026-12-05T10:00:00Z","tags":null}`},
-		{"nil owner UUID", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000","name":"task","status_id":1,"created_at":"2026-12-05T10:00:00Z","tags":[]}`},
+		{"invalid ID", `{"id":0,"name":"task","status_id":1,"created_at":"2026-12-05T10:00:00Z","labels":[]}`},
+		{"missing name", `{"id":1,"name":" ","status_id":1,"created_at":"2026-12-05T10:00:00Z","labels":[]}`},
+		{"missing status", `{"id":1,"name":"task","status_id":0,"created_at":"2026-12-05T10:00:00Z","labels":[]}`},
+		{"missing created_at", `{"id":1,"name":"task","status_id":1,"labels":[]}`},
+		{"null labels", `{"id":1,"name":"task","status_id":1,"created_at":"2026-12-05T10:00:00Z","labels":null}`},
+		{"nil owner UUID", `{"id":1,"user_id":"00000000-0000-0000-0000-000000000000","name":"task","status_id":1,"created_at":"2026-12-05T10:00:00Z","labels":[]}`},
 	}
 
 	hub := NewWebSocketHub()
@@ -623,5 +623,27 @@ func TestWebSocketHubDeliversBoardEvents(t *testing.T) {
 	}
 	if err := hub.Broadcast(33, "board.deleted", []byte(`{"board_id":7,"member_ids":["00000000-0000-0000-0000-000000000000"]}`)); err == nil {
 		t.Error("board.deleted with a nil member was accepted")
+	}
+}
+
+func TestWebSocketHubDeliversLabelChangesToBoardMembers(t *testing.T) {
+	hub := NewWebSocketHub()
+	memberID := uuid.New()
+	hub.SetMembershipResolver(func(context.Context, int64) ([]uuid.UUID, error) {
+		return []uuid.UUID{memberID}, nil
+	})
+	member, _ := hub.Register(identity.User{ID: memberID, Role: identity.RoleUser})
+	stranger, _ := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	defer hub.Unregister(member)
+	defer hub.Unregister(stranger)
+
+	if err := hub.Broadcast(40, "board.labels_changed", []byte(`{"board_id":4,"label_id":2,"change":"created"}`)); err != nil {
+		t.Fatalf("broadcast: %v", err)
+	}
+	if len(member.Messages()) != 1 || len(stranger.Messages()) != 0 {
+		t.Errorf("member got %d, stranger got %d messages", len(member.Messages()), len(stranger.Messages()))
+	}
+	if err := hub.Broadcast(41, "board.labels_changed", []byte(`{"board_id":4,"label_id":2,"change":"renamed"}`)); err == nil {
+		t.Error("unknown change was accepted")
 	}
 }

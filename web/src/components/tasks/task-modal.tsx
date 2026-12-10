@@ -8,6 +8,12 @@ import RichTextEditor from "@/components/tasks/rich-text-editor";
 import TaskComments from "@/components/tasks/task-comments";
 import { DueDateBadge } from "@/components/tasks/due-date";
 import {
+  LabelChip,
+  LabelPicker,
+  useBoardLabels,
+  type TaskLabel,
+} from "@/components/tasks/labels";
+import {
   AssigneeAvatar,
   assigneeLabel,
   useAssignableMembers,
@@ -34,6 +40,7 @@ export type ModalTask = {
   assignee: TaskAssignee | null;
   // Calendar day "YYYY-MM-DD", or null.
   due_date: string | null;
+  labels: TaskLabel[];
   status: ModalStatus;
 };
 
@@ -63,7 +70,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 /**
  * TaskModal creates or edits a task: its summary, priority, assignee, due
- * date, rich-text description and, for a new task, its column and tags.
+ * date, labels, rich-text description and, for a new task, its column.
  * An existing task also shows its comments.
  */
 export default function TaskModal({
@@ -87,7 +94,10 @@ export default function TaskModal({
   const [statusId, setStatusId] = useState<number | undefined>(
     initialStatusId ?? statuses?.[0]?.id,
   );
-  const [tags, setTags] = useState("");
+  const [labelIds, setLabelIds] = useState<number[]>(
+    task?.labels.map((label) => label.id) ?? [],
+  );
+  const { labels: boardLabels, error: labelsError } = useBoardLabels(boardId, !readOnly);
   // "" is no due date.
   const [dueDate, setDueDate] = useState(task?.due_date ?? "");
   // "" is unassigned.
@@ -138,10 +148,7 @@ export default function TaskModal({
               name: name.trim(),
               description,
               priority,
-              tags: tags
-                .split(",")
-                .map((tag) => tag.trim())
-                .filter(Boolean),
+              ...(labelIds.length === 0 ? {} : { label_ids: labelIds }),
             }),
           })
         : await fetch(`/api/tasks/${task.id}`, {
@@ -153,6 +160,7 @@ export default function TaskModal({
               priority,
               assignee_id: assigneeId === "" ? null : assigneeId,
               due_date: dueDate === "" ? null : dueDate,
+              label_ids: labelIds,
             }),
           });
 
@@ -337,17 +345,31 @@ export default function TaskModal({
                 )}
               </div>
 
-              {creating && (
-                <label className="task-modal-field task-modal-tags">
-                  <span>Tags</span>
-                  <input
-                    value={tags}
-                    onChange={(event) => setTags(event.target.value)}
-                    placeholder="backend, notification"
-                    disabled={saving}
-                  />
-                </label>
-              )}
+              <div className="task-modal-field task-modal-labels">
+                <span>Labels</span>
+                {readOnly ? (
+                  <div className="label-picker-selected">
+                    {task?.labels.length ? (
+                      task.labels.map((label) => <LabelChip key={label.id} label={label} />)
+                    ) : (
+                      <span className="muted-text">None</span>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <LabelPicker
+                      boardId={boardId}
+                      labels={boardLabels}
+                      fallback={task?.labels}
+                      value={labelIds}
+                      onChange={setLabelIds}
+                      canCreate
+                      disabled={saving}
+                    />
+                    {labelsError && <small className="task-modal-hint">{labelsError}</small>}
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="task-modal-field">

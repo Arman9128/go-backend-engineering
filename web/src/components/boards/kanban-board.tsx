@@ -15,6 +15,8 @@ import BoardMembers, {
   type BoardRole,
 } from "@/components/boards/board-members";
 import BoardWorkflow from "@/components/boards/board-workflow";
+import BoardLabels from "@/components/boards/board-labels";
+import { LabelChip, useBoardLabels } from "@/components/tasks/labels";
 import TaskModal from "@/components/tasks/task-modal";
 import { DueDateBadge } from "@/components/tasks/due-date";
 import { PriorityIcon, descriptionText } from "@/components/tasks/priority";
@@ -114,7 +116,7 @@ export default function KanbanBoard({
   const canEdit = board.role !== "viewer";
   // Only the owner (and admins) shape the workflow; the API enforces it.
   const canManageWorkflow = board.role === "owner" || board.role === "admin";
-  const [panel, setPanel] = useState<"members" | "workflow" | null>(null);
+  const [panel, setPanel] = useState<"members" | "workflow" | "labels" | null>(null);
   // The task popup: a new task (in a chosen column) or an existing task.
   const [modal, setModal] = useState<
     { kind: "create"; statusId?: number } | { kind: "edit"; taskId: number } | null
@@ -122,6 +124,14 @@ export default function KanbanBoard({
   const [statuses, setStatuses] = useState(initialStatuses);
   // Quick filter: show only tasks assigned to the current user.
   const [onlyMine, setOnlyMine] = useState(false);
+  // Quick filter: show only tasks with this label; null shows all.
+  const [labelFilter, setLabelFilter] = useState<number | null>(null);
+  const { labels: boardLabels } = useBoardLabels(board.id);
+  // A deleted label stops filtering.
+  const activeLabelFilter =
+    labelFilter !== null && boardLabels?.some((label) => label.id === labelFilter)
+      ? labelFilter
+      : null;
   const [tasks, setTasks] = useState(initialTasks);
   const [total, setTotal] = useState(initialTotal);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
@@ -362,6 +372,18 @@ export default function KanbanBoard({
             {canEdit && (
               <button
                 type="button"
+                className="board-members-toggle"
+                onClick={() =>
+                  setPanel((open) => (open === "labels" ? null : "labels"))
+                }
+                aria-expanded={panel === "labels"}
+              >
+                Labels
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
                 className="kanban-create-button"
                 onClick={() => setModal({ kind: "create" })}
               >
@@ -383,6 +405,23 @@ export default function KanbanBoard({
             >
               Only my tasks
             </button>
+            {boardLabels && boardLabels.length > 0 && (
+              <select
+                className={`kanban-filter kanban-label-filter${activeLabelFilter !== null ? " is-active" : ""}`}
+                value={activeLabelFilter ?? ""}
+                onChange={(event) =>
+                  setLabelFilter(event.target.value === "" ? null : Number(event.target.value))
+                }
+                aria-label="Filter by label"
+              >
+                <option value="">All labels</option>
+                {boardLabels.map((label) => (
+                  <option key={label.id} value={label.id}>
+                    {label.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
@@ -403,6 +442,14 @@ export default function KanbanBoard({
           boardId={board.id}
           role={board.role}
           currentUserId={currentUserId}
+          onClose={() => setPanel(null)}
+        />
+      )}
+
+      {panel === "labels" && canEdit && (
+        <BoardLabels
+          boardId={board.id}
+          labels={boardLabels}
           onClose={() => setPanel(null)}
         />
       )}
@@ -436,6 +483,11 @@ export default function KanbanBoard({
           const columnTasks = tasks
             .filter((task) => task.status_id === column.id)
             .filter((task) => !onlyMine || task.assignee?.id === currentUserId)
+            .filter(
+              (task) =>
+                activeLabelFilter === null ||
+                task.labels.some((label) => label.id === activeLabelFilter),
+            )
             .sort((a, b) => a.position - b.position || a.id - b.id);
 
           return (
@@ -520,12 +572,10 @@ export default function KanbanBoard({
                         </p>
                       )}
 
-                      {task.tags.length > 0 && (
-                        <div className="kanban-task-tags">
-                          {task.tags.map((tag) => (
-                            <span className="kanban-task-tag" key={tag}>
-                              {tag}
-                            </span>
+                      {task.labels.length > 0 && (
+                        <div className="kanban-task-labels">
+                          {task.labels.map((label) => (
+                            <LabelChip key={label.id} label={label} />
                           ))}
                         </div>
                       )}

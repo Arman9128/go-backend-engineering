@@ -93,8 +93,8 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 20 {
-		t.Fatalf("migration files = %d, want 20", len(migrations))
+	if len(migrations) != 21 {
+		t.Fatalf("migration files = %d, want 21", len(migrations))
 	}
 
 	for _, migration := range migrations {
@@ -150,7 +150,6 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		nil,
 		"end-to-end integration task",
 		"Verify description across the complete processing pipeline",
-		[]string{"integration", "worker", "postgres"},
 	)
 	if err != nil {
 		t.Fatalf("submit task: %v", err)
@@ -335,7 +334,6 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 		ctx,
 		userID,
 		"idempotency recovery integration task",
-		[]string{"integration", "recovery"},
 	)
 	if err != nil {
 		t.Fatalf("submit recovery task: %v", err)

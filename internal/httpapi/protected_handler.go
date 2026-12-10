@@ -44,7 +44,7 @@ type createOwnedTaskRequest struct {
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 	Priority    string     `json:"priority"`
-	Tags        []string   `json:"tags"`
+	LabelIDs    []int64    `json:"label_ids,omitempty"`
 	BoardID     *int64     `json:"board_id,omitempty"`
 	StatusID    *int64     `json:"status_id,omitempty"`
 	AssigneeID  *uuid.UUID `json:"assignee_id,omitempty"`
@@ -154,6 +154,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	}
 	if boardService, ok := service.(BoardManagementService); ok {
 		h.registerBoardRoutes(mux, identityHandler, boardService)
+	}
+	if labelService, ok := service.(LabelService); ok {
+		h.registerLabelRoutes(mux, identityHandler, labelService)
 	}
 	if commentService, ok := service.(CommentService); ok {
 		h.registerCommentRoutes(mux, identityHandler, commentService)
@@ -288,7 +291,7 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		Priority:    request.Priority,
 		AssigneeID:  request.AssigneeID,
 		DueDate:     dueDate,
-		Tags:        request.Tags,
+		LabelIDs:    request.LabelIDs,
 	})
 	if err != nil {
 		if errors.Is(err, task.ErrForbidden) {
@@ -311,6 +314,10 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		}
 		if errors.Is(err, task.ErrInvalidAssignee) {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: task.ErrInvalidAssignee.Error()})
+			return
+		}
+		if errors.Is(err, task.ErrInvalidLabel) || errors.Is(err, task.ErrLabelNotFound) {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: labelError(err)})
 			return
 		}
 
@@ -819,6 +826,8 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: reason(err, task.ErrInvalidTask)})
 		case errors.Is(err, task.ErrInvalidAssignee):
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: task.ErrInvalidAssignee.Error()})
+		case errors.Is(err, task.ErrInvalidLabel), errors.Is(err, task.ErrLabelNotFound):
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: labelError(err)})
 		case errors.Is(err, task.ErrForbidden):
 			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):

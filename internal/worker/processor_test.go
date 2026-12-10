@@ -108,7 +108,6 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 		Name:        "test-task",
 		Description: "Test description",
 		CreatedAt:   createdAt,
-		Tags:        []string{"go", "redis"},
 	}
 
 	payload, err := json.Marshal(event)
@@ -122,7 +121,6 @@ func TestTaskProcessorProcessSuccess(t *testing.T) {
 			Name:        event.Name,
 			Description: event.Description,
 			CreatedAt:   event.CreatedAt,
-			Tags:        event.Tags,
 		},
 	}
 

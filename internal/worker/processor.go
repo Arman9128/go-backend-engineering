@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/queue"
@@ -39,7 +38,6 @@ type TaskCreatedEvent struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	CreatedAt   time.Time `json:"created_at"`
-	Tags        []string  `json:"tags"`
 }
 
 func (p *TaskProcessor) Process(ctx context.Context, message queue.Message) error {
@@ -83,8 +81,7 @@ func (p *TaskProcessor) Process(ctx context.Context, message queue.Message) erro
 	if foundTask.ID != event.ID ||
 		foundTask.Name != event.Name ||
 		foundTask.Description != event.Description ||
-		!foundTask.CreatedAt.Equal(event.CreatedAt) ||
-		!slices.Equal(foundTask.Tags, event.Tags) {
+		!foundTask.CreatedAt.Equal(event.CreatedAt) {
 		return fmt.Errorf("task data does not match event %d", message.EventID)
 	}
 

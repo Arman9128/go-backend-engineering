@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { isPriority, type TaskPriority } from "@/components/tasks/priority";
+import {
+  announceLabelsChanged,
+  isLabelList,
+  type TaskLabel,
+} from "@/components/tasks/labels";
 
 // TaskAssignee is the board owner or editor a task is assigned to.
 export type TaskAssignee = {
@@ -73,7 +78,8 @@ export type BoardTask = {
   status: TaskStatusRef;
   position: number;
   created_at: string;
-  tags: string[];
+  // In name order.
+  labels: TaskLabel[];
 };
 
 export type ConnectionState =
@@ -109,6 +115,11 @@ type BoardEvent =
     }
   | {
       event_id: number;
+      event_type: "board.labels_changed";
+      payload: { board_id: number };
+    }
+  | {
+      event_id: number;
       event_type: "board.updated";
       payload: { board_id: number; name: string };
     }
@@ -127,6 +138,7 @@ type BoardEvent =
         priority: TaskPriority;
         assignee: TaskAssignee | null;
         due_date: string | null;
+        labels: TaskLabel[];
       };
     }
   | {
@@ -174,6 +186,7 @@ function parseBoardEvent(data: string): BoardEvent | null {
   // Board events concern a board, not a task.
   if (
     event.event_type === "board.workflow_changed" ||
+    event.event_type === "board.labels_changed" ||
     event.event_type === "board.deleted"
   ) {
     return isPositiveInteger(payload.board_id) ? (event as BoardEvent) : null;
@@ -202,7 +215,8 @@ function parseBoardEvent(data: string): BoardEvent | null {
         typeof payload.description === "string" &&
         isPriority(payload.priority) &&
         isAssignee(payload.assignee) &&
-        isDueDate(payload.due_date)
+        isDueDate(payload.due_date) &&
+        isLabelList(payload.labels)
         ? (event as BoardEvent)
         : null;
     case "task.comments_changed":
@@ -376,6 +390,15 @@ export function useBoardLiveUpdates({
           if (event.payload.board_id === boardId) requestResync();
           return;
 
+        case "board.labels_changed":
+          // Cards show label names and colors: reload the board, and tell
+          // label lists on this page to reload.
+          if (event.payload.board_id === boardId) {
+            requestResync();
+            announceLabelsChanged(boardId);
+          }
+          return;
+
         case "board.updated":
           if (event.payload.board_id === boardId) {
             onBoardRenamedRef.current?.(event.payload.name);
@@ -389,12 +412,12 @@ export function useBoardLiveUpdates({
           return;
 
         case "task.updated": {
-          const { id, name, description, priority, assignee, due_date } =
+          const { id, name, description, priority, assignee, due_date, labels } =
             event.payload;
           setTasks((current) =>
             current.map((task) =>
               task.id === id
-                ? { ...task, name, description, priority, assignee, due_date }
+                ? { ...task, name, description, priority, assignee, due_date, labels }
                 : task,
             ),
           );

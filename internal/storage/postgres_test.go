@@ -226,7 +226,6 @@ func TestPostgresStorageSaveRollsBackWhenOutboxInsertFails(t *testing.T) {
 	taskData := &task.Task{
 		UserID: &userID,
 		Name:   "rollback-integration-test",
-		Tags:   []string{"rollback"},
 	}
 
 	storage := NewPostgresStorage(db)

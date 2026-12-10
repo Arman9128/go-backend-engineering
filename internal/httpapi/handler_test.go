@@ -101,7 +101,7 @@ func TestTaskResponseIncludesStatusAndProcessing(t *testing.T) {
 	if decoded["board_id"] != float64(3) || decoded["processed_at"] == nil {
 		t.Errorf("board_id = %v, processed_at = %v", decoded["board_id"], decoded["processed_at"])
 	}
-	if tags, ok := decoded["tags"].([]any); !ok || len(tags) != 0 {
-		t.Errorf("tags = %v, want an empty list", decoded["tags"])
+	if labels, ok := decoded["labels"].([]any); !ok || len(labels) != 0 {
+		t.Errorf("labels = %v, want an empty list", decoded["labels"])
 	}
 }

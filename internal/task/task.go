@@ -138,9 +138,8 @@ func (s *Service) SubmitUserTask(
 	ctx context.Context,
 	userID uuid.UUID,
 	taskName string,
-	tags []string,
 ) (*Task, error) {
-	return s.SubmitUserTaskWithDetails(ctx, userID, taskName, "", tags)
+	return s.SubmitUserTaskWithDetails(ctx, userID, taskName, "")
 }
 
 func (s *Service) SubmitUserTaskWithDetails(
@@ -148,9 +147,8 @@ func (s *Service) SubmitUserTaskWithDetails(
 	userID uuid.UUID,
 	taskName string,
 	description string,
-	tags []string,
 ) (*Task, error) {
-	return s.SubmitUserTaskWithDetailsInBoard(ctx, userID, nil, taskName, description, tags)
+	return s.SubmitUserTaskWithDetailsInBoard(ctx, userID, nil, taskName, description)
 }
 
 func (s *Service) SubmitUserTaskWithDetailsInBoard(
@@ -159,13 +157,11 @@ func (s *Service) SubmitUserTaskWithDetailsInBoard(
 	boardID *int64,
 	taskName string,
 	description string,
-	tags []string,
 ) (*Task, error) {
 	return s.CreateUserTask(ctx, userID, NewTask{
 		BoardID:     boardID,
 		Name:        taskName,
 		Description: description,
-		Tags:        tags,
 	})
 }
 
@@ -196,6 +192,14 @@ func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft Ne
 	if err != nil {
 		return nil, fmt.Errorf("submit user task: %w", err)
 	}
+	labelIDs, err := NormalizeLabelIDs(draft.LabelIDs)
+	if err != nil {
+		return nil, fmt.Errorf("submit user task: %w", err)
+	}
+	if len(labelIDs) > 0 && draft.BoardID == nil {
+		// Labels belong to a board, like statuses.
+		return nil, fmt.Errorf("submit user task: labels need a board: %w", ErrInvalidTask)
+	}
 	if priority == "" {
 		priority = DefaultPriority
 	}
@@ -215,7 +219,7 @@ func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft Ne
 		Assignee:    assigneeRef(draft.AssigneeID),
 		DueDate:     NormalizeDueDate(draft.DueDate),
 		CreatedAt:   time.Now().UTC(),
-		Tags:        append([]string(nil), draft.Tags...),
+		Labels:      labelRefs(labelIDs),
 	}
 	// Without a board, the task goes to the user's default board.
 	if draft.BoardID != nil {
@@ -237,6 +241,12 @@ func normalizeEdit(edit TaskEdit) (TaskEdit, error) {
 	if edit.SetAssignee && edit.AssigneeID != nil && *edit.AssigneeID == uuid.Nil {
 		return TaskEdit{}, ErrInvalidAssignee
 	}
+	var labelIDs []int64
+	if edit.SetLabels {
+		if labelIDs, err = NormalizeLabelIDs(edit.LabelIDs); err != nil {
+			return TaskEdit{}, err
+		}
+	}
 	return TaskEdit{
 		Name:        name,
 		Description: description,
@@ -245,11 +255,23 @@ func normalizeEdit(edit TaskEdit) (TaskEdit, error) {
 		AssigneeID:  edit.AssigneeID,
 		SetDueDate:  edit.SetDueDate,
 		DueDate:     NormalizeDueDate(edit.DueDate),
+		SetLabels:   edit.SetLabels,
+		LabelIDs:    labelIDs,
 	}, nil
 }
 
 // assigneeRef is the assignee a new task asks for: storage resolves the
 // name and checks the board role.
+// labelRefs returns the labels to attach to a new task, by ID only: the
+// storage fills in their names and colors.
+func labelRefs(ids []int64) []LabelRef {
+	refs := make([]LabelRef, 0, len(ids))
+	for _, id := range ids {
+		refs = append(refs, LabelRef{ID: id})
+	}
+	return refs
+}
+
 func assigneeRef(id *uuid.UUID) *Assignee {
 	if id == nil {
 		return nil

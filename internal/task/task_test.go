@@ -213,9 +213,8 @@ func TestSubmitUserTask(t *testing.T) {
 	service := NewService("Test API", storage)
 	ctx := context.Background()
 	userID := uuid.New()
-	tags := []string{"email", "notification"}
 
-	createdTask, err := service.SubmitUserTask(ctx, userID, "  send-email  ", tags)
+	createdTask, err := service.SubmitUserTask(ctx, userID, "  send-email  ")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -238,8 +237,8 @@ func TestSubmitUserTask(t *testing.T) {
 	if storage.ownedTask != createdTask {
 		t.Error("expected created task to be passed to storage")
 	}
-	if storage.ownedTask.Tags[0] != "email" {
-		t.Errorf("first tag = %q, want email", storage.ownedTask.Tags[0])
+	if storage.ownedTask.Labels == nil || len(storage.ownedTask.Labels) != 0 {
+		t.Errorf("labels = %v, want an empty list", storage.ownedTask.Labels)
 	}
 }
 
@@ -249,10 +248,9 @@ func TestSubmitUserTaskWithDetailsInBoard(t *testing.T) {
 	ctx := context.Background()
 	userID := uuid.New()
 	boardID := int64(42)
-	tags := []string{"email", "notification"}
 
 	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(
-		ctx, userID, &boardID, "  send-email  ", "Email description", tags,
+		ctx, userID, &boardID, "  send-email  ", "Email description",
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -281,7 +279,7 @@ func TestSubmitUserTaskWithDetailsInBoardRejectsInvalidBoardID(t *testing.T) {
 	boardID := int64(0)
 
 	createdTask, err := service.SubmitUserTaskWithDetailsInBoard(
-		context.Background(), userID, &boardID, "send-email", "", nil,
+		context.Background(), userID, &boardID, "send-email", "",
 	)
 	if err == nil {
 		t.Fatal("expected validation error for invalid board ID")
@@ -310,7 +308,7 @@ func TestSubmitUserTaskValidation(t *testing.T) {
 			service := NewService("Test API", storage)
 
 			createdTask, err := service.SubmitUserTask(
-				context.Background(), tt.userID, tt.taskName, nil,
+				context.Background(), tt.userID, tt.taskName,
 			)
 			if err == nil {
 				t.Fatal("expected validation error")
@@ -370,7 +368,7 @@ func TestOwnedTaskServiceStorageErrors(t *testing.T) {
 	ctx := context.Background()
 	userID := uuid.New()
 
-	_, err := service.SubmitUserTask(ctx, userID, "send-email", nil)
+	_, err := service.SubmitUserTask(ctx, userID, "send-email")
 	if !errors.Is(err, expectedErr) {
 		t.Errorf("SubmitUserTask error = %v, want wrapped storage error", err)
 	}
@@ -418,7 +416,7 @@ func TestOwnedTaskServiceCanceledContext(t *testing.T) {
 	cancel()
 	userID := uuid.New()
 
-	if _, err := service.SubmitUserTask(ctx, userID, "send-email", nil); !errors.Is(err, context.Canceled) {
+	if _, err := service.SubmitUserTask(ctx, userID, "send-email"); !errors.Is(err, context.Canceled) {
 		t.Errorf("SubmitUserTask error = %v, want context.Canceled", err)
 	}
 	if _, err := service.GetUserTask(ctx, userID, 125); !errors.Is(err, context.Canceled) {

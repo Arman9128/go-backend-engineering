@@ -50,6 +50,12 @@ type workflowChangedPayload struct {
 	Change  string    `json:"change"`
 }
 
+type labelsChangedPayload struct {
+	BoardID int64  `json:"board_id"`
+	LabelID int64  `json:"label_id"`
+	Change  string `json:"change"`
+}
+
 type boardUpdatedPayload struct {
 	BoardID int64  `json:"board_id"`
 	Name    string `json:"name"`
@@ -63,14 +69,14 @@ type boardDeletedPayload struct {
 }
 
 type taskCreatedPayload struct {
-	ID          int64      `json:"id"`
-	UserID      *uuid.UUID `json:"user_id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	BoardID     *int64     `json:"board_id"`
-	StatusID    int64      `json:"status_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	Tags        []string   `json:"tags"`
+	ID          int64             `json:"id"`
+	UserID      *uuid.UUID        `json:"user_id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	BoardID     *int64            `json:"board_id"`
+	StatusID    int64             `json:"status_id"`
+	CreatedAt   time.Time         `json:"created_at"`
+	Labels      []json.RawMessage `json:"labels"`
 }
 
 type taskUpdatedPayload struct {
@@ -195,7 +201,7 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			strings.TrimSpace(created.Name) == "" ||
 			created.StatusID <= 0 ||
 			created.CreatedAt.IsZero() ||
-			created.Tags == nil {
+			created.Labels == nil {
 			return fmt.Errorf("broadcast task created notification: incomplete or invalid payload")
 		}
 		userID = created.UserID
@@ -251,6 +257,18 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 			return fmt.Errorf("broadcast workflow notification: incomplete or invalid payload")
 		}
 		boardID = &workflow.BoardID
+
+	case "board.labels_changed":
+		// Label changes reach the board's members, like workflow changes.
+		var labels labelsChangedPayload
+		if err := json.Unmarshal(payload, &labels); err != nil {
+			return fmt.Errorf("decode labels notification: %w", err)
+		}
+		if labels.BoardID <= 0 || labels.LabelID <= 0 ||
+			!slices.Contains([]string{"created", "updated", "deleted"}, labels.Change) {
+			return fmt.Errorf("broadcast labels notification: incomplete or invalid payload")
+		}
+		boardID = &labels.BoardID
 
 	case "board.updated":
 		var updated boardUpdatedPayload

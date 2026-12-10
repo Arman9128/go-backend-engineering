@@ -101,7 +101,8 @@ The following functionality has already been implemented in the repository.
 - Task creation, listing, editing, and deletion.
 - Task priorities with Jira's five levels: `highest`, `high`, `medium` (default), `low`, `lowest`.
 - Rich-text task descriptions stored as HTML and sanitized on the server with an allow-list (bluemonday): only the editor's formatting survives; scripts, styles, event handlers, images, and non-`http`/`https`/`mailto` links are removed.
-- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, `assignee_id`, `due_date`, and `tags`; `PATCH /tasks/{id}` accepts `name`, `description`, `priority`, `assignee_id`, and `due_date` (omitted keeps the value, `null` removes it).
+- `POST /tasks` accepts `board_id`, `status_id` (create the task in a chosen column), `priority`, `description`, `assignee_id`, `due_date`, and `label_ids`; `PATCH /tasks/{id}` accepts `name`, `description`, `priority`, `assignee_id`, `due_date` (omitted keeps the value, `null` removes it), and `label_ids` (omitted or `null` keeps the labels, `[]` removes them).
+- Board labels: colored labels defined per board (`GET`/`POST /boards/{id}/labels`, `PATCH`/`DELETE /boards/{id}/labels/{labelId}`); tasks carry `labels [{id, name, color}]`, up to 10 each.
 - Task assignment: a task can be assigned to an owner or editor of its board; responses and events carry `assignee {id, name, email}`.
 - Due dates: a calendar day, `due_date: "YYYY-MM-DD"` or `null`, without a time or time zone.
 - Task comments in rich text, sanitized like descriptions: `GET /tasks/{id}/comments?limit&offset`, `POST /tasks/{id}/comments`, `PATCH` and `DELETE /tasks/{id}/comments/{commentId}`. Tasks carry `comment_count`.
@@ -204,6 +205,7 @@ The following functionality has already been implemented in the repository.
 - Task popup with a rich-text editor (TipTap) and a priority picker, used to create tasks on the Kanban board (from the header or a column's **+** button) and on the dashboard, and to open and edit a task by clicking its card.
 - Priority icons on Kanban cards and in the dashboard task list.
 - Assignee picker with "Assign to me" in the task popup, assignee avatars on Kanban cards, an assignee column on the dashboard, and an "Only my tasks" filter on the Kanban board.
+- Label picker in the task popup, which can also create a label; label chips on Kanban cards and in the dashboard list; a label filter and a **Labels** panel (add, rename, recolor, delete) on the Kanban board.
 - Due date picker in the task popup; due badges on Kanban cards and a due column on the dashboard, amber on the day and red once overdue.
 - Comments in the task popup: add, edit your own, delete, and load more; a comment count on Kanban cards. Open popups reload comments when another browser changes them.
 - Next.js API proxy routes for boards, board tasks, members, and workflow statuses.
@@ -374,7 +376,7 @@ Status: IN PROGRESS
 - [x] Task priorities.
 - [x] Comments.
 - [x] Due dates.
-- [ ] Labels and tags.
+- [x] Labels (board labels replace free-form tags).
 - [ ] Project management.
 - [ ] Project-level task organization.
 - [ ] Project analytics.
@@ -560,6 +562,15 @@ Migration 018 adds `tasks.assignee_id` with a composite foreign key on `(board_i
 - **Who can be assigned.** Owners and editors; viewers cannot work on tasks. The service checks the role and returns `400` otherwise.
 - **Membership changes.** Removing a member, or making them a viewer, unassigns their tasks in the same transaction, with a `task.updated` event and an activity entry for each task (`reason: member_removed` or `member_became_viewer`). The foreign key is the safety net.
 - **Locking.** Assigning share-locks the assignee's membership row until the transaction ends, so a concurrent removal or downgrade waits and then unassigns the task. Membership changes lock the member's tasks before the membership row — the order task updates use — and repeat the unassignment after taking it, to catch tasks assigned in between.
+
+### Labels
+
+Migration 021 replaces the free-form `tasks.tags` array with board labels: `board_labels` (name unique per board regardless of case, `#rrggbb` color) and `task_labels`. `task_labels` carries `board_id` in both of its foreign keys, so the database itself keeps a task's labels on the task's board. The migration turned each board's tags into labels: tags differing only in case or surrounding spaces became one label, spelled the way most of its tasks spelled it.
+
+- **Permissions.** Members and admins read labels. Owners, editors and admins create, rename, recolor and delete them, and set them on tasks; viewers only read.
+- **Limits.** 50 labels per board, 10 per task, names of 1 to 50 characters.
+- **Consistency.** Setting labels share-locks them, so a concurrent label deletion waits; deleting a label removes it from its tasks. Label changes lock the board row with `FOR NO KEY UPDATE`, which serializes them without blocking task writes.
+- **Events.** Task events and activity carry the labels. Every label change emits `board.labels_changed` to the board's members, whose pages reload the board and its label list.
 
 ### Due dates
 
