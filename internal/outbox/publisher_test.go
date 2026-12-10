@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 )
@@ -55,8 +56,8 @@ func TestPublisherPublishNextSuccess(t *testing.T) {
 
 	mock.ExpectQuery("SELECT id, event_type, payload").
 		WillReturnRows(
-			sqlmock.NewRows([]string{"id", "event_type", "payload"}).
-				AddRow(int64(42), "task.created", []byte(`{"id":42}`)),
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+				AddRow(int64(42), "task.created", []byte(`{"id":42}`), 0),
 		)
 
 	mock.ExpectExec(regexp.QuoteMeta(`
@@ -137,12 +138,12 @@ func TestPublisherPublishNextRedisError(t *testing.T) {
 
 	mock.ExpectQuery("SELECT id, event_type, payload").
 		WillReturnRows(
-			sqlmock.NewRows([]string{"id", "event_type", "payload"}).
-				AddRow(int64(42), "task.created", []byte(`{"id":42}`)),
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+				AddRow(int64(42), "task.created", []byte(`{"id":42}`), 0),
 		)
 
 	mock.ExpectExec("UPDATE outbox_events").
-		WithArgs(int64(42), "Redis unavailable").
+		WithArgs(int64(42), 1, "Redis unavailable", int64(1000), false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectCommit()
@@ -179,7 +180,7 @@ func TestPublisherPublishNextNoEvents(t *testing.T) {
 
 	mock.ExpectQuery("SELECT id, event_type, payload").
 		WillReturnRows(
-			sqlmock.NewRows([]string{"id", "event_type", "payload"}),
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}),
 		)
 
 	mock.ExpectRollback()
@@ -258,11 +259,11 @@ func TestPublisherPublishNextNotificationError(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id, event_type, payload").
 		WillReturnRows(
-			sqlmock.NewRows([]string{"id", "event_type", "payload"}).
-				AddRow(int64(42), "task.created", payload),
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+				AddRow(int64(42), "task.created", payload, 0),
 		)
 	mock.ExpectExec("UPDATE outbox_events").
-		WithArgs(int64(42), notificationErr.Error()).
+		WithArgs(int64(42), 1, notificationErr.Error(), int64(1000), false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -309,8 +310,8 @@ func TestPublisherRoutesStatusChangedToNotifications(t *testing.T) {
 
 	mock.ExpectQuery("SELECT id, event_type, payload").
 		WillReturnRows(
-			sqlmock.NewRows([]string{"id", "event_type", "payload"}).
-				AddRow(int64(42), "task.status_changed", payload),
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+				AddRow(int64(42), "task.status_changed", payload, 0),
 		)
 
 	mock.ExpectExec(regexp.QuoteMeta(`
@@ -407,8 +408,8 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 			mock.ExpectBegin()
 			mock.ExpectQuery("SELECT id, event_type, payload").
 				WillReturnRows(
-					sqlmock.NewRows([]string{"id", "event_type", "payload"}).
-						AddRow(int64(42), tt.eventType, payload),
+					sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+						AddRow(int64(42), tt.eventType, payload, 0),
 				)
 			mock.ExpectExec(regexp.QuoteMeta(`
 				UPDATE outbox_events
@@ -451,5 +452,110 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 				t.Errorf("unmet SQL expectations: %v", err)
 			}
 		})
+	}
+}
+
+func TestRetryPolicyDelayGrowsExponentiallyUpToMax(t *testing.T) {
+	policy := RetryPolicy{MaxAttempts: 20, BaseDelay: time.Second, MaxDelay: 5 * time.Minute}
+
+	tests := []struct {
+		failedAttempts int
+		want           time.Duration
+	}{
+		{1, time.Second},
+		{2, 2 * time.Second},
+		{3, 4 * time.Second},
+		{9, 256 * time.Second},
+		{10, 5 * time.Minute},
+		{1000, 5 * time.Minute},
+	}
+
+	for _, test := range tests {
+		if got := policy.delay(test.failedAttempts); got != test.want {
+			t.Errorf("delay(%d) = %s, want %s", test.failedAttempts, got, test.want)
+		}
+	}
+}
+
+func TestPublisherRejectsInvalidRetryPolicy(t *testing.T) {
+	publisher := NewPublisher(nil, &mockEventPublisher{}, "tasks:events")
+
+	for _, policy := range []RetryPolicy{
+		{MaxAttempts: 0, BaseDelay: time.Second, MaxDelay: time.Minute},
+		{MaxAttempts: 3, BaseDelay: 0, MaxDelay: time.Minute},
+		{MaxAttempts: 3, BaseDelay: time.Minute, MaxDelay: time.Second},
+	} {
+		if err := publisher.SetRetryPolicy(policy); err == nil {
+			t.Errorf("SetRetryPolicy(%+v) succeeded, want error", policy)
+		}
+	}
+}
+
+func TestPublisherMarksEventFailedAfterMaxAttempts(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	redis := &mockEventPublisher{err: errors.New("Redis unavailable")}
+	publisher := NewPublisher(db, redis, "tasks:events")
+	if err := publisher.SetRetryPolicy(RetryPolicy{MaxAttempts: 3, BaseDelay: time.Second, MaxDelay: time.Minute}); err != nil {
+		t.Fatalf("set retry policy: %v", err)
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id, event_type, payload, attempts").
+		WillReturnRows(
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+				AddRow(int64(42), "task.created", []byte(`{"id":42}`), 2),
+		)
+	mock.ExpectExec("UPDATE outbox_events").
+		WithArgs(int64(42), 3, "Redis unavailable", int64(4000), true).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	processed, err := publisher.PublishNext(context.Background())
+	if err == nil {
+		t.Fatal("expected publish error")
+	}
+	if !processed {
+		t.Fatal("expected the failure to be recorded as processed")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestPublisherFailsUnsupportedEventWithoutRetry(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	redis := &mockEventPublisher{}
+	publisher := NewPublisher(db, redis, "tasks:events")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id, event_type, payload, attempts").
+		WillReturnRows(
+			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
+				AddRow(int64(42), "task.archived", []byte(`{"id":42}`), 0),
+		)
+	mock.ExpectExec("UPDATE outbox_events").
+		WithArgs(int64(42), 1, `unsupported outbox event type "task.archived"`, int64(1000), true).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	processed, err := publisher.PublishNext(context.Background())
+	if err == nil || !processed {
+		t.Fatalf("PublishNext = (%t, %v), want (true, error)", processed, err)
+	}
+	if redis.called {
+		t.Error("an unsupported event must not be published")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet SQL expectations: %v", err)
 	}
 }

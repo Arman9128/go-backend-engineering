@@ -52,24 +52,6 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 		}
 	}()
 
-	_, err = adminDB.ExecContext(ctx, `
-		CREATE TABLE `+schema+`.outbox_events (
-			id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-			aggregate_type VARCHAR(50) NOT NULL,
-			aggregate_id BIGINT NOT NULL,
-			event_type VARCHAR(100) NOT NULL,
-			payload JSONB NOT NULL,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-			published_at TIMESTAMPTZ,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			last_error TEXT,
-			CONSTRAINT outbox_events_attempts_check CHECK (attempts >= 0)
-		)
-	`)
-	if err != nil {
-		t.Fatalf("create test outbox table: %v", err)
-	}
-
 	testDB, err := database.NewPostgresDB(cfg)
 	if err != nil {
 		t.Fatalf("connect to test schema: %v", err)
@@ -80,6 +62,8 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 	if _, err := testDB.ExecContext(ctx, "SET search_path TO "+schema); err != nil {
 		t.Fatalf("set test schema search_path: %v", err)
 	}
+
+	applyOutboxMigrations(t, testDB)
 
 	payload := []byte(`{"id":123,"name":"outbox-integration-test"}`)
 

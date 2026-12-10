@@ -133,6 +133,8 @@ The following functionality has already been implemented in the repository.
 
 - Redis Streams and consumer groups.
 - Transactional Outbox Pattern.
+- Outbox publication retries with exponential backoff; an event that keeps failing is marked failed instead of blocking the queue.
+- Per-task event ordering: while an event waits for a retry, later events of the same task wait too, and other tasks are not delayed.
 - Configurable concurrent worker pool.
 - Retry handling.
 - Dead Letter Queue.
@@ -186,6 +188,7 @@ The following functionality has already been implemented in the repository.
 - PostgreSQL and Redis integration testing.
 - Transaction rollback tests that force Outbox insert failures.
 - Concurrency test for simultaneous task moves on one board.
+- Outbox retry tests against PostgreSQL: a failing event does not block other tasks, per-task order is kept, and retries stop after the attempt limit.
 - Go race detector.
 - `go vet` static analysis.
 
@@ -317,7 +320,7 @@ Requirements:
 - [x] Implement client reconnection with exponential backoff and jitter.
 - [x] Reconcile frontend state with the REST API after reconnection.
 - [ ] Test multiple users modifying the same board.
-- [ ] Preserve consistency between PostgreSQL state and published events.
+- [x] Preserve consistency between PostgreSQL state and published events.
 
 Architectural requirement: PostgreSQL remains the source of truth. Persistent state changes and their corresponding Outbox events must be committed atomically. WebSockets deliver notifications and updates; they do not replace REST APIs or become the primary data store.
 
@@ -450,6 +453,24 @@ A Kanban move used to be two requests: a status update followed by a column reor
 5. Insert the `task.moved` Outbox event and the `moved` activity entry.
 
 Moving a task to the position it already has is a no-op and produces no event. The older `PATCH /boards/{id}/tasks/order` endpoint is kept for compatibility; it does not publish events, and the frontend no longer uses it.
+
+### Outbox retries
+
+The publisher used to take the oldest unpublished event every time. When that event could not be published, the publisher retried it forever, and every event after it waited: WebSocket notifications and task processing stopped.
+
+Each event now has a retry schedule (`next_attempt_at`) and a terminal state (`failed_at`):
+
+- A failed attempt is rescheduled after `1s × 2^(attempt − 1)`, capped at 5 minutes.
+- After 20 attempts, about an hour of retries, the event is marked failed and is no longer retried. An event that cannot succeed, such as an unsupported event type, is marked failed at once.
+- The publisher takes the oldest event that is due, skipping any task that still has an earlier event waiting for a retry. Events of one task stay in order; other tasks are not held up.
+
+Failed events keep their `last_error`. Once the cause is fixed, they can be queued again:
+
+```sql
+UPDATE outbox_events
+SET failed_at = NULL, attempts = 0, next_attempt_at = NOW()
+WHERE failed_at IS NOT NULL;
+```
 
 ## Progress Tracking
 

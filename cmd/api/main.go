@@ -297,7 +297,13 @@ func runOutboxPublisher(
 				if ctx.Err() == nil {
 					log.Printf("Outbox publisher error: %v", err)
 				}
-				break
+				// A recorded publish failure is rescheduled, so keep
+				// draining the other events; any other error waits for
+				// the next tick.
+				if !processed || ctx.Err() != nil {
+					break
+				}
+				continue
 			}
 
 			if !processed {

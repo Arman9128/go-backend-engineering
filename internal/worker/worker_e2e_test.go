@@ -97,8 +97,8 @@ func TestTaskProcessingEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find migrations: %v", err)
 	}
-	if len(migrations) != 11 {
-		t.Fatalf("migration files = %d, want 11", len(migrations))
+	if len(migrations) != 12 {
+		t.Fatalf("migration files = %d, want 12", len(migrations))
 	}
 
 	for _, migration := range migrations {
