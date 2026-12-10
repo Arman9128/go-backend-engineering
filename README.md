@@ -171,6 +171,7 @@ The following functionality has already been implemented in the repository.
 - Atomic processing mark: the worker sets `processed_at` once and never changes the task's status, which belongs to the board's workflow.
 - Pending message recovery.
 - Graceful worker and application shutdown.
+- Job monitoring for administrators: `GET /admin/jobs` returns the outbox state (pending, retrying, failed, oldest pending event, publication latency), the stream and consumer group (length, undelivered and unacknowledged messages, consumers), the dead-letter stream, worker processing (in progress, stale leases, end-to-end latency), and events per hour and per type over the last 24 hours. The `/admin/jobs` page shows it as a pipeline and refreshes every 5 seconds.
 
 ### Authentication and Security
 
@@ -377,7 +378,7 @@ Status: IN PROGRESS
 
 ### Phase 7 — Extended Project Management
 
-Status: IN PROGRESS
+Status: DONE
 
 - [x] Task assignment.
 - [x] Task priorities.
@@ -387,7 +388,7 @@ Status: IN PROGRESS
 - [x] Project management.
 - [x] Project-level task organization (boards grouped into projects).
 - [x] Project analytics.
-- [ ] Background job monitoring dashboard.
+- [x] Background job monitoring dashboard.
 
 ### Phase 8 — Testing and Product Hardening
 
@@ -509,6 +510,15 @@ UPDATE outbox_events
 SET failed_at = NULL, attempts = 0, next_attempt_at = NOW()
 WHERE failed_at IS NOT NULL;
 ```
+
+### Job monitoring
+
+`internal/monitoring` builds a snapshot of the job pipeline on request; it keeps no state and adds no work to publishing or processing.
+
+- **Consistency.** The PostgreSQL figures come from one read-only `REPEATABLE READ` transaction. Redis is read right after, so the two parts can differ by the events handled in between. If Redis cannot be read, the snapshot still returns the PostgreSQL part and reports the error.
+- **Cost.** Pending and failed events are counted through partial indexes (migration 023 adds the one for failed events). The 24-hour figures need no index on `created_at`: ids grow with creation time, so the query finds the newest event older than 24 hours by walking the primary key backwards and reads only the ids after it.
+- **Health.** The page marks the outbox *critical* when an event gave up and *warning* when events are retrying or the oldest pending one waits over a minute; the stream when its group is missing or Redis is unreachable, or when more than 100 messages are undelivered or one has waited over 30 seconds (the claim threshold); the workers when no consumer read in the last 10 seconds (they block for 2 seconds at a time), or when fewer are active than configured or a processing lease ran out.
+- **Access.** Administrators only: the snapshot covers every user's events.
 
 ### Client IP addresses and login rate limits
 

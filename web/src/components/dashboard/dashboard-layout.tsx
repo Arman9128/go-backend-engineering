@@ -9,7 +9,7 @@ type DashboardUser = {
 
 type DashboardLayoutProps = {
   user: DashboardUser;
-  activeNav: "overview" | "projects" | "boards" | "tasks";
+  activeNav: "overview" | "projects" | "boards" | "tasks" | "jobs";
   breadcrumb: string;
   taskCount?: number;
   children: ReactNode;
@@ -18,6 +18,7 @@ type DashboardLayoutProps = {
 function Icon({ name }: { name: string }) {
   const paths: Record<string, string> = {
     grid: "M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z",
+    pulse: "M3 12h4l3-8 4 16 3-8h4",
     folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
     tasks: "M9 5h11 M9 12h11 M9 19h11 M4 5h.01 M4 12h.01 M4 19h.01",
   };
@@ -74,6 +75,13 @@ export default function DashboardLayout({
             Tasks
             {taskCount !== undefined && <span className="nav-count">{taskCount}</span>}
           </Link>
+
+          {user.role === "admin" && (
+            <Link className={`nav-item ${activeNav === "jobs" ? "active" : ""}`} href="/admin/jobs">
+              <Icon name="pulse" />
+              Background jobs
+            </Link>
+          )}
         </nav>
 
         <div className="sidebar-bottom">

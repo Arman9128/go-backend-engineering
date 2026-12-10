@@ -1,109 +1,17 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faChartSimple, faCircleExclamation, faTable } from "@fortawesome/free-solid-svg-icons";
+import { faChartSimple, faCircleExclamation } from "@fortawesome/free-solid-svg-icons";
+import {
+  BarList,
+  ChartCard,
+  ColumnChart,
+  StatTile,
+  percent,
+  plural,
+} from "@/components/charts/chart-kit";
 import { PriorityIcon, priorities } from "@/components/tasks/priority";
 import type { ProjectAnalytics } from "@/components/projects/types";
-
-// Charts use one hue: magnitude, not identity, is what they show. Colors
-// live in CSS (.viz-*); see globals.css.
-
-type Tooltip = { text: string; x: number; y: number } | null;
-
-// useTooltip places one tooltip inside a chart card, next to the mark
-// under the pointer or with keyboard focus.
-function useTooltip() {
-  const [tooltip, setTooltip] = useState<Tooltip>(null);
-
-  function show(element: HTMLElement, text: string) {
-    const container = element.closest(".viz-card-body");
-    if (!container) return;
-    const box = container.getBoundingClientRect();
-    const mark = element.getBoundingClientRect();
-    setTooltip({
-      text,
-      x: mark.left - box.left + mark.width / 2,
-      y: mark.top - box.top,
-    });
-  }
-
-  function handlers(text: string) {
-    return {
-      tabIndex: 0,
-      "aria-label": text,
-      onMouseEnter: (event: React.MouseEvent<HTMLElement>) => show(event.currentTarget, text),
-      onFocus: (event: React.FocusEvent<HTMLElement>) => show(event.currentTarget, text),
-      onMouseLeave: () => setTooltip(null),
-      onBlur: () => setTooltip(null),
-    };
-  }
-
-  const node = tooltip && (
-    <div
-      className="viz-tooltip"
-      role="presentation"
-      style={{ left: tooltip.x, top: tooltip.y }}
-    >
-      {tooltip.text}
-    </div>
-  );
-
-  return { handlers, node };
-}
-
-type TooltipHandlers = ReturnType<typeof useTooltip>["handlers"];
-
-// ChartCard frames one chart and switches it to a table of the same data.
-function ChartCard({
-  title,
-  caption,
-  table,
-  children,
-  wide = false,
-}: {
-  title: string;
-  caption?: string;
-  table: ReactNode;
-  children: (tooltip: { handlers: TooltipHandlers }) => ReactNode;
-  wide?: boolean;
-}) {
-  const [asTable, setAsTable] = useState(false);
-  const { handlers, node } = useTooltip();
-
-  return (
-    <section className={`viz-card${wide ? " viz-card-wide" : ""}`}>
-      <header className="viz-card-header">
-        <div>
-          <h3>{title}</h3>
-          {caption && <p>{caption}</p>}
-        </div>
-        <button
-          type="button"
-          className="viz-view-toggle"
-          onClick={() => setAsTable((value) => !value)}
-          aria-pressed={asTable}
-          title={asTable ? "Show chart" : "Show table"}
-        >
-          <FontAwesomeIcon icon={asTable ? faChartSimple : faTable} />
-          {asTable ? "Chart" : "Table"}
-        </button>
-      </header>
-      <div className="viz-card-body">
-        {asTable ? <div className="viz-table-wrap">{table}</div> : children({ handlers })}
-        {!asTable && node}
-      </div>
-    </section>
-  );
-}
-
-function plural(count: number, one: string, many = `${one}s`) {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
-function percent(part: number, whole: number) {
-  return whole === 0 ? 0 : Math.round((part / whole) * 100);
-}
 
 const weekFormat = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -113,55 +21,6 @@ const weekFormat = new Intl.DateTimeFormat("en-US", {
 
 function formatWeek(weekStart: string) {
   return weekFormat.format(new Date(`${weekStart}T00:00:00Z`));
-}
-
-function StatTile({
-  label,
-  value,
-  detail,
-  tone,
-}: {
-  label: string;
-  value: number;
-  detail?: string;
-  tone?: "critical" | "warning";
-}) {
-  return (
-    <div className={`viz-stat${tone ? ` viz-stat-${tone}` : ""}`}>
-      <span className="viz-stat-label">
-        {tone && <FontAwesomeIcon icon={faCircleExclamation} aria-hidden="true" />}
-        {label}
-      </span>
-      <strong>{value}</strong>
-      {detail && <span className="viz-stat-detail">{detail}</span>}
-    </div>
-  );
-}
-
-// BarList draws horizontal bars on one baseline, scaled to the largest value.
-function BarList({
-  rows,
-  handlers,
-}: {
-  rows: { key: string; label: ReactNode; value: number; tip: string }[];
-  handlers: TooltipHandlers;
-}) {
-  const max = Math.max(1, ...rows.map((row) => row.value));
-  return (
-    <ul className="viz-bars">
-      {rows.map((row) => (
-        <li key={row.key} {...handlers(row.tip)}>
-          <span className="viz-bar-label">{row.label}</span>
-          <span className="viz-bar-track">
-            {row.value > 0 && (
-              <span className="viz-bar" style={{ width: `${(row.value / max) * 100}%` }} />
-            )}
-          </span>
-          <span className="viz-bar-value">{row.value}</span>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 /**
@@ -194,7 +53,6 @@ export default function ProjectAnalyticsView({ analytics }: { analytics: Project
   }));
 
   const weeks = analytics.created_by_week;
-  const weekMax = Math.max(1, ...weeks.map((week) => week.count));
   const busiest = weeks.reduce(
     (best, week, index) => (week.count > (weeks[best]?.count ?? -1) ? index : best),
     0,
@@ -368,34 +226,17 @@ export default function ProjectAnalyticsView({ analytics }: { analytics: Project
           }
         >
           {({ handlers }) => (
-            <div className="viz-columns">
-              <span className="viz-columns-max" aria-hidden="true">{weekMax}</span>
-              <ol className="viz-columns-plot">
-                {weeks.map((week, index) => (
-                  <li
-                    key={week.week_start}
-                    {...handlers(
-                      `Week of ${formatWeek(week.week_start)}: ${plural(week.count, "task")} created`,
-                    )}
-                  >
-                    <span className="viz-column-slot">
-                      {week.count > 0 && (
-                        <span
-                          className="viz-column"
-                          style={{ height: `${(week.count / weekMax) * 100}%` }}
-                        >
-                          {/* Only the busiest and the current week are labelled. */}
-                          {(index === busiest || index === weeks.length - 1) && (
-                            <span className="viz-column-value">{week.count}</span>
-                          )}
-                        </span>
-                      )}
-                    </span>
-                    <span className="viz-column-label">{formatWeek(week.week_start)}</span>
-                  </li>
-                ))}
-              </ol>
-            </div>
+            <ColumnChart
+              columns={weeks.map((week) => ({
+                key: week.week_start,
+                label: formatWeek(week.week_start),
+                value: week.count,
+                tip: `Week of ${formatWeek(week.week_start)}: ${plural(week.count, "task")} created`,
+              }))}
+              // Only the busiest and the current week are labelled.
+              labelled={(index) => index === busiest || index === weeks.length - 1}
+              handlers={handlers}
+            />
           )}
         </ChartCard>
       </div>

@@ -20,6 +20,7 @@ type Handler struct {
 	taskService OwnedTaskService
 	db          HealthChecker
 	statusHub   *WebSocketHub
+	jobMonitor  JobMonitor
 }
 
 func (h *Handler) SetWebSocketHub(hub *WebSocketHub) {

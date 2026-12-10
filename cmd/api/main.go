@@ -18,6 +18,7 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/idempotency"
 	"github.com/Arman9128/go-backend-engineering/internal/identity"
 	identitypostgres "github.com/Arman9128/go-backend-engineering/internal/identity/postgres"
+	"github.com/Arman9128/go-backend-engineering/internal/monitoring"
 	"github.com/Arman9128/go-backend-engineering/internal/outbox"
 	"github.com/Arman9128/go-backend-engineering/internal/queue"
 	"github.com/Arman9128/go-backend-engineering/internal/storage"
@@ -25,6 +26,14 @@ import (
 	"github.com/Arman9128/go-backend-engineering/internal/worker"
 
 	"github.com/redis/go-redis/v9"
+)
+
+// The stream the outbox publisher writes task events to, and the consumer
+// group of the workers that read it. The workers move messages they give
+// up on to the stream's ":dead" companion.
+const (
+	taskEventStream = "tasks:events"
+	taskWorkerGroup = "task-workers"
 )
 
 func main() {
@@ -75,6 +84,12 @@ func run() error {
 	statusHub := httpapi.NewWebSocketHub()
 	statusHub.SetMembershipResolver(taskStorage.BoardMemberIDs)
 	handler.SetWebSocketHub(statusHub)
+	handler.SetJobMonitor(monitoring.NewMonitor(db, redisClient, monitoring.Config{
+		Stream:           taskEventStream,
+		Group:            taskWorkerGroup,
+		DeadLetterStream: taskEventStream + ":dead",
+		WorkerCount:      cfg.WorkerCount,
+	}))
 
 	identityRepository := identitypostgres.NewRepository(db)
 	identityService := identity.NewService(identityRepository)
@@ -115,13 +130,13 @@ func run() error {
 	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
 	defer cancelCleanup()
 
-	publisher := outbox.NewPublisher(db, redisClient, "tasks:events")
+	publisher := outbox.NewPublisher(db, redisClient, taskEventStream)
 	taskProcessor := worker.NewTaskProcessor(taskService)
 	taskPool := worker.NewPool(
 		redisClient,
 		taskProcessor,
-		"tasks:events",
-		"task-workers",
+		taskEventStream,
+		taskWorkerGroup,
 		"worker",
 		cfg.WorkerCount,
 	)

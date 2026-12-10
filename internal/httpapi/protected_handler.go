@@ -172,6 +172,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	if commentService, ok := service.(CommentService); ok {
 		h.registerCommentRoutes(mux, identityHandler, commentService)
 	}
+	if h.jobMonitor != nil {
+		h.registerJobRoutes(mux, identityHandler)
+	}
 	mux.Handle("POST /tasks", validateOrigin(
 		identityHandler.allowedOrigin,
 		identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

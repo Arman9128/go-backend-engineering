@@ -4559,3 +4559,172 @@ h1 span {
 .viz-empty p {
   margin: 0;
 }
+
+/* Background jobs. Health uses the reserved status colors, always on an
+   icon next to a text label; the label itself stays in a text color. */
+
+.jobs-page {
+  gap: 22px;
+}
+
+.jobs-refresh {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 5px;
+  color: #7d889a;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.jobs-refresh button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid #e3e7ef;
+  border-radius: 8px;
+  background: #fff;
+  color: #3b475b;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.jobs-refresh button:hover {
+  border-color: #c9cff8;
+  color: #5b67e8;
+}
+
+.jobs-pipeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+}
+
+@media (max-width: 1200px) {
+  .jobs-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jobs-pipeline-arrow { display: none; }
+}
+
+.jobs-pipeline-arrow {
+  align-self: center;
+  color: #b3bccb;
+  font-size: 13px;
+}
+
+.jobs-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 17px;
+  border: 1px solid #e9edf3;
+  border-radius: 13px;
+  background: #fff;
+}
+
+.jobs-stage-warning { box-shadow: inset 0 3px #fbb315; }
+.jobs-stage-critical { box-shadow: inset 0 3px #dc3c3d; }
+
+.jobs-stage header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.jobs-stage h3 {
+  margin: 0 0 4px;
+  color: #253247;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.jobs-stage header code,
+.jobs-code {
+  color: #7d889a;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 10px;
+}
+
+.jobs-code {
+  color: #3b475b;
+  font-size: 11px;
+}
+
+.jobs-stage dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.jobs-stage dt {
+  color: #8b97aa;
+  font-size: 10px;
+}
+
+.jobs-stage dd {
+  margin: 4px 0 0;
+  color: #253247;
+  font-size: 17px;
+  font-weight: 750;
+}
+
+.jobs-health {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: #3b475b;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.jobs-health-good svg { color: #0aac23; }
+.jobs-health-warning svg { color: #e09b00; }
+.jobs-health-critical svg { color: #dc3c3d; }
+
+.viz-stat-good .viz-stat-label svg { color: #0aac23; }
+
+.jobs-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 1px solid #e9edf3;
+  border-radius: 13px;
+  background: #fff;
+}
+
+.jobs-panel h2 {
+  margin: 0 0 5px;
+  color: #253247;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.jobs-panel header p {
+  margin: 0;
+  color: #929daf;
+  font-size: 10px;
+}
+
+.jobs-table td,
+.jobs-table th {
+  white-space: nowrap;
+}
+
+.jobs-table td:not(:first-child),
+.jobs-table th:not(:first-child) {
+  text-align: left;
+}
+
+.jobs-error-cell {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
