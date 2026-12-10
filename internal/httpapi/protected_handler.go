@@ -118,6 +118,11 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	mux.HandleFunc("GET /{$}", h.landingPage(identityHandler.allowedOrigin))
 	mux.HandleFunc("GET /health", h.health)
 	mux.Handle("GET /boards", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if boardService, ok := service.(BoardManagementService); ok && (query.Has("limit") || query.Has("offset")) {
+			h.listBoardsPage(w, r, boardService)
+			return
+		}
 		h.listOwnedBoards(w, r, service)
 	})))
 	mux.Handle("POST /boards", validateOrigin(
@@ -146,6 +151,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	}
 	if workflowService, ok := service.(WorkflowService); ok {
 		h.registerWorkflowRoutes(mux, identityHandler, workflowService)
+	}
+	if boardService, ok := service.(BoardManagementService); ok {
+		h.registerBoardRoutes(mux, identityHandler, boardService)
 	}
 	if commentService, ok := service.(CommentService); ok {
 		h.registerCommentRoutes(mux, identityHandler, commentService)

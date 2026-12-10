@@ -109,6 +109,16 @@ type BoardEvent =
     }
   | {
       event_id: number;
+      event_type: "board.updated";
+      payload: { board_id: number; name: string };
+    }
+  | {
+      event_id: number;
+      event_type: "board.deleted";
+      payload: { board_id: number };
+    }
+  | {
+      event_id: number;
       event_type: "task.updated";
       payload: {
         id: number;
@@ -161,9 +171,19 @@ function parseBoardEvent(data: string): BoardEvent | null {
     return null;
   }
 
-  // Workflow events concern a board, not a task.
-  if (event.event_type === "board.workflow_changed") {
+  // Board events concern a board, not a task.
+  if (
+    event.event_type === "board.workflow_changed" ||
+    event.event_type === "board.deleted"
+  ) {
     return isPositiveInteger(payload.board_id) ? (event as BoardEvent) : null;
+  }
+  if (event.event_type === "board.updated") {
+    return isPositiveInteger(payload.board_id) &&
+      typeof payload.name === "string" &&
+      payload.name.trim() !== ""
+      ? (event as BoardEvent)
+      : null;
   }
   if (!isPositiveInteger(payload.id)) return null;
 
@@ -226,6 +246,8 @@ export function useBoardLiveUpdates({
   setTotal,
   setStatuses,
   onUnauthorized,
+  onBoardRenamed,
+  onBoardDeleted,
 }: {
   boardId: number;
   wsUrl: string;
@@ -235,6 +257,9 @@ export function useBoardLiveUpdates({
   setTotal: Dispatch<SetStateAction<number>>;
   setStatuses: Dispatch<SetStateAction<BoardStatus[]>>;
   onUnauthorized: () => void;
+  onBoardRenamed?: (name: string) => void;
+  // The board was deleted by its owner or an administrator.
+  onBoardDeleted?: () => void;
 }): { connectionState: ConnectionState; resync: () => void } {
   const [connectionState, setConnectionState] =
     useState<ConnectionState>("connecting");
@@ -245,10 +270,14 @@ export function useBoardLiveUpdates({
   const tasksRef = useRef(tasks);
   const statusesRef = useRef(statuses);
   const onUnauthorizedRef = useRef(onUnauthorized);
+  const onBoardRenamedRef = useRef(onBoardRenamed);
+  const onBoardDeletedRef = useRef(onBoardDeleted);
   useEffect(() => {
     tasksRef.current = tasks;
     statusesRef.current = statuses;
     onUnauthorizedRef.current = onUnauthorized;
+    onBoardRenamedRef.current = onBoardRenamed;
+    onBoardDeletedRef.current = onBoardDeleted;
   });
 
   useEffect(() => {
@@ -272,7 +301,8 @@ export function useBoardLiveUpdates({
 
     function isStale(event: BoardEvent): boolean {
       if (appliedEventIDs.has(event.event_id)) return true;
-      if (event.event_type === "board.workflow_changed") {
+      if (!("id" in event.payload)) {
+        // Board events are not ordered per task.
         appliedEventIDs.add(event.event_id);
         return false;
       }
@@ -344,6 +374,18 @@ export function useBoardLiveUpdates({
           // Columns were added, changed, reordered or removed, and tasks
           // may have moved with them: reload both.
           if (event.payload.board_id === boardId) requestResync();
+          return;
+
+        case "board.updated":
+          if (event.payload.board_id === boardId) {
+            onBoardRenamedRef.current?.(event.payload.name);
+          }
+          return;
+
+        case "board.deleted":
+          if (event.payload.board_id === boardId) {
+            onBoardDeletedRef.current?.();
+          }
           return;
 
         case "task.updated": {

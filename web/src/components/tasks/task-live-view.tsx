@@ -211,6 +211,43 @@ function isPositiveInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
 }
 
+type BoardChangeEvent =
+  | {
+      event_id: number;
+      event_type: "board.updated";
+      payload: { board_id: number; name: string };
+    }
+  | {
+      event_id: number;
+      event_type: "board.deleted";
+      payload: { board_id: number };
+    };
+
+function isBoardChangeEvent(value: unknown): value is BoardChangeEvent {
+  if (typeof value !== "object" || value === null) return false;
+
+  const event = value as {
+    event_id?: unknown;
+    event_type?: unknown;
+    payload?: Record<string, unknown> | null;
+  };
+  const payload = event.payload;
+  if (
+    !isPositiveInteger(event.event_id) ||
+    typeof payload !== "object" ||
+    payload === null ||
+    !isPositiveInteger(payload.board_id)
+  ) {
+    return false;
+  }
+  return (
+    event.event_type === "board.deleted" ||
+    (event.event_type === "board.updated" &&
+      typeof payload.name === "string" &&
+      payload.name.trim() !== "")
+  );
+}
+
 function isWorkflowChangedEvent(value: unknown): value is WorkflowChangedEvent {
   if (typeof value !== "object" || value === null) return false;
 
@@ -399,6 +436,30 @@ export default function TaskLiveView({
   const [activityTotal, setActivityTotal] = useState(0);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
+
+  // Applies a rename or deletion of a board; set on every render so it sees
+  // the current boards.
+  const boardChangeRef = useRef<(event: BoardChangeEvent) => void>(() => {});
+  useEffect(() => {
+    boardChangeRef.current = (event) => {
+      const boardId = event.payload.board_id;
+      if (event.event_type === "board.updated") {
+        const { name } = event.payload;
+        setBoards((current) =>
+          current.map((board) => (board.id === boardId ? { ...board, name } : board)),
+        );
+        return;
+      }
+
+      const remaining = boards.filter((board) => board.id !== boardId);
+      setBoards(remaining);
+      if (boardId === selectedBoardId) {
+        const next = remaining.find((board) => board.is_default) ?? remaining[0];
+        if (next) selectBoard(next.id);
+        setBoardError("The selected board was deleted.");
+      }
+    };
+  });
 
   function selectBoard(boardId: number) {
     if (boardId === selectedBoardId) return;
@@ -774,6 +835,11 @@ export default function TaskLiveView({
         // board's tasks look: reload them.
         if (isWorkflowChangedEvent(event)) {
           if (event.payload.board_id === selectedBoardId) reloadTasks();
+          return;
+        }
+
+        if (isBoardChangeEvent(event)) {
+          boardChangeRef.current(event);
           return;
         }
 

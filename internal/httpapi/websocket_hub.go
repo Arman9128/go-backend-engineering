@@ -50,6 +50,18 @@ type workflowChangedPayload struct {
 	Change  string    `json:"change"`
 }
 
+type boardUpdatedPayload struct {
+	BoardID int64  `json:"board_id"`
+	Name    string `json:"name"`
+}
+
+// boardDeletedPayload lists the former members: the board's memberships
+// are deleted with it.
+type boardDeletedPayload struct {
+	BoardID   int64       `json:"board_id"`
+	MemberIDs []uuid.UUID `json:"member_ids"`
+}
+
 type taskCreatedPayload struct {
 	ID          int64      `json:"id"`
 	UserID      *uuid.UUID `json:"user_id"`
@@ -152,6 +164,8 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 	var (
 		userID  *uuid.UUID
 		boardID *int64
+		// listed receive the event in addition to the owner and members.
+		listed []uuid.UUID
 	)
 
 	switch eventType {
@@ -238,6 +252,26 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		}
 		boardID = &workflow.BoardID
 
+	case "board.updated":
+		var updated boardUpdatedPayload
+		if err := json.Unmarshal(payload, &updated); err != nil {
+			return fmt.Errorf("decode board updated notification: %w", err)
+		}
+		if updated.BoardID <= 0 || strings.TrimSpace(updated.Name) == "" {
+			return fmt.Errorf("broadcast board updated notification: incomplete or invalid payload")
+		}
+		boardID = &updated.BoardID
+
+	case "board.deleted":
+		var deleted boardDeletedPayload
+		if err := json.Unmarshal(payload, &deleted); err != nil {
+			return fmt.Errorf("decode board deleted notification: %w", err)
+		}
+		if deleted.BoardID <= 0 || deleted.MemberIDs == nil || slices.Contains(deleted.MemberIDs, uuid.Nil) {
+			return fmt.Errorf("broadcast board deleted notification: incomplete or invalid payload")
+		}
+		listed = deleted.MemberIDs
+
 	default:
 		return fmt.Errorf("broadcast task notification: unsupported event type %q", eventType)
 	}
@@ -252,6 +286,9 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 	}
 
 	recipients, resolveErr := h.recipients(userID, boardID)
+	for _, id := range listed {
+		recipients[id] = struct{}{}
+	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -575,5 +576,52 @@ func TestWebSocketHubDeliversCommentChangesToBoardMembers(t *testing.T) {
 		if err := hub.Broadcast(22, "task.comments_changed", []byte(invalid)); err == nil {
 			t.Errorf("payload %s was accepted", invalid)
 		}
+	}
+}
+
+func TestWebSocketHubDeliversBoardEvents(t *testing.T) {
+	hub := NewWebSocketHub()
+	memberID, formerID := uuid.New(), uuid.New()
+	hub.SetMembershipResolver(func(_ context.Context, boardID int64) ([]uuid.UUID, error) {
+		if boardID == 4 {
+			return []uuid.UUID{memberID}, nil
+		}
+		return nil, nil
+	})
+
+	member, _ := hub.Register(identity.User{ID: memberID, Role: identity.RoleUser})
+	former, _ := hub.Register(identity.User{ID: formerID, Role: identity.RoleUser})
+	stranger, _ := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	defer hub.Unregister(member)
+	defer hub.Unregister(former)
+	defer hub.Unregister(stranger)
+
+	if err := hub.Broadcast(30, "board.updated", []byte(`{"board_id":4,"name":"Renamed"}`)); err != nil {
+		t.Fatalf("broadcast rename: %v", err)
+	}
+	if len(member.Messages()) != 1 || len(former.Messages()) != 0 || len(stranger.Messages()) != 0 {
+		t.Fatalf("rename reached member %d, former %d, stranger %d",
+			len(member.Messages()), len(former.Messages()), len(stranger.Messages()))
+	}
+
+	// A deleted board has no members left: the payload lists them.
+	payload := fmt.Sprintf(`{"board_id":7,"member_ids":[%q]}`, formerID)
+	if err := hub.Broadcast(31, "board.deleted", []byte(payload)); err != nil {
+		t.Fatalf("broadcast delete: %v", err)
+	}
+	if len(former.Messages()) != 1 || len(stranger.Messages()) != 0 {
+		t.Errorf("delete reached former %d, stranger %d", len(former.Messages()), len(stranger.Messages()))
+	}
+
+	for eventType, invalid := range map[string]string{
+		"board.updated": `{"board_id":4,"name":" "}`,
+		"board.deleted": `{"board_id":7}`,
+	} {
+		if err := hub.Broadcast(32, eventType, []byte(invalid)); err == nil {
+			t.Errorf("%s payload %s was accepted", eventType, invalid)
+		}
+	}
+	if err := hub.Broadcast(33, "board.deleted", []byte(`{"board_id":7,"member_ids":["00000000-0000-0000-0000-000000000000"]}`)); err == nil {
+		t.Error("board.deleted with a nil member was accepted")
 	}
 }

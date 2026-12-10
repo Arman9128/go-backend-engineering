@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { goAPI } from "@/lib/server/go-api";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import BoardsOverview from "@/components/boards/boards-overview";
+import { BOARDS_PAGE_SIZE } from "@/components/boards/boards-pagination";
 
 type UserResponse = {
   id: string;
@@ -23,11 +24,22 @@ type BoardItem = {
   task_count: number;
 };
 
-type BoardListResponse = {
+type BoardPageResponse = {
   items: BoardItem[];
+  total: number;
 };
 
-async function BoardsPage() {
+type PageProps = {
+  searchParams: Promise<{ page?: string | string[] }>;
+};
+
+async function BoardsPage({ searchParams }: PageProps) {
+  const { page: pageParam } = await searchParams;
+  const requestedPage =
+    typeof pageParam === "string" && /^[1-9]\d{0,5}$/.test(pageParam)
+      ? Number(pageParam)
+      : 1;
+
   const cookieStore = await cookies();
   const cookieHeader = cookieStore
     .getAll()
@@ -48,7 +60,11 @@ async function BoardsPage() {
 
   const user = (await authResponse.json()) as UserResponse;
 
-  const boardsResponse = await goAPI("/boards", { headers });
+  const offset = (requestedPage - 1) * BOARDS_PAGE_SIZE;
+  const boardsResponse = await goAPI(
+    `/boards?limit=${BOARDS_PAGE_SIZE}&offset=${offset}`,
+    { headers },
+  );
 
   if (boardsResponse.status === 401) {
     redirect("/login");
@@ -58,7 +74,7 @@ async function BoardsPage() {
     throw new Error("Unable to load boards");
   }
 
-  const boardData = (await boardsResponse.json()) as BoardListResponse;
+  const boardData = (await boardsResponse.json()) as BoardPageResponse;
 
   await connection();
 
@@ -68,15 +84,19 @@ async function BoardsPage() {
       activeNav="boards"
       breadcrumb="Boards"
     >
-      <BoardsOverview initialBoards={boardData.items} />
+      <BoardsOverview
+        initialBoards={boardData.items}
+        initialTotal={boardData.total}
+        initialPage={requestedPage}
+      />
     </DashboardLayout>
   );
 }
 
-export default function Page() {
+export default function Page(props: PageProps) {
   return (
     <Suspense fallback={<main className="auth-page">Loading boards...</main>}>
-      <BoardsPage />
+      <BoardsPage {...props} />
     </Suspense>
   );
 }

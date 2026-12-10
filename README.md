@@ -113,7 +113,8 @@ The following functionality has already been implemented in the repository.
 ### Boards
 
 - Board data model and PostgreSQL persistence.
-- Board creation and listing through the REST API.
+- Board creation and listing through the REST API. `GET /boards?limit&offset` returns one page with `total`; without them every board is listed.
+- Renaming (`PATCH /boards/{id}` with `{name}`) and deleting (`DELETE /boards/{id}`) by the owner or an administrator. Deleting a board deletes its tasks, their comments, its workflow and its memberships; a user's default board cannot be deleted (`409 Conflict`).
 - Default board creation for users.
 - Task-to-board association through `board_id`.
 - Listing tasks belonging to a selected board.
@@ -197,7 +198,8 @@ The following functionality has already been implemented in the repository.
 - Task listing and creation.
 - Board selection in the dashboard.
 - Board creation from the dashboard.
-- Boards page listing boards with their task counts.
+- Boards page listing boards with their task counts, twelve per page with page links (`/boards?page=N`), and rename and delete buttons for owners and administrators. Deleting a board with tasks asks for its name.
+- Live board changes: a renamed board updates on open Kanban pages and in the dashboard board picker; a deleted board shows a notice on open Kanban pages and leaves the dashboard picker.
 - Pagination controls for the dashboard task list.
 - Task popup with a rich-text editor (TipTap) and a priority picker, used to create tasks on the Kanban board (from the header or a column's **+** button) and on the dashboard, and to open and edit a task by clicking its card.
 - Priority icons on Kanban cards and in the dashboard task list.
@@ -544,6 +546,12 @@ Migration 015 adds `tasks.priority` (checked against the five levels, default `m
 ### Moving existing boards to the development workflow
 
 Migration 017 gives every board the seven template columns and maps the old ones by name: Pending and To Do → **Pending**, In Progress → **In Development**, Completed → **Done**, Failed and Rejected → **Returned**, and any other column → **Pending**. Moved tasks go after the target column's tasks in their old order and get a `moved` activity with `reason: workflow_migrated`; the old columns are deleted. The migration cannot be reversed: its down file does nothing.
+
+### Board renaming and deletion
+
+- **Permissions.** Only the owner or an administrator renames or deletes a board, the same rule as for the workflow.
+- **Deletion.** The board row is locked first, which waits for task writes on the board (their foreign keys share-lock the board row) and blocks new ones; the database then cascades to tasks, comments, statuses and memberships. Task activity is kept.
+- **Events.** A rename emits `board.updated` (`board_id`, `name`) to the board's members. A deletion emits `board.deleted` with `member_ids`: the memberships are deleted with the board, so the hub cannot look the members up and delivers it to the listed users.
 
 ### Task assignment
 

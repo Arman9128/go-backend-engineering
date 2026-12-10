@@ -127,6 +127,9 @@ export default function KanbanBoard({
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
   const [movingTaskIds, setMovingTaskIds] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // The board's name, kept current when the owner renames it.
+  const [boardName, setBoardName] = useState(board.name);
+  const [deleted, setDeleted] = useState(false);
 
   // Take fresh server data after router.refresh() without an extra render
   // pass: https://react.dev/learn/you-might-not-need-an-effect
@@ -156,6 +159,8 @@ export default function KanbanBoard({
     setTotal,
     setStatuses,
     onUnauthorized: redirectToLogin,
+    onBoardRenamed: setBoardName,
+    onBoardDeleted: () => setDeleted(true),
   });
 
   // The task open in the popup; the popup closes if the task disappears.
@@ -299,6 +304,23 @@ export default function KanbanBoard({
     }
   }
 
+  if (deleted) {
+    return (
+      <section className="kanban-page">
+        <div className="boards-empty" role="status">
+          <h2>This board was deleted</h2>
+          <p>
+            &ldquo;{boardName}&rdquo; and its tasks were deleted by the board owner or an
+            administrator.
+          </p>
+          <Link href="/boards" className="kanban-back-link">
+            <BackIcon /> All boards
+          </Link>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="kanban-page">
       <div className="kanban-heading">
@@ -308,7 +330,7 @@ export default function KanbanBoard({
           </Link>
 
           <div className="kanban-title-row">
-            <h1>{board.name}</h1>
+            <h1>{boardName}</h1>
             {board.is_default && (
               <span className="kanban-default-badge">Default board</span>
             )}

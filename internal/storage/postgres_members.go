@@ -246,26 +246,7 @@ func (s *PostgresStorage) RemoveBoardMemberContext(
 // BoardMemberIDs returns the IDs of all members of a board, for delivering
 // the board's events.
 func (s *PostgresStorage) BoardMemberIDs(ctx context.Context, boardID int64) ([]uuid.UUID, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT user_id FROM board_members WHERE board_id = $1
-	`, boardID)
-	if err != nil {
-		return nil, fmt.Errorf("list member IDs of board %d: %w", boardID, err)
-	}
-	defer rows.Close()
-
-	ids := make([]uuid.UUID, 0)
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan member ID of board %d: %w", boardID, err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate member IDs of board %d: %w", boardID, err)
-	}
-	return ids, nil
+	return boardMemberIDs(ctx, s.db, boardID)
 }
 
 // requireBoardOwner fails unless the actor owns the board or is an
