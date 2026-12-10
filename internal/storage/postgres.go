@@ -128,38 +128,26 @@ func (s *PostgresStorage) saveContext(ctx context.Context, taskData *task.Task, 
 		return fmt.Errorf("save task in PostgreSQL: %w", err)
 	}
 
-	payload, err := json.Marshal(map[string]any{
-		"id":          taskID,
-		"user_id":     userID,
-		"board_id":    boardID,
-		"name":        taskData.Name,
-		"description": taskData.Description,
-		"status":      taskData.Status,
-		"position":    position,
-		"created_at":  createdAt,
-		"tags":        tags,
-	})
-	if err != nil {
-		return fmt.Errorf("marshal task event: %w", err)
-	}
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO outbox_events (
-			aggregate_type, aggregate_id, event_type, payload
-		)
-		VALUES ($1, $2, $3, $4)
-	`, "task", taskID, "task.created", string(payload))
-	if err != nil {
-		return fmt.Errorf("save task event in outbox: %w", err)
-	}
-
-	if err := insertTaskActivity(ctx, tx, taskID, userID, task.ActivityCreated, map[string]any{
-		"name":        taskData.Name,
-		"description": taskData.Description,
-		"status":      taskData.Status,
-		"tags":        tags,
-	}); err != nil {
-		return fmt.Errorf("save task creation activity: %w", err)
+	if err := recordTaskChange(ctx, tx, taskID, userID,
+		"task.created", map[string]any{
+			"id":          taskID,
+			"user_id":     userID,
+			"board_id":    boardID,
+			"name":        taskData.Name,
+			"description": taskData.Description,
+			"status":      taskData.Status,
+			"position":    position,
+			"created_at":  createdAt,
+			"tags":        tags,
+		},
+		task.ActivityCreated, map[string]any{
+			"name":        taskData.Name,
+			"description": taskData.Description,
+			"status":      taskData.Status,
+			"tags":        tags,
+		},
+	); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -736,83 +724,42 @@ func (s *PostgresStorage) updateTaskContext(
 	id int64,
 	name, description string,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	return s.withTx(ctx, "task update", func(tx *sql.Tx) error {
+		current, err := lockTaskForUpdate(ctx, tx, id, userID)
+		if err != nil {
+			return fmt.Errorf("update task %d: %w", id, err)
+		}
+		if current.Status != task.StatusPending {
+			return fmt.Errorf("update task %d: %w", id, task.ErrInvalidTransition)
+		}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin task update transaction: %w", err)
-	}
-	defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE tasks
+			SET name = $1, description = $2
+			WHERE id = $3
+		`, name, description, id); err != nil {
+			return fmt.Errorf("update task %d: %w", id, err)
+		}
 
-	var currentStatus string
-	var currentName, currentDescription string
-	var ownerID sql.NullString
-	err = tx.QueryRowContext(ctx, `
-		SELECT status, user_id, name, description
-		FROM tasks
-		WHERE id = $1
-		FOR UPDATE
-	`, id).Scan(&currentStatus, &ownerID, &currentName, &currentDescription)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && userID != nil &&
-		(!ownerID.Valid || ownerID.String != userID.String())) {
-		return fmt.Errorf("update task %d: %w", id, task.ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("lock task %d for update: %w", id, err)
-	}
-	if currentStatus != task.StatusPending {
-		return fmt.Errorf("update task %d: %w", id, task.ErrInvalidTransition)
-	}
-
-	_, err = tx.ExecContext(ctx, `
-                UPDATE tasks
-                SET name = $1, description = $2
-                WHERE id = $3
-        `, name, description, id)
-	if err != nil {
-		return fmt.Errorf("update task %d: %w", id, err)
-	}
-
-	var owner any
-	if ownerID.Valid {
-		owner = ownerID.String
-	}
-	payload, err := json.Marshal(map[string]any{
-		"id":          id,
-		"user_id":     owner,
-		"name":        name,
-		"description": description,
+		return recordTaskChange(ctx, tx, id, actorID,
+			"task.updated", map[string]any{
+				"id":          id,
+				"user_id":     current.owner(),
+				"name":        name,
+				"description": description,
+			},
+			task.ActivityUpdated, map[string]any{
+				"name": map[string]any{
+					"old": current.Name,
+					"new": name,
+				},
+				"description": map[string]any{
+					"old": current.Description,
+					"new": description,
+				},
+			},
+		)
 	})
-	if err != nil {
-		return fmt.Errorf("marshal task updated event: %w", err)
-	}
-	_, err = tx.ExecContext(ctx, `
-                INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
-                VALUES ($1, $2, $3, $4)
-        `, "task", id, "task.updated", string(payload))
-	if err != nil {
-		return fmt.Errorf("save task updated event: %w", err)
-	}
-
-	if err := insertTaskActivity(ctx, tx, id, actorID, task.ActivityUpdated, map[string]any{
-		"name": map[string]any{
-			"old": currentName,
-			"new": name,
-		},
-		"description": map[string]any{
-			"old": currentDescription,
-			"new": description,
-		},
-	}); err != nil {
-		return fmt.Errorf("save task update activity: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit task update: %w", err)
-	}
-	return nil
 }
 
 func (s *PostgresStorage) DeleteForUserContext(
@@ -854,162 +801,56 @@ func (s *PostgresStorage) deleteTaskContext(
 	userID, actorID *uuid.UUID,
 	id int64,
 ) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	return s.withTx(ctx, "task deletion", func(tx *sql.Tx) error {
+		current, err := lockTaskForUpdate(ctx, tx, id, userID)
+		if err != nil {
+			return fmt.Errorf("delete task %d: %w", id, err)
+		}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin task deletion transaction: %w", err)
-	}
-	defer tx.Rollback()
+		owner := current.owner()
+		if err := recordTaskChange(ctx, tx, id, actorID,
+			"task.deleted", map[string]any{
+				"id":      id,
+				"user_id": owner,
+			},
+			task.ActivityDeleted, map[string]any{
+				"name":        current.Name,
+				"description": current.Description,
+				"status":      current.Status,
+				"user_id":     owner,
+			},
+		); err != nil {
+			return err
+		}
 
-	var currentStatus, currentName, currentDescription string
-	var ownerID sql.NullString
-	err = tx.QueryRowContext(ctx, `
-		SELECT status, user_id, name, description
-		FROM tasks
-		WHERE id = $1
-		FOR UPDATE
-	`, id).Scan(&currentStatus, &ownerID, &currentName, &currentDescription)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && userID != nil &&
-		(!ownerID.Valid || ownerID.String != userID.String())) {
-		return fmt.Errorf("delete task %d: %w", id, task.ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("lock task %d for deletion: %w", id, err)
-	}
-
-	var owner any
-	if ownerID.Valid {
-		owner = ownerID.String
-	}
-	payload, err := json.Marshal(map[string]any{
-		"id":      id,
-		"user_id": owner,
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, id); err != nil {
+			return fmt.Errorf("delete task %d: %w", id, err)
+		}
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("marshal task deleted event: %w", err)
-	}
-	_, err = tx.ExecContext(ctx, `
-                INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
-                VALUES ($1, $2, $3, $4)
-        `, "task", id, "task.deleted", string(payload))
-	if err != nil {
-		return fmt.Errorf("save task deleted event: %w", err)
-	}
-
-	if err := insertTaskActivity(ctx, tx, id, actorID, task.ActivityDeleted, map[string]any{
-		"name":        currentName,
-		"description": currentDescription,
-		"status":      currentStatus,
-		"user_id":     owner,
-	}); err != nil {
-		return fmt.Errorf("save task deletion activity: %w", err)
-	}
-
-	_, err = tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, id)
-	if err != nil {
-		return fmt.Errorf("delete task %d: %w", id, err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit task deletion: %w", err)
-	}
-	return nil
 }
 
 func (s *PostgresStorage) CompleteTaskContext(ctx context.Context, id int64) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin task completion transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	var (
-		currentStatus string
-		userID        sql.NullString
-	)
-	err = tx.QueryRowContext(ctx, `
-		SELECT status, user_id
-		FROM tasks
-		WHERE id = $1
-		FOR UPDATE
-	`, id).Scan(&currentStatus, &userID)
-
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("complete task %d: %w", id, task.ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("get task %d status: %w", id, err)
-	}
-
-	if currentStatus == task.StatusCompleted {
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit task completion transaction: %w", err)
+	return s.withTx(ctx, "task completion", func(tx *sql.Tx) error {
+		current, err := lockTaskForUpdate(ctx, tx, id, nil)
+		if err != nil {
+			return fmt.Errorf("complete task %d: %w", id, err)
 		}
-		return nil
-	}
 
-	if currentStatus != task.StatusPending {
-		return fmt.Errorf(
-			"complete task %d from status %q: %w",
-			id,
-			currentStatus,
-			task.ErrInvalidTransition,
-		)
-	}
+		if current.Status == task.StatusCompleted {
+			return nil
+		}
+		if current.Status != task.StatusPending {
+			return fmt.Errorf(
+				"complete task %d from status %q: %w",
+				id,
+				current.Status,
+				task.ErrInvalidTransition,
+			)
+		}
 
-	_, err = tx.ExecContext(ctx, `
-		UPDATE tasks
-		SET status = $1
-		WHERE id = $2
-	`, task.StatusCompleted, id)
-	if err != nil {
-		return fmt.Errorf("complete task %d in PostgreSQL: %w", id, err)
-	}
-
-	var ownerID any
-	if userID.Valid {
-		ownerID = userID.String
-	}
-
-	payload, err := json.Marshal(map[string]any{
-		"id":         id,
-		"user_id":    ownerID,
-		"old_status": currentStatus,
-		"new_status": task.StatusCompleted,
+		return applyStatusChange(ctx, tx, id, nil, current, task.StatusCompleted)
 	})
-	if err != nil {
-		return fmt.Errorf("marshal task status event: %w", err)
-	}
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO outbox_events (
-			aggregate_type, aggregate_id, event_type, payload
-		)
-		VALUES ($1, $2, $3, $4)
-	`, "task", id, "task.status_changed", string(payload))
-	if err != nil {
-		return fmt.Errorf("save task status event in outbox: %w", err)
-	}
-
-	if err := insertTaskActivity(ctx, tx, id, nil, task.ActivityStatusChanged, map[string]any{
-		"old_status": currentStatus,
-		"new_status": task.StatusCompleted,
-	}); err != nil {
-		return fmt.Errorf("save task completion activity: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit task completion transaction: %w", err)
-	}
-
-	return nil
 }
 
 func (s *PostgresStorage) UpdateStatusForUserContext(
@@ -1056,82 +897,19 @@ func (s *PostgresStorage) updateStatusContext(
 	if !task.IsValidStatus(status) {
 		return fmt.Errorf("update task status: invalid status %q", status)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin task status update transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	var currentStatus string
-	var ownerID sql.NullString
-	err = tx.QueryRowContext(ctx, `
-		SELECT status, user_id
-		FROM tasks
-		WHERE id = $1
-		FOR UPDATE
-	`, id).Scan(&currentStatus, &ownerID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && userID != nil &&
-		(!ownerID.Valid || ownerID.String != userID.String())) {
-		return fmt.Errorf("update task %d: %w", id, task.ErrNotFound)
-	}
-	if err != nil {
-		return fmt.Errorf("lock task %d for status update: %w", id, err)
-	}
-
-	if currentStatus == status {
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit unchanged task status: %w", err)
+	return s.withTx(ctx, "task status update", func(tx *sql.Tx) error {
+		current, err := lockTaskForUpdate(ctx, tx, id, userID)
+		if err != nil {
+			return fmt.Errorf("update task %d: %w", id, err)
 		}
-		return nil
-	}
 
-	_, err = tx.ExecContext(ctx, `
-		UPDATE tasks
-		SET status = $1
-		WHERE id = $2
-	`, status, id)
-	if err != nil {
-		return fmt.Errorf("update task %d status in PostgreSQL: %w", id, err)
-	}
+		if current.Status == status {
+			return nil
+		}
 
-	var owner any
-	if ownerID.Valid {
-		owner = ownerID.String
-	}
-	payload, err := json.Marshal(map[string]any{
-		"id":         id,
-		"user_id":    owner,
-		"old_status": currentStatus,
-		"new_status": status,
+		return applyStatusChange(ctx, tx, id, actorID, current, status)
 	})
-	if err != nil {
-		return fmt.Errorf("marshal task status event: %w", err)
-	}
-
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
-		VALUES ($1, $2, $3, $4)
-	`, "task", id, "task.status_changed", string(payload))
-	if err != nil {
-		return fmt.Errorf("save task status event in outbox: %w", err)
-	}
-
-	if err := insertTaskActivity(ctx, tx, id, actorID, task.ActivityStatusChanged, map[string]any{
-		"old_status": currentStatus,
-		"new_status": status,
-	}); err != nil {
-		return fmt.Errorf("save task status activity: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit task status update: %w", err)
-	}
-
-	return nil
 }
 
 func (s *PostgresStorage) UpdateStatus(id int64, status string) error {
@@ -1188,6 +966,152 @@ func insertTaskActivity(
 		return fmt.Errorf("insert task activity: %w", err)
 	}
 
+	return nil
+}
+
+// withTx runs fn inside a transaction. It rolls back when fn returns an
+// error and commits otherwise; operation names the work in error messages.
+func (s *PostgresStorage) withTx(
+	ctx context.Context,
+	operation string,
+	fn func(tx *sql.Tx) error,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin %s transaction: %w", operation, err)
+	}
+	defer tx.Rollback()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit %s transaction: %w", operation, err)
+	}
+	return nil
+}
+
+// lockedTask is the current state of a task row locked with FOR UPDATE.
+type lockedTask struct {
+	Status      string
+	Name        string
+	Description string
+	OwnerID     sql.NullString
+}
+
+// owner returns the owner ID for event payloads: a string, or nil for a
+// task without an owner.
+func (t lockedTask) owner() any {
+	if t.OwnerID.Valid {
+		return t.OwnerID.String
+	}
+	return nil
+}
+
+// lockTaskForUpdate locks the task row until the transaction ends. When
+// userID is set, a task owned by anyone else is reported as task.ErrNotFound,
+// so callers cannot tell foreign tasks from missing ones.
+func lockTaskForUpdate(
+	ctx context.Context,
+	tx *sql.Tx,
+	id int64,
+	userID *uuid.UUID,
+) (lockedTask, error) {
+	var current lockedTask
+	err := tx.QueryRowContext(ctx, `
+		SELECT status, user_id, name, description
+		FROM tasks
+		WHERE id = $1
+		FOR UPDATE
+	`, id).Scan(&current.Status, &current.OwnerID, &current.Name, &current.Description)
+	if errors.Is(err, sql.ErrNoRows) {
+		return lockedTask{}, task.ErrNotFound
+	}
+	if err != nil {
+		return lockedTask{}, fmt.Errorf("lock task: %w", err)
+	}
+
+	if userID != nil && (!current.OwnerID.Valid || current.OwnerID.String != userID.String()) {
+		return lockedTask{}, task.ErrNotFound
+	}
+	return current, nil
+}
+
+// applyStatusChange moves a locked task to newStatus and records the change.
+func applyStatusChange(
+	ctx context.Context,
+	tx *sql.Tx,
+	id int64,
+	actorID *uuid.UUID,
+	current lockedTask,
+	newStatus string,
+) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE tasks
+		SET status = $1
+		WHERE id = $2
+	`, newStatus, id); err != nil {
+		return fmt.Errorf("update task %d status in PostgreSQL: %w", id, err)
+	}
+
+	return recordTaskChange(ctx, tx, id, actorID,
+		"task.status_changed", map[string]any{
+			"id":         id,
+			"user_id":    current.owner(),
+			"old_status": current.Status,
+			"new_status": newStatus,
+		},
+		task.ActivityStatusChanged, map[string]any{
+			"old_status": current.Status,
+			"new_status": newStatus,
+		},
+	)
+}
+
+// recordTaskChange writes the outbox event and the activity entry that
+// every task change produces, in the caller's transaction.
+func recordTaskChange(
+	ctx context.Context,
+	tx *sql.Tx,
+	taskID int64,
+	actorID *uuid.UUID,
+	eventType string,
+	eventPayload map[string]any,
+	action string,
+	activityDetails map[string]any,
+) error {
+	if err := insertOutboxEvent(ctx, tx, taskID, eventType, eventPayload); err != nil {
+		return err
+	}
+	if err := insertTaskActivity(ctx, tx, taskID, actorID, action, activityDetails); err != nil {
+		return fmt.Errorf("save %s activity: %w", action, err)
+	}
+	return nil
+}
+
+func insertOutboxEvent(
+	ctx context.Context,
+	tx *sql.Tx,
+	taskID int64,
+	eventType string,
+	payload map[string]any,
+) error {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal %s event: %w", eventType, err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload)
+		VALUES ($1, $2, $3, $4)
+	`, "task", taskID, eventType, string(encoded)); err != nil {
+		return fmt.Errorf("save %s event in outbox: %w", eventType, err)
+	}
 	return nil
 }
 
