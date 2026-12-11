@@ -417,7 +417,7 @@ Status: IN PROGRESS
 - [x] Test multi-user synchronization (owner, editor, viewer, outsider and administrator connected at once: members receive the board's events in order, a member who leaves stops receiving them, others never do).
 - [x] Test authorization boundaries (`internal/httpapi/authorization_integration_test.go`: every role against every board, task, project and admin route).
 - [x] Add end-to-end tests for complete user workflows (`cmd/api/main_e2e_test.go`: the whole application, as `main` runs it, on a database of its own; sign up, sign in, set up a board, invite a second user by email, accept, work on a task together with live updates, worker processing, comments, activity, project analytics, sign out, graceful shutdown).
-- [ ] Run race detection and static analysis. (Configured in CI; done once its first run on GitHub passes, `staticcheck` and `govulncheck` included.)
+- [x] Run race detection and static analysis (CI on every push: all tests with `-race`, `go vet`, `staticcheck` and `govulncheck`; the first runs fixed two staticcheck findings and moved to Go 1.27.5 and `golang.org/x/net` v0.64.0 for two reachable vulnerabilities).
 - [x] Validate database consistency under failure scenarios (`internal/httpapi/failure_integration_test.go`: every change fails at commit, at its outbox write and by a client that gives up mid-transaction, and leaves no trace; `internal/outbox/publisher_failure_integration_test.go`: events survive a Redis outage and a crash between Redis and PostgreSQL, delivered at least once).
 
 ## Future Engineering Roadmap
