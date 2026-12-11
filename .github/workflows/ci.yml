@@ -107,8 +107,10 @@ jobs:
 
       - run: npm ci
 
+      # Route and layout types such as LayoutProps are generated into
+      # .next/types, which does not exist in a fresh checkout.
       - name: Type check
-        run: npx tsc --noEmit
+        run: npx next typegen && npx tsc --noEmit
 
       - name: Lint
         run: npx eslint src

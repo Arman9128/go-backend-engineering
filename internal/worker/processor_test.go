@@ -37,6 +37,10 @@ func (m *mockTaskService) MarkTaskProcessed(ctx context.Context, id int64) error
 	return m.completionErr
 }
 
+// testContextKey marks the context a test passes in, so that it can tell it
+// apart from any other.
+type testContextKey struct{}
+
 func TestTaskProcessorPassesContextToTaskService(t *testing.T) {
 	createdAt := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
@@ -63,7 +67,7 @@ func TestTaskProcessorPassesContextToTaskService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx := context.WithValue(context.Background(), struct{}{}, "test-context")
+	ctx := context.WithValue(context.Background(), testContextKey{}, "test-context")
 	message := queue.Message{
 		ID:        "1-0",
 		EventID:   1,

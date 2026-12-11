@@ -169,10 +169,7 @@ func TestPostgresStorageMoveTaskBetweenColumns(t *testing.T) {
 	}
 	assertIDs(t, "processing column", b.column(t, b.progress), []int64{third.ID, first.ID})
 
-	var pendingLeft []int64
-	for _, id := range b.column(t, b.todo) {
-		pendingLeft = append(pendingLeft, id)
-	}
+	pendingLeft := b.column(t, b.todo)
 	if len(pendingLeft) != 1 || pendingLeft[0] != second.ID {
 		t.Fatalf("pending column = %v, want [%d]", pendingLeft, second.ID)
 	}
