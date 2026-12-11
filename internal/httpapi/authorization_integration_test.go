@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,6 +50,7 @@ type authzEnv struct {
 	t        *testing.T
 	server   *httptest.Server
 	db       *sql.DB
+	hub      *httpapi.WebSocketHub
 	sessions map[string]string // role -> session token
 	userIDs  map[string]string // role -> user ID
 	emails   map[string]string
@@ -92,15 +95,24 @@ func newAuthzTestDB(t *testing.T) *sql.DB {
 		adminDB.Close()
 	})
 
-	db, err := database.NewPostgresDB(cfg)
+	// search_path in the DSN puts every pooled connection in the test
+	// schema, so requests run concurrently as they do in the API.
+	dsn := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(cfg.DBUser, cfg.DBPassword),
+		Host:     net.JoinHostPort(cfg.DBHost, strconv.Itoa(cfg.DBPort)),
+		Path:     "/" + cfg.DBName,
+		RawQuery: url.Values{"sslmode": {cfg.DBSSLMode}, "search_path": {schema}}.Encode(),
+	}
+	db, err := sql.Open("pgx", dsn.String())
 	if err != nil {
 		t.Fatalf("connect to test schema: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-	// Every pooled connection must use the test schema.
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("SET search_path TO " + schema); err != nil {
-		t.Fatalf("set search_path: %v", err)
+	db.SetMaxOpenConns(10)
+	var current string
+	if err := db.QueryRow("SELECT current_schema()").Scan(&current); err != nil || current != schema {
+		t.Fatalf("test connection uses schema %q (%v), want %q", current, err, schema)
 	}
 
 	migrations, err := filepath.Glob("../../migrations/*.up.sql")
@@ -123,9 +135,13 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 	t.Helper()
 	db := newAuthzTestDB(t)
 
-	taskService := task.NewService("authz test", storage.NewPostgresStorage(db))
+	taskStorage := storage.NewPostgresStorage(db)
+	taskService := task.NewService("authz test", taskStorage)
 	handler := httpapi.NewHandler(taskService, db)
-	handler.SetWebSocketHub(httpapi.NewWebSocketHub())
+	// The hub is wired as in cmd/api; realtime tests feed it events.
+	hub := httpapi.NewWebSocketHub()
+	hub.SetMembershipResolver(taskStorage.BoardMemberIDs)
+	handler.SetWebSocketHub(hub)
 	identityService := identity.NewService(identitypostgres.NewRepository(db))
 	identityHandler := httpapi.NewIdentityHandler(identityService, false)
 	identityHandler.SetAllowedOrigin(authzOrigin)
@@ -137,7 +153,7 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 	t.Cleanup(server.Close)
 
 	env := &authzEnv{
-		t: t, server: server, db: db,
+		t: t, server: server, db: db, hub: hub,
 		sessions: map[string]string{}, userIDs: map[string]string{}, emails: map[string]string{},
 	}
 	for _, role := range authzRoles[:5] {
@@ -159,17 +175,27 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 // do sends a request as the role and returns the status and the body.
 func (e *authzEnv) do(role, method, path string, body any) (int, []byte) {
 	e.t.Helper()
+	status, data, err := e.try(role, method, path, body)
+	if err != nil {
+		e.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return status, data
+}
+
+// try is do for other goroutines than the test's: it returns errors
+// instead of failing the test.
+func (e *authzEnv) try(role, method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
 		if err != nil {
-			e.t.Fatalf("encode body: %v", err)
+			return 0, nil, fmt.Errorf("encode body: %w", err)
 		}
 		reader = bytes.NewReader(payload)
 	}
 	request, err := http.NewRequest(method, e.server.URL+path, reader)
 	if err != nil {
-		e.t.Fatalf("new request: %v", err)
+		return 0, nil, err
 	}
 	request.Header.Set("Origin", authzOrigin)
 	if body != nil {
@@ -180,14 +206,14 @@ func (e *authzEnv) do(role, method, path string, body any) (int, []byte) {
 	}
 	response, err := e.server.Client().Do(request)
 	if err != nil {
-		e.t.Fatalf("%s %s: %v", method, path, err)
+		return 0, nil, err
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	if err != nil {
-		e.t.Fatalf("read body: %v", err)
+		return 0, nil, fmt.Errorf("read body: %w", err)
 	}
-	return response.StatusCode, data
+	return response.StatusCode, data, nil
 }
 
 // must sends a request that has to succeed and decodes its JSON response.

@@ -78,10 +78,15 @@ type permanentError struct {
 func (e permanentError) Error() string { return e.err.Error() }
 func (e permanentError) Unwrap() error { return e.err }
 
+// NotificationChannel is the Redis Pub/Sub channel that carries events to
+// the API's WebSocket hub, unless SetNotificationChannel names another.
+const NotificationChannel = "tasks:status"
+
 type Publisher struct {
 	db            *sql.DB
 	redis         EventPublisher
 	notifications NotificationPublisher
+	channel       string
 	stream        string
 	retry         RetryPolicy
 }
@@ -97,9 +102,20 @@ func NewPublisher(
 		db:            db,
 		redis:         redis,
 		notifications: notifications,
+		channel:       NotificationChannel,
 		stream:        stream,
 		retry:         DefaultRetryPolicy(),
 	}
+}
+
+// SetNotificationChannel changes the Pub/Sub channel for notifications, so
+// that tests sharing a Redis server do not reach a running API.
+func (p *Publisher) SetNotificationChannel(channel string) error {
+	if channel == "" {
+		return errors.New("notification channel is empty")
+	}
+	p.channel = channel
+	return nil
 }
 
 func (p *Publisher) SetRetryPolicy(policy RetryPolicy) error {
@@ -171,7 +187,7 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 			} else {
 				publishErr = p.notifications.PublishNotification(
 					ctx,
-					"tasks:status",
+					p.channel,
 					eventID,
 					eventType,
 					payload,
@@ -185,7 +201,7 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 		} else {
 			publishErr = p.notifications.PublishNotification(
 				ctx,
-				"tasks:status",
+				p.channel,
 				eventID,
 				eventType,
 				payload,

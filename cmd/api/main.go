@@ -69,7 +69,7 @@ func run() error {
 
 	log.Println("Redis connection established")
 
-	statusPubSub, err := redisClient.SubscribeNotifications(context.Background(), "tasks:status")
+	statusPubSub, err := redisClient.SubscribeNotifications(context.Background(), outbox.NotificationChannel)
 	if err != nil {
 		return fmt.Errorf("subscribe to task status notifications: %w", err)
 	}

@@ -401,9 +401,9 @@ Status: IN PROGRESS
 - [x] Add integration tests for task CRUD (`internal/httpapi/tasks_integration_test.go`: create, read, edit, clear and delete through the API, with validation).
 - [x] Test pagination and filtering (page walks, limits and invalid parameters; task lists scoped to the board and to what the caller may see. The board filters in the UI run in the browser).
 - [x] Test dynamic workflow operations (create, rename, reorder and delete statuses, change the initial status, move and reorder tasks, refuse stale moves).
-- [ ] Test concurrent task movement.
-- [ ] Test WebSocket event delivery.
-- [ ] Test multi-user synchronization.
+- [x] Test concurrent task movement (`internal/httpapi/concurrency_integration_test.go`: parallel creates, moves into one column, reorders of one column and moves of one task; every request succeeds or gets `409`, and no two tasks share a position).
+- [x] Test WebSocket event delivery (`internal/httpapi/realtime_integration_test.go`: request → outbox → Redis Pub/Sub → hub → browsers, for every task and board event).
+- [x] Test multi-user synchronization (owner, editor, viewer, outsider and administrator connected at once: members receive the board's events in order, a member who leaves stops receiving them, others never do).
 - [x] Test authorization boundaries (`internal/httpapi/authorization_integration_test.go`: every role against every board, task, project and admin route).
 - [ ] Add end-to-end tests for complete user workflows.
 - [ ] Run race detection and static analysis.
@@ -547,7 +547,7 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 - **Hiding versus refusing.** A non-member gets `404`, as if the board did not exist. A member whose role is too low gets `403`, because they already know the board exists.
 - **Adding members.** Members are added by the email of an already registered user, without an invitation step. The lookup is case-insensitive. The owner role cannot be assigned, changed, or removed, so a board can never be left without an owner.
 - **Default boards.** Each user's default board stays personal: when it is shared, other members see it as an ordinary board.
-- **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect.
+- **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect. Members are looked up at delivery, not at commit: an event still in the outbox when a member leaves no longer reaches them, so a delivery delay never extends access that was taken away.
 - **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column returns `409 Conflict`. An integration test runs two members' moves at the same time.
 
 ### Board workflows

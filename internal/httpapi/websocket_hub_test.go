@@ -647,3 +647,27 @@ func TestWebSocketHubDeliversLabelChangesToBoardMembers(t *testing.T) {
 		t.Error("unknown change was accepted")
 	}
 }
+
+func TestWebSocketHubClientCount(t *testing.T) {
+	hub := NewWebSocketHub()
+	first, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	second, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleAdmin})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if got := hub.ClientCount(); got != 2 {
+		t.Errorf("ClientCount = %d, want 2", got)
+	}
+	hub.Unregister(first)
+	hub.Unregister(first)
+	if got := hub.ClientCount(); got != 1 {
+		t.Errorf("ClientCount after unregistering = %d, want 1", got)
+	}
+	hub.Unregister(second)
+	if got := hub.ClientCount(); got != 0 {
+		t.Errorf("ClientCount = %d, want 0", got)
+	}
+}

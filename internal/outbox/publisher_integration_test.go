@@ -94,7 +94,8 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 	defer redisReader.Close()
 	defer redisReader.Del(context.Background(), stream)
 
-	channel := "tasks:status"
+	// A channel of its own, so a running API does not receive test events.
+	channel := stream + ":status"
 	pubsub := redisReader.Subscribe(ctx, channel)
 	defer pubsub.Close()
 
@@ -103,6 +104,9 @@ func TestPublisherPublishNextIntegration(t *testing.T) {
 	}
 
 	publisher := NewPublisher(testDB, redisPublisher, stream)
+	if err := publisher.SetNotificationChannel(channel); err != nil {
+		t.Fatalf("SetNotificationChannel: %v", err)
+	}
 
 	processed, err := publisher.PublishNext(ctx)
 	if err != nil {

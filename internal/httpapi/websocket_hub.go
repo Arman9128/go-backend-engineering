@@ -158,6 +158,13 @@ func (h *WebSocketHub) Unregister(client *WebSocketClient) {
 	}
 }
 
+// ClientCount returns the number of connected clients.
+func (h *WebSocketHub) ClientCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients)
+}
+
 func (c *WebSocketClient) Messages() <-chan []byte {
 	return c.send
 }
