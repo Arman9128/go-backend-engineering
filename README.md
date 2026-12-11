@@ -164,6 +164,7 @@ The following functionality has already been implemented in the repository.
 - Transactional Outbox Pattern.
 - Outbox publication retries with exponential backoff; an event that keeps failing is marked failed instead of blocking the queue.
 - Per-task event ordering: while an event waits for a retry, later events of the same task wait too, and other tasks are not delayed.
+- Outbox events published in batches of up to 100 per transaction, woken by PostgreSQL `LISTEN/NOTIFY` as soon as the writing transaction commits; a 1-second poll remains as a fallback.
 - Configurable concurrent worker pool.
 - Retry handling.
 - Dead Letter Queue.
@@ -263,21 +264,22 @@ PROFILES="2:4g" loadtest/run.sh              # one size
 LOADTEST_ARGS="-think 30s" loadtest/run.sh   # calmer users
 ```
 
-Results on a 12-thread desktop under WSL 2 (December 2026; a cloud vCPU is often slower):
+Results on a 12-thread desktop under WSL 2 (December 2026; a cloud vCPU is often slower). Active users were measured again after the outbox change below; the sign-in columns come from the run before it, which that change does not touch:
 
-| VPS | Active users | Fails at | Sign-ins/s | Memory at 128 sign-ins at once |
-|---|---:|---|---:|---:|
-| 1 vCPU, 1 GB | 200 | 300 | ~6 | 466 MB |
-| 1 vCPU, 2 GB | 300 | 400 | ~6 | 466 MB |
-| 2 vCPU, 2 GB | 600 | 800 | ~14 | 466 MB |
-| 2 vCPU, 4 GB | 600 | 800 | ~14 | 466 MB |
-| 4 vCPU, 4 GB | 1200 | 1600 | ~23 | 722 MB |
+| VPS | Active users | Fails at | Before outbox batching | Sign-ins/s | Memory at 128 sign-ins at once |
+|---|---:|---:|---:|---:|---:|
+| 1 vCPU, 1 GB | 400 | 600 | 200 | ~6 | 466 MB |
+| 1 vCPU, 2 GB | 300 | 400 | 300 | ~6 | 466 MB |
+| 2 vCPU, 2 GB | 1200 | 1600 | 600 | ~14 | 466 MB |
+| 2 vCPU, 4 GB | 1200 | 1600 | 600 | ~14 | 466 MB |
+| 4 vCPU, 4 GB | 2400 | 3200 | 1200 | ~23 | 722 MB |
 
 What the runs show:
 
-- **CPU decides capacity: about 300 active users per vCPU.** Below the limit, HTTP p50 is 5–7 ms and p95 under 20 ms at any size, and the steady load needs 200–470 MB; extra memory adds nothing.
-- **Past the limit the server falls off a cliff, not a slope.** At 100% CPU the outbox falls behind: WebSocket delivery goes from under 1 s to 10–28 s, boards go stale, stale moves get `409`, and the reloads add more load.
-- **Real-time delivery takes ~450 ms even when idle**, because the outbox publisher polls every 500 ms when it has nothing to send.
+- **CPU decides capacity: about 600 active users per vCPU from 2 vCPU up, 300–400 on one.** Below the limit, HTTP p50 is 5–7 ms and p95 under 20 ms at any size, and the steady load needs 200–650 MB; extra memory adds nothing. The two 1 vCPU sizes differ only by run-to-run noise at the edge.
+- **Batching the outbox doubled capacity from 2 vCPU up.** Before, the publisher sent one event per transaction and fell behind the writes first. Now on 2 and 4 vCPU it keeps up until the CPU is saturated, and on 1 vCPU the HTTP p95 crosses 500 ms before delivery does.
+- **Past the limit the server still falls off a cliff, not a slope.** At 100% CPU WebSocket delivery goes from about 1 s to 10–18 s, boards go stale, stale moves get `409`, and the reloads add more load. On 4 vCPU the last step reached only 93% CPU, so part of that limit may be the load generator sharing the host.
+- **Real-time delivery takes ~20 ms when the server is not busy**, down from ~450 ms: `LISTEN/NOTIFY` wakes the publisher at commit instead of a 500 ms poll.
 - **Sign-ins are bound by CPU.** Each takes ~75 ms of CPU, so one vCPU signs in about 6–7 people a second, and a crowd of 1000 waits more than two minutes on 1 vCPU.
 - **Sign-in crowds no longer take the server down.** The first run had no bound on Argon2id hashes, which hold 64 MiB each: 8 sign-ins at once got a 1 GB server killed for memory (Docker reported `OOMKilled`, exit 137), 32 a 2 GB one. Now at most one hash per CPU runs (`GOMAXPROCS`, which follows the container's CPU limit); other sign-ins wait their turn for up to 10 s and then get `503` with `Retry-After`. 128 sign-ins at once stay under 470 MB on 1–2 vCPU. On 1 vCPU about 40% of them wait the full 10 s and get `503`; on 2 vCPU and more all get in.
 
@@ -550,6 +552,14 @@ Each event now has a retry schedule (`next_attempt_at`) and a terminal state (`f
 
 Failed events keep their `last_error`. Once the cause is fixed, an administrator queues them again from the `/admin/jobs` page, one at a time or all at once. A retried event goes out after any later events of the same task that were already published; pages that already applied a later event of the task ignore it, but a page opened in between may show the older state until the task changes again or the page is reloaded.
 
+
+### Outbox publication
+
+The publisher used to publish one event per transaction and look for work every 500 ms, so a real-time update waited ~450 ms on an idle server, and under load the outbox fell behind the writes.
+
+- **Wakeup.** Migration 026 adds a statement-level trigger on `outbox_events` that calls `pg_notify('outbox_events', '')`. Postgres delivers the notification when the transaction commits, drops it on rollback, and merges duplicates within a transaction. `outbox.Listen` holds one pool connection in `LISTEN outbox_events` and wakes the publisher through a channel with a buffer of one, so a burst of commits costs one wakeup. It also wakes the publisher whenever it (re)connects, because notifications sent while nobody listened are lost. The publisher still polls every second, for lost wakeups and for retries that come due.
+- **Batches.** `PublishBatch` locks up to 100 due events with `FOR UPDATE SKIP LOCKED`, publishes them, records each failure with its own retry schedule, marks the published ones with one `UPDATE … WHERE id = ANY(…)`, and commits once. A batch still takes at most one event per task, so a task's events keep their order; the publisher drains until a batch comes back empty, so a task's next event goes out in the following batch instead of waiting for the poll. A failed event does not hold back the rest of its batch.
+- **Delivery stays at least once.** If the commit fails after Redis accepted the events, the whole batch is published again; the workers skip events their idempotency records already hold, and pages ignore events they already applied.
 ### Board invitations
 
 Migration 024 creates `board_invitations`. A board owner or an administrator invites an email that has no account; registered users are still added directly.

@@ -64,9 +64,9 @@ func TestPublisherPublishNextSuccess(t *testing.T) {
 		UPDATE outbox_events
 		SET published_at = NOW(),
 		    last_error = NULL
-		WHERE id = $1
+		WHERE id = ANY($1::bigint[])
 	`)).
-		WithArgs(int64(42)).
+		WithArgs("{42}").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectCommit()
@@ -318,9 +318,9 @@ func TestPublisherRoutesWorkflowChangesToNotifications(t *testing.T) {
                 UPDATE outbox_events
                 SET published_at = NOW(),
                     last_error = NULL
-                WHERE id = $1
+                WHERE id = ANY($1::bigint[])
         `)).
-		WithArgs(int64(42)).
+		WithArgs("{42}").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectCommit()
@@ -415,9 +415,9 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 				UPDATE outbox_events
 				SET published_at = NOW(),
 				    last_error = NULL
-				WHERE id = $1
+				WHERE id = ANY($1::bigint[])
 			`)).
-				WithArgs(int64(42)).
+				WithArgs("{42}").
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectCommit()
 
@@ -557,5 +557,15 @@ func TestPublisherFailsUnsupportedEventWithoutRetry(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestPublishBatchRejectsNonPositiveLimit(t *testing.T) {
+	publisher := NewPublisher(nil, &mockEventPublisher{}, "tasks:events")
+
+	for _, limit := range []int{0, -1} {
+		if processed, err := publisher.PublishBatch(context.Background(), limit); processed != 0 || err == nil {
+			t.Errorf("PublishBatch(%d) = (%d, %v), want an error", limit, processed, err)
+		}
 	}
 }

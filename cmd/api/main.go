@@ -200,9 +200,16 @@ func run(ctx context.Context, cfg *config.Config, opts runOptions) error {
 		runStatusNotifications(statusCtx, statusPubSub, statusHub)
 	}()
 
+	outboxWake := make(chan struct{}, 1)
+	listenerDone := make(chan struct{})
+	go func() {
+		defer close(listenerDone)
+		outbox.Listen(publisherCtx, db, outboxWake)
+	}()
+
 	go func() {
 		defer close(publisherDone)
-		runOutboxPublisher(publisherCtx, publisher, 500*time.Millisecond)
+		runOutboxPublisher(publisherCtx, publisher, outboxWake, time.Second)
 	}()
 
 	go func() {
@@ -275,6 +282,7 @@ func run(ctx context.Context, cfg *config.Config, opts runOptions) error {
 
 	cancelPublisher()
 	<-publisherDone
+	<-listenerDone
 
 	cancelCleanup()
 	<-cleanupDone
@@ -343,9 +351,13 @@ func runStatusNotifications(
 	}
 }
 
+// runOutboxPublisher drains pending outbox events in batches whenever the
+// listener signals wake, and on every tick as a fallback for lost wakeups
+// and for retries that come due.
 func runOutboxPublisher(
 	ctx context.Context,
 	publisher *outbox.Publisher,
+	wake <-chan struct{},
 	interval time.Duration,
 ) {
 	ticker := time.NewTicker(interval)
@@ -355,22 +367,15 @@ func runOutboxPublisher(
 
 	for {
 		for {
-			processed, err := publisher.PublishNext(ctx)
-
-			if err != nil {
-				if ctx.Err() == nil {
-					log.Printf("Outbox publisher error: %v", err)
-				}
-				// A recorded publish failure is rescheduled, so keep
-				// draining the other events; any other error waits for
-				// the next tick.
-				if !processed || ctx.Err() != nil {
-					break
-				}
-				continue
+			processed, err := publisher.PublishBatch(ctx, outbox.DefaultBatchSize)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("Outbox publisher error: %v", err)
 			}
-
-			if !processed {
+			// A batch takes one event per task, so a short batch can leave
+			// a task's next event due: drain until a batch is empty. Failed
+			// events were rescheduled and are not picked again; an error
+			// that processed nothing waits for the next wakeup or tick.
+			if processed == 0 || ctx.Err() != nil {
 				break
 			}
 		}
@@ -379,6 +384,7 @@ func runOutboxPublisher(
 		case <-ctx.Done():
 			log.Println("Outbox publisher stopped")
 			return
+		case <-wake:
 		case <-ticker.C:
 		}
 	}

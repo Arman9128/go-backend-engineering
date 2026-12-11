@@ -6,7 +6,7 @@
 #
 #   loadtest/run.sh                 # every profile below
 #   PROFILES="1:1g 2:4g" loadtest/run.sh
-#   LOADTEST_ARGS="-steps 50,100 -logins ''" loadtest/run.sh
+#   LOADTEST_ARGS="-steps 50,100 -logins=" loadtest/run.sh
 #
 # A profile is CPUS:MEMORY. Results go to loadtest/results/.
 set -euo pipefail

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -134,24 +136,47 @@ func (p *Publisher) notify(ctx context.Context, eventID int64, eventType string,
 	return p.notifications.PublishNotification(ctx, p.channel, eventID, eventType, payload)
 }
 
+// DefaultBatchSize is how many events PublishBatch takes at most in one
+// transaction.
+const DefaultBatchSize = 100
+
+// pendingEvent is an outbox event locked for publication.
+type pendingEvent struct {
+	id        int64
+	eventType string
+	payload   []byte
+	attempts  int
+}
+
+// PublishNext publishes the oldest due event. It reports whether there was
+// one; a failed publication is recorded, rescheduled and returned as the
+// error.
 func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
+	processed, err := p.PublishBatch(ctx, 1)
+	return processed > 0, err
+}
+
+// PublishBatch publishes up to limit due events in one transaction, oldest
+// first, and returns how many it took. One commit for the whole batch is
+// what makes a busy outbox cheap: the load test saw one event per
+// transaction fall behind at 100% CPU. Each failed publication is recorded
+// and rescheduled on its own; the failures are returned joined.
+func (p *Publisher) PublishBatch(ctx context.Context, limit int) (int, error) {
+	if limit < 1 {
+		return 0, errors.New("publish outbox events: limit must be positive")
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("begin outbox transaction: %w", err)
+		return 0, fmt.Errorf("begin outbox transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	var (
-		eventID   int64
-		eventType string
-		payload   []byte
-		attempts  int
-	)
-
-	// Pick the oldest event that is due. An event waiting for a retry holds
-	// back the later events of the same aggregate, so each task's events
-	// are still delivered in order, while other aggregates keep flowing.
-	err = tx.QueryRowContext(ctx, `
+	// Pick the oldest events that are due. An event waiting for a retry
+	// holds back the later events of the same aggregate, and so does any
+	// earlier pending event: a batch takes at most one event per aggregate,
+	// so each task's events are still delivered in order while other
+	// aggregates keep flowing.
+	rows, err := tx.QueryContext(ctx, `
 		SELECT id, event_type, payload, attempts
 		FROM outbox_events AS e
 		WHERE e.published_at IS NULL
@@ -167,98 +192,104 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 		        AND earlier.failed_at IS NULL
 		  )
 		ORDER BY e.id
-		LIMIT 1
+		LIMIT $1
 		FOR UPDATE SKIP LOCKED
-	`).Scan(&eventID, &eventType, &payload, &attempts)
-
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	`, limit)
 	if err != nil {
-		return false, fmt.Errorf("select outbox event: %w", err)
+		return 0, fmt.Errorf("select outbox events: %w", err)
+	}
+	var events []pendingEvent
+	for rows.Next() {
+		var event pendingEvent
+		if err := rows.Scan(&event.id, &event.eventType, &event.payload, &event.attempts); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan outbox event: %w", err)
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("select outbox events: %w", err)
+	}
+	rows.Close()
+	if len(events) == 0 {
+		return 0, nil
 	}
 
-	var publishErr error
-
-	switch eventType {
-	case "task.created":
-		_, publishErr = p.redis.Publish(
-			ctx,
-			p.stream,
-			eventID,
-			eventType,
-			payload,
-		)
+	var (
+		published []string
+		failures  []error
+	)
+	for _, event := range events {
+		publishErr := p.publish(ctx, event)
 		if publishErr == nil {
-			publishErr = p.notify(ctx, eventID, eventType, payload)
+			published = append(published, strconv.FormatInt(event.id, 10))
+			continue
 		}
+		failure, err := p.recordFailure(ctx, tx, event, publishErr)
+		if err != nil {
+			return 0, err
+		}
+		failures = append(failures, failure)
+	}
+
+	if len(published) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+		UPDATE outbox_events
+		SET published_at = NOW(),
+		    last_error = NULL
+		WHERE id = ANY($1::bigint[])
+	`, "{"+strings.Join(published, ",")+"}"); err != nil {
+			return 0, fmt.Errorf("mark outbox events as published: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit outbox batch: %w", err)
+	}
+	return len(events), errors.Join(failures...)
+}
+
+// publish sends one event: new tasks to the worker stream and to the
+// browsers, every other change to the browsers only.
+func (p *Publisher) publish(ctx context.Context, event pendingEvent) error {
+	switch event.eventType {
+	case "task.created":
+		if _, err := p.redis.Publish(ctx, p.stream, event.id, event.eventType, event.payload); err != nil {
+			return err
+		}
+		return p.notify(ctx, event.id, event.eventType, event.payload)
 	case "task.moved", "task.updated", "task.deleted", "task.comments_changed",
 		"board.workflow_changed", "board.labels_changed", "board.updated", "board.deleted":
-		publishErr = p.notify(ctx, eventID, eventType, payload)
+		return p.notify(ctx, event.id, event.eventType, event.payload)
 	default:
-		publishErr = permanentError{fmt.Errorf("unsupported outbox event type %q", eventType)}
+		return permanentError{fmt.Errorf("unsupported outbox event type %q", event.eventType)}
 	}
+}
 
-	if publishErr != nil {
-		attempts++
-		var permanent permanentError
-		failed := errors.As(publishErr, &permanent) || attempts >= p.retry.MaxAttempts
-		retryDelay := p.retry.delay(attempts)
+// recordFailure reschedules a failed event, or gives up on it after the
+// last attempt or a permanent error. It returns the failure to report, or
+// an error when the failure could not be recorded.
+func (p *Publisher) recordFailure(ctx context.Context, tx *sql.Tx, event pendingEvent, publishErr error) (error, error) {
+	attempts := event.attempts + 1
+	var permanent permanentError
+	failed := errors.As(publishErr, &permanent) || attempts >= p.retry.MaxAttempts
+	retryDelay := p.retry.delay(attempts)
 
-		_, err = tx.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 			UPDATE outbox_events
 			SET attempts = $2,
 			    last_error = $3,
 			    next_attempt_at = NOW() + $4 * INTERVAL '1 millisecond',
 			    failed_at = CASE WHEN $5::boolean THEN NOW() END
 			WHERE id = $1
-		`, eventID, attempts, publishErr.Error(), retryDelay.Milliseconds(), failed)
-
-		if err != nil {
-			return false, fmt.Errorf(
-				"record outbox publish failure: %w",
-				err,
-			)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return false, fmt.Errorf(
-				"commit outbox publish failure: %w",
-				err,
-			)
-		}
-
-		if failed {
-			return true, fmt.Errorf(
-				"publish outbox event %d: giving up after %d attempt(s): %w",
-				eventID,
-				attempts,
-				publishErr,
-			)
-		}
-		return true, fmt.Errorf(
-			"publish outbox event %d: attempt %d failed, retrying in %s: %w",
-			eventID,
-			attempts,
-			retryDelay,
-			publishErr,
-		)
+		`, event.id, attempts, publishErr.Error(), retryDelay.Milliseconds(), failed); err != nil {
+		return nil, fmt.Errorf("record outbox publish failure: %w", err)
 	}
 
-	_, err = tx.ExecContext(ctx, `
-		UPDATE outbox_events
-		SET published_at = NOW(),
-		    last_error = NULL
-		WHERE id = $1
-	`, eventID)
-
-	if err != nil {
-		return false, fmt.Errorf("mark outbox event as published: %w", err)
+	if failed {
+		return fmt.Errorf("publish outbox event %d: giving up after %d attempt(s): %w",
+			event.id, attempts, publishErr), nil
 	}
-
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit published outbox event: %w", err)
-	}
-
-	return true, nil
+	return fmt.Errorf("publish outbox event %d: attempt %d failed, retrying in %s: %w",
+		event.id, attempts, retryDelay, publishErr), nil
 }
