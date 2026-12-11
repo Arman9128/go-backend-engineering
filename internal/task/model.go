@@ -65,7 +65,8 @@ func IsValidPriority(priority string) bool {
 const MaxBoardStatuses = 20
 
 // BoardStatus is one workflow column of a board. Exactly one status of a
-// board is initial: new tasks start there.
+// board is initial: new tasks start there. Exactly one is final: its tasks
+// are done, for project analytics and overdue marks.
 type BoardStatus struct {
 	ID        int64
 	BoardID   int64
@@ -73,6 +74,8 @@ type BoardStatus struct {
 	Color     string
 	Position  int
 	IsInitial bool
+	// IsFinal marks the one status whose tasks are done.
+	IsFinal   bool
 	TaskCount int
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -91,6 +94,7 @@ type StatusDraft struct {
 	Name      *string
 	Color     *string
 	IsInitial *bool
+	IsFinal   *bool
 }
 
 // StatusDeletion deletes a status; tasks still in it move to the end of

@@ -23,13 +23,13 @@ const maxStatusNameLength = 50
 var statusColorPattern = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 
 // normalizeStatusDraft trims and validates the fields that are set. With
-// complete, every field except IsInitial must be set.
+// complete, every field except IsInitial and IsFinal must be set.
 func normalizeStatusDraft(draft StatusDraft, complete bool) (StatusDraft, error) {
 	if complete && (draft.Name == nil || draft.Color == nil) {
 		return StatusDraft{}, fmt.Errorf("name and color are required: %w", ErrInvalidStatus)
 	}
 
-	normalized := StatusDraft{IsInitial: draft.IsInitial}
+	normalized := StatusDraft{IsInitial: draft.IsInitial, IsFinal: draft.IsFinal}
 	if draft.Name != nil {
 		name := strings.TrimSpace(*draft.Name)
 		if name == "" || utf8.RuneCountInString(name) > maxStatusNameLength {
@@ -48,6 +48,10 @@ func normalizeStatusDraft(draft StatusDraft, complete bool) (StatusDraft, error)
 		// A board always has an initial status; it changes only by making
 		// another status initial.
 		return StatusDraft{}, fmt.Errorf("make another status initial instead: %w", ErrWorkflowConflict)
+	}
+	if normalized.IsFinal != nil && !*normalized.IsFinal {
+		// Likewise a board always has a final status.
+		return StatusDraft{}, fmt.Errorf("make another status final instead: %w", ErrWorkflowConflict)
 	}
 	return normalized, nil
 }

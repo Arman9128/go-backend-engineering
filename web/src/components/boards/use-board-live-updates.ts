@@ -61,6 +61,8 @@ export type BoardStatus = TaskStatusRef & {
   board_id: number;
   position: number;
   is_initial: boolean;
+  // Exactly one column is final: its tasks are done and never overdue.
+  is_final: boolean;
   task_count: number;
 };
 

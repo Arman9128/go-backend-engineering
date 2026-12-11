@@ -42,6 +42,7 @@ type apiStatus struct {
 	Color     string `json:"color"`
 	Position  int    `json:"position"`
 	IsInitial bool   `json:"is_initial"`
+	IsFinal   bool   `json:"is_final"`
 	TaskCount int    `json:"task_count"`
 }
 
@@ -412,6 +413,31 @@ func TestWorkflowOperationsThroughAPI(t *testing.T) {
 			t.Errorf("deleted status is still listed")
 		}
 	}
+
+	// Done is final until another status takes the flag; the final status
+	// can neither be unset nor deleted.
+	finalStatuses := func() []int64 {
+		t.Helper()
+		var ids []int64
+		for _, status := range env.listStatuses(f.BoardID) {
+			if status.IsFinal {
+				ids = append(ids, status.ID)
+			}
+		}
+		return ids
+	}
+	if review.IsFinal || len(finalStatuses()) != 1 {
+		t.Errorf("final statuses = %v, new status final = %v; want one template final status", finalStatuses(), review.IsFinal)
+	}
+	otherPath := fmt.Sprintf("%s/%d", base, f.OtherStatus)
+	var final apiStatus
+	env.must(roleOwner, http.MethodPatch, otherPath, map[string]any{"is_final": true}, http.StatusOK, &final)
+	if got := finalStatuses(); !final.IsFinal || len(got) != 1 || got[0] != f.OtherStatus {
+		t.Errorf("final statuses = %v, want only %d", got, f.OtherStatus)
+	}
+	env.expectStatus(roleOwner, http.MethodPatch, otherPath, map[string]any{"is_final": false}, http.StatusConflict)
+	env.expectStatus(roleEditor, http.MethodPatch, fmt.Sprintf("%s/%d", base, review.ID), map[string]any{"is_final": true}, http.StatusForbidden)
+	env.expectStatus(roleOwner, http.MethodDelete, fmt.Sprintf("%s?target_status_id=%d", otherPath, review.ID), nil, http.StatusConflict)
 
 	// The initial status cannot be deleted, even with a target.
 	env.expectStatus(roleOwner, http.MethodDelete, fmt.Sprintf("%s/%d?target_status_id=%d", base, review.ID, f.OtherStatus), nil, http.StatusConflict)

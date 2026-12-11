@@ -150,8 +150,9 @@ func TestUserWorkflowEndToEnd(t *testing.T) {
 	})
 
 	// Alice moves it on; Bob sees it move. Bob comments; Alice sees it.
-	// (The board's last column, QA since she added it, counts as done.)
-	next := statuses.Items[1].ID
+	// It goes to QA, the last column since she added it; Done stays the
+	// final column, so the task is still open.
+	next := review.ID
 	alice.call(http.MethodPatch, fmt.Sprintf("/boards/%d/tasks/%d/move", board.ID, created.ID), map[string]any{
 		"status_id": next, "task_ids": []int64{created.ID},
 	}, http.StatusOK, nil)

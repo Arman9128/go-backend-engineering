@@ -18,7 +18,7 @@ var _ task.WorkflowStorage = (*PostgresStorage)(nil)
 const workflowChangedEvent = "board.workflow_changed"
 
 const boardStatusSelect = `
-	SELECT s.id, s.board_id, s.name, s.color, s.position, s.is_initial,
+	SELECT s.id, s.board_id, s.name, s.color, s.position, s.is_initial, s.is_final,
 	       (SELECT COUNT(*) FROM tasks AS t WHERE t.status_id = s.id),
 	       s.created_at, s.updated_at
 	FROM board_statuses AS s
@@ -33,6 +33,7 @@ func scanBoardStatus(row rowScanner) (task.BoardStatus, error) {
 		&status.Color,
 		&status.Position,
 		&status.IsInitial,
+		&status.IsFinal,
 		&status.TaskCount,
 		&status.CreatedAt,
 		&status.UpdatedAt,
@@ -105,17 +106,23 @@ func (s *PostgresStorage) CreateBoardStatusContext(
 
 		initial := draft.IsInitial != nil && *draft.IsInitial
 		if initial {
-			if err := clearInitialStatus(ctx, tx, boardID); err != nil {
+			if err := clearStatusFlag(ctx, tx, boardID, "is_initial"); err != nil {
+				return err
+			}
+		}
+		final := draft.IsFinal != nil && *draft.IsFinal
+		if final {
+			if err := clearStatusFlag(ctx, tx, boardID, "is_final"); err != nil {
 				return err
 			}
 		}
 
 		var id int64
 		err := tx.QueryRowContext(ctx, `
-			INSERT INTO board_statuses (board_id, name, color, position, is_initial)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO board_statuses (board_id, name, color, position, is_initial, is_final)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			RETURNING id
-		`, boardID, *draft.Name, *draft.Color, count, initial).Scan(&id)
+		`, boardID, *draft.Name, *draft.Color, count, initial, final).Scan(&id)
 		if err != nil {
 			return statusWriteError(boardID, err)
 		}
@@ -147,21 +154,27 @@ func (s *PostgresStorage) UpdateBoardStatusContext(
 		}
 
 		if draft.IsInitial != nil && *draft.IsInitial {
-			if err := clearInitialStatus(ctx, tx, boardID); err != nil {
+			if err := clearStatusFlag(ctx, tx, boardID, "is_initial"); err != nil {
+				return err
+			}
+		}
+		if draft.IsFinal != nil && *draft.IsFinal {
+			if err := clearStatusFlag(ctx, tx, boardID, "is_final"); err != nil {
 				return err
 			}
 		}
 
-		// A nil field keeps its value. IsInitial can only be set to true:
-		// the service rejects false.
+		// A nil field keeps its value. IsInitial and IsFinal can only be
+		// set to true: the service rejects false.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE board_statuses
 			SET name = COALESCE($3, name),
 			    color = COALESCE($4, color),
 			    is_initial = is_initial OR COALESCE($5, FALSE),
+			    is_final = is_final OR COALESCE($6, FALSE),
 			    updated_at = NOW()
 			WHERE id = $1 AND board_id = $2
-		`, statusID, boardID, draft.Name, draft.Color, draft.IsInitial); err != nil {
+		`, statusID, boardID, draft.Name, draft.Color, draft.IsInitial, draft.IsFinal); err != nil {
 			return statusWriteError(boardID, err)
 		}
 
@@ -239,6 +252,9 @@ func (s *PostgresStorage) DeleteBoardStatusContext(
 		}
 		if status.IsInitial {
 			return fmt.Errorf("delete the initial status; make another status initial first: %w", task.ErrWorkflowConflict)
+		}
+		if status.IsFinal {
+			return fmt.Errorf("delete the final status; make another status final first: %w", task.ErrWorkflowConflict)
 		}
 
 		if status.TaskCount > 0 {
@@ -365,12 +381,17 @@ func getBoardStatus(ctx context.Context, tx *sql.Tx, boardID, statusID int64) (t
 	return status, nil
 }
 
-func clearInitialStatus(ctx context.Context, tx *sql.Tx, boardID int64) error {
+// clearStatusFlag unsets is_initial or is_final on the board, before
+// another status takes it: a board has one status with each flag.
+func clearStatusFlag(ctx context.Context, tx *sql.Tx, boardID int64, flag string) error {
+	if flag != "is_initial" && flag != "is_final" {
+		return fmt.Errorf("clear status flag: unknown flag %q", flag)
+	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE board_statuses SET is_initial = FALSE, updated_at = NOW()
-		WHERE board_id = $1 AND is_initial
+		UPDATE board_statuses SET `+flag+` = FALSE, updated_at = NOW()
+		WHERE board_id = $1 AND `+flag+`
 	`, boardID); err != nil {
-		return fmt.Errorf("clear initial status of board %d: %w", boardID, err)
+		return fmt.Errorf("clear %s status of board %d: %w", flag, boardID, err)
 	}
 	return nil
 }

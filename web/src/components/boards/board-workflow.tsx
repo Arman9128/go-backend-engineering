@@ -18,7 +18,7 @@ type BoardWorkflowProps = {
 };
 
 type StatusPatch = Partial<
-  Pick<BoardStatus, "name" | "color" | "is_initial">
+  Pick<BoardStatus, "name" | "color" | "is_initial" | "is_final">
 >;
 
 async function readError(response: Response, fallback: string): Promise<string> {
@@ -201,7 +201,8 @@ export default function BoardWorkflow({
 
       <p className="board-workflow-hint">
         New tasks start in the <strong>initial</strong> column unless they are
-        created in another one.
+        created in another one. Tasks in the <strong>final</strong> column are
+        done: they are never overdue and count as done in project analytics.
       </p>
 
       {error && (
@@ -213,7 +214,8 @@ export default function BoardWorkflow({
       <ul className="board-members-list board-workflow-list">
         {ordered.map((status, index) => {
           const deleting = deletion?.id === status.id;
-          const canDelete = !status.is_initial && ordered.length > 1;
+          const canDelete =
+            !status.is_initial && !status.is_final && ordered.length > 1;
 
           return (
             <li key={status.id}>
@@ -265,6 +267,19 @@ export default function BoardWorkflow({
                   disabled={busy}
                 >
                   Make initial
+                </button>
+              )}
+
+              {status.is_final ? (
+                <span className="board-workflow-initial">Final</span>
+              ) : (
+                <button
+                  type="button"
+                  className="board-members-close"
+                  onClick={() => updateStatus(status, { is_final: true })}
+                  disabled={busy}
+                >
+                  Make final
                 </button>
               )}
 

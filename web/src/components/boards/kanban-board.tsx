@@ -476,10 +476,9 @@ export default function KanbanBoard({
       )}
 
       <div className="kanban-columns">
-        {columns.map((column, columnIndex) => {
-          // Without status categories, the last column counts as done: its
-          // tasks are never shown as overdue.
-          const doneColumn = columnIndex === columns.length - 1;
+        {columns.map((column) => {
+          // Tasks in the final column are done: never shown as overdue.
+          const doneColumn = column.is_final;
           const columnTasks = tasks
             .filter((task) => task.status_id === column.id)
             .filter((task) => !onlyMine || task.assignee?.id === currentUserId)
@@ -519,6 +518,7 @@ export default function KanbanBoard({
                   )}
                 </div>
                 {column.is_initial && <p>New tasks start here</p>}
+                {column.is_final && <p>Tasks here are done</p>}
               </header>
 
               <div className="kanban-column-body">

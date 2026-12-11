@@ -137,9 +137,9 @@ The following functionality has already been implemented in the repository.
 
 - Every board has its own workflow: the columns are rows in `board_statuses` (name, color, position, initial flag), not constants in the code.
 - A new board gets a software development workflow from a database trigger: **Pending** (initial) → **Assigned** → **In Development** → **Code Review** → **Testing** → **Returned** / **Done**. A manager creates tasks in Pending, assigns them, and they move through development, review and testing until they are returned or done. Migration 017 moved existing boards to this workflow too.
-- Workflow API (owner or administrator only): `GET /boards/{id}/statuses`, `POST /boards/{id}/statuses` (`{name, color, is_initial}`), `PATCH /boards/{id}/statuses/{statusId}`, `PUT /boards/{id}/statuses/order` (`{status_ids}`) and `DELETE /boards/{id}/statuses/{statusId}?target_status_id=N`. Members of any role may read the workflow.
-- New tasks start in the board's initial status. A board has exactly one initial status and at most 20 statuses; names are unique per board, ignoring case.
-- Deleting a status that holds tasks moves them to the chosen target status of the same board, after its existing tasks, and records a move in each task's activity. The initial status and the last status cannot be deleted.
+- Workflow API (owner or administrator only): `GET /boards/{id}/statuses`, `POST /boards/{id}/statuses` (`{name, color, is_initial, is_final}`), `PATCH /boards/{id}/statuses/{statusId}`, `PUT /boards/{id}/statuses/order` (`{status_ids}`) and `DELETE /boards/{id}/statuses/{statusId}?target_status_id=N`. Members of any role may read the workflow.
+- New tasks start in the board's initial status. Tasks in the board's final status are done: project analytics count them as done and they are never shown as overdue. A board has exactly one initial and one final status (the flags move by setting them on another status, never by clearing them) and at most 20 statuses; names are unique per board, ignoring case.
+- Deleting a status that holds tasks moves them to the chosen target status of the same board, after its existing tasks, and records a move in each task's activity. The initial status, the final status and the last remaining status cannot be deleted.
 - A task may move to any status of its own board.
 - Workflow editor on the Kanban page for the board owner: add, rename, recolor, reorder, choose the initial column, and delete a column after choosing where its tasks go.
 
@@ -565,8 +565,8 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 
 Migration 014 replaces the fixed task statuses (`pending`, `processing`, `completed`, `failed`, `rejected`) with per-board workflows.
 
-- **Statuses are data.** `board_statuses` holds each board's columns. `tasks.status_id` references a status through a composite foreign key on `(board_id, status_id)`, so a task can never sit in another board's column. Unique indexes allow one initial status per board and one status per name (ignoring case).
-- **No categories.** Migration 014 also gave each status a category (`todo`, `in_progress`, `done`); migration 015 removed it. A task's state is the column it is in, so the dashboard summarizes priorities instead.
+- **Statuses are data.** `board_statuses` holds each board's columns. `tasks.status_id` references a status through a composite foreign key on `(board_id, status_id)`, so a task can never sit in another board's column. Unique indexes allow one initial status and one final status per board and one status per name (ignoring case).
+- **No categories.** Migration 014 also gave each status a category (`todo`, `in_progress`, `done`); migration 015 removed it. A task's state is the column it is in, so the dashboard summarizes priorities instead. The only exception is the final flag (migration 025): one column per board means done.
 - **Template workflow.** An `AFTER INSERT` trigger on `boards` creates the default columns — since migration 016 Pending, Assigned, In Development, Code Review, Testing, Returned and Done — so every code path that creates a board, registration included, gets the same columns. Existing boards were migrated to their old five statuses, with tasks keeping their status by name.
 - **The worker no longer changes statuses.** A status now belongs to people working on the board, so background processing only sets `tasks.processed_at`, once.
 - **Locking.** Workflow changes lock the board row, as task moves do, so deleting a column cannot race a move into it.
@@ -610,7 +610,9 @@ Migration 021 replaces the free-form `tasks.tags` array with board labels: `boar
 
 ### Due dates
 
-Migration 019 adds `tasks.due_date DATE` with a partial index on `(board_id, due_date)`. A due date is a calendar day, not an instant: the browser compares it with today's date in its own time zone. With no status categories, the board's last column counts as done, and its tasks are never shown as overdue.
+Migration 025 adds `board_statuses.is_final`. Analytics and the overdue marks used to treat each board's last column as done, so adding a column after Done or reordering columns silently changed what counted as done. The migration makes every board's current last column final, so nothing changes on upgrade, and new boards get Done as final. A partial unique index allows one final status per board.
+
+Migration 019 adds `tasks.due_date DATE` with a partial index on `(board_id, due_date)`. A due date is a calendar day, not an instant: the browser compares it with today's date in its own time zone. Tasks in the board's final column are done and never shown as overdue.
 
 ### Comments
 
@@ -626,7 +628,7 @@ Migration 022 creates `projects` (name unique per owner regardless of case, desc
 
 - **Permissions.** Any user creates projects. The owner or an admin edits and deletes a project and moves the owner's boards in and out of it; a board belongs to at most one project.
 - **Visibility.** A project is visible to its owner, admins and members of any of its boards. Each viewer sees, counts and analyses only the boards they can open; anyone else gets `404`.
-- **Analytics.** Computed in one read-only `REPEATABLE READ` transaction, so all figures come from the same snapshot. A task is done in its board's last column. Overdue and due-soon tasks are open tasks, compared with the database's `CURRENT_DATE`; weeks start on Monday.
+- **Analytics.** Computed in one read-only `REPEATABLE READ` transaction, so all figures come from the same snapshot. A task is done in its board's final column. Overdue and due-soon tasks are open tasks, compared with the database's `CURRENT_DATE`; weeks start on Monday.
 
 ## Progress Tracking
 

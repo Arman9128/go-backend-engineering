@@ -25,10 +25,11 @@ type statusRequest struct {
 	Name      *string `json:"name"`
 	Color     *string `json:"color"`
 	IsInitial *bool   `json:"is_initial"`
+	IsFinal   *bool   `json:"is_final"`
 }
 
 func (r statusRequest) draft() task.StatusDraft {
-	return task.StatusDraft{Name: r.Name, Color: r.Color, IsInitial: r.IsInitial}
+	return task.StatusDraft{Name: r.Name, Color: r.Color, IsInitial: r.IsInitial, IsFinal: r.IsFinal}
 }
 
 type reorderStatusesRequest struct {
@@ -42,6 +43,7 @@ type boardStatusResponse struct {
 	Color     string    `json:"color"`
 	Position  int       `json:"position"`
 	IsInitial bool      `json:"is_initial"`
+	IsFinal   bool      `json:"is_final"`
 	TaskCount int       `json:"task_count"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -59,6 +61,7 @@ func newBoardStatusResponse(status task.BoardStatus) boardStatusResponse {
 		Color:     status.Color,
 		Position:  status.Position,
 		IsInitial: status.IsInitial,
+		IsFinal:   status.IsFinal,
 		TaskCount: status.TaskCount,
 		CreatedAt: status.CreatedAt,
 		UpdatedAt: status.UpdatedAt,

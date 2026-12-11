@@ -64,6 +64,13 @@ func TestWorkflowServiceNormalizesDrafts(t *testing.T) {
 	if storage.draft.Name != nil || *storage.draft.Color != "#123456" {
 		t.Errorf("partial update draft = %+v, want only the color", storage.draft)
 	}
+
+	if _, err := service.UpdateBoardStatus(context.Background(), actor, 1, 2, StatusDraft{IsFinal: ptr(true)}); err != nil {
+		t.Fatalf("make status final: %v", err)
+	}
+	if storage.draft.IsFinal == nil || !*storage.draft.IsFinal || storage.draft.Name != nil || storage.draft.IsInitial != nil {
+		t.Errorf("final update draft = %+v, want only IsFinal", storage.draft)
+	}
 }
 
 func TestWorkflowServiceValidatesBeforeStorage(t *testing.T) {
@@ -102,6 +109,10 @@ func TestWorkflowServiceValidatesBeforeStorage(t *testing.T) {
 		}, ErrInvalidStatus},
 		{"unset initial", func(s *Service) error {
 			_, err := s.UpdateBoardStatus(ctx, actor, 1, 2, StatusDraft{IsInitial: ptr(false)})
+			return err
+		}, ErrWorkflowConflict},
+		{"unset final", func(s *Service) error {
+			_, err := s.UpdateBoardStatus(ctx, actor, 1, 2, StatusDraft{IsFinal: ptr(false)})
 			return err
 		}, ErrWorkflowConflict},
 		{"empty update", func(s *Service) error {

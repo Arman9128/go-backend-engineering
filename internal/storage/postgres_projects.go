@@ -252,22 +252,17 @@ func (s *PostgresStorage) SetBoardProjectContext(
 }
 
 // projectTasks selects the visible tasks of project $3 with their board and
-// whether they are done: in their board's last column.
+// whether they are done: in their board's final status.
 const projectTasks = `
 	WITH visible_boards AS (
 		SELECT b.id, b.name FROM boards AS b
 		WHERE b.project_id = $3 AND ` + boardVisible + `
-	), last_status AS (
-		SELECT DISTINCT ON (s.board_id) s.board_id, s.id
-		FROM board_statuses AS s
-		JOIN visible_boards AS vb ON vb.id = s.board_id
-		ORDER BY s.board_id, s.position DESC, s.id DESC
 	), project_tasks AS (
 		SELECT t.id, t.board_id, t.priority, t.assignee_id, t.due_date, t.created_at,
-		       t.status_id = ls.id AS done
+		       s.is_final AS done
 		FROM tasks AS t
 		JOIN visible_boards AS vb ON vb.id = t.board_id
-		JOIN last_status AS ls ON ls.board_id = t.board_id
+		JOIN board_statuses AS s ON s.id = t.status_id
 	)
 `
 

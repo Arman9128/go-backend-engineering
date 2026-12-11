@@ -25,7 +25,7 @@ function formatWeek(weekStart: string) {
 
 /**
  * ProjectAnalyticsView summarises the tasks on the project's boards that the
- * viewer can open. A task is done in its board's last column; overdue and due
+ * viewer can open. A task is done in its board's final column; overdue and due
  * soon count open tasks only.
  */
 export default function ProjectAnalyticsView({ analytics }: { analytics: ProjectAnalytics }) {

@@ -111,6 +111,9 @@ func TestPostgresStorageProjectAnalytics(t *testing.T) {
 	}
 	statuses := b.statuses(b.board.ID)
 	last := statuses[len(statuses)-1]
+	if !last.IsFinal {
+		t.Fatalf("last template status %q is not final", last.Name)
+	}
 
 	yesterday := time.Now().UTC().AddDate(0, 0, -2)
 	soon := time.Now().UTC().AddDate(0, 0, 3)
@@ -154,6 +157,27 @@ func TestPostgresStorageProjectAnalytics(t *testing.T) {
 	if len(analytics.CreatedByWeek) != 8 || analytics.CreatedByWeek[7].Count != 4 ||
 		analytics.CreatedByWeek[7].WeekStart.Weekday() != time.Monday {
 		t.Errorf("created by week = %+v", analytics.CreatedByWeek)
+	}
+
+	// Done is decided by the final flag, not by column order: a column
+	// added after the final one changes nothing, and moving the flag moves
+	// the done count with it.
+	if _, err := b.storage.CreateBoardStatusContext(b.ctx, owner, b.board.ID, task.StatusDraft{
+		Name: strPtr("Archive"), Color: strPtr("#777777"),
+	}); err != nil {
+		t.Fatalf("add column after the final one: %v", err)
+	}
+	if analytics, err := b.storage.ProjectAnalyticsContext(b.ctx, owner, project.ID); err != nil || analytics.DoneCount != 1 || analytics.OverdueCount != 1 {
+		t.Errorf("after adding a column: analytics = %+v, err = %v; want 1 done, 1 overdue", analytics, err)
+	}
+	first := statuses[0]
+	if _, err := b.storage.UpdateBoardStatusContext(b.ctx, owner, b.board.ID, first.ID, task.StatusDraft{IsFinal: boolPtr(true)}); err != nil {
+		t.Fatalf("make the first column final: %v", err)
+	}
+	if analytics, err := b.storage.ProjectAnalyticsContext(b.ctx, owner, project.ID); err != nil || analytics.DoneCount != 3 || analytics.OverdueCount != 1 {
+		// The three open tasks are now done; the formerly done one is open
+		// again and overdue.
+		t.Errorf("after moving the final flag: analytics = %+v, err = %v; want 3 done, 1 overdue", analytics, err)
 	}
 
 	if _, err := b.storage.ProjectAnalyticsContext(b.ctx, task.Actor{ID: b.stranger}, project.ID); !errors.Is(err, task.ErrProjectNotFound) {

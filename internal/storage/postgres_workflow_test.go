@@ -243,7 +243,11 @@ func TestPostgresStorageWorkflowDeleteMovesTasks(t *testing.T) {
 		t.Errorf("activity after deletion = %+v", latest)
 	}
 
-	// An empty status needs no target; the last status cannot go.
+	// The final status goes only after the flag moves elsewhere. An empty
+	// status needs no target; the last status cannot go.
+	if _, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, todo, task.StatusDraft{IsFinal: boolPtr(true)}); err != nil {
+		t.Fatalf("make the first status final: %v", err)
+	}
 	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{
 		BoardID: board.ID, StatusID: done, TargetStatusID: todo,
 	}); err != nil {
@@ -251,5 +255,78 @@ func TestPostgresStorageWorkflowDeleteMovesTasks(t *testing.T) {
 	}
 	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{BoardID: board.ID, StatusID: todo}); !errors.Is(err, task.ErrWorkflowConflict) {
 		t.Errorf("deleting the last status error = %v, want ErrWorkflowConflict", err)
+	}
+}
+
+func TestPostgresStorageWorkflowFinalStatus(t *testing.T) {
+	f := newStorageFixture(t)
+	ownerID := f.createUser("final-owner")
+	owner := task.Actor{ID: ownerID}
+	board := f.createBoard(ownerID, "Final board")
+
+	finals := func() []int64 {
+		t.Helper()
+		var ids []int64
+		for _, status := range f.statuses(board.ID) {
+			if status.IsFinal {
+				ids = append(ids, status.ID)
+			}
+		}
+		return ids
+	}
+	template := f.statuses(board.ID)
+	done := template[len(template)-1]
+	if got := finals(); len(got) != 1 || got[0] != done.ID || done.Name != "Done" {
+		t.Fatalf("final statuses of a new board = %v, want only Done (%d)", got, done.ID)
+	}
+
+	// A column added after Done is not final on its own.
+	archive, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
+		Name: strPtr("Archive"), Color: strPtr("#777777"),
+	})
+	if err != nil {
+		t.Fatalf("create status: %v", err)
+	}
+	if archive.IsFinal {
+		t.Errorf("created status = %+v, want not final", archive)
+	}
+	if got := finals(); len(got) != 1 || got[0] != done.ID {
+		t.Errorf("final statuses after adding a column = %v, want %d", got, done.ID)
+	}
+
+	// Making a status final moves the flag from the previous one.
+	moved, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, archive.ID, task.StatusDraft{IsFinal: boolPtr(true)})
+	if err != nil {
+		t.Fatalf("make status final: %v", err)
+	}
+	if !moved.IsFinal {
+		t.Errorf("updated status = %+v, want final", moved)
+	}
+	if got := finals(); len(got) != 1 || got[0] != archive.ID {
+		t.Errorf("final statuses = %v, want only %d", got, archive.ID)
+	}
+
+	// A new status can be created final, taking the flag too.
+	shipped, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
+		Name: strPtr("Shipped"), Color: strPtr("#00aa55"), IsFinal: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("create final status: %v", err)
+	}
+	if got := finals(); len(got) != 1 || got[0] != shipped.ID {
+		t.Errorf("final statuses = %v, want only %d", got, shipped.ID)
+	}
+
+	// The final status cannot be deleted; the former one can.
+	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{BoardID: board.ID, StatusID: shipped.ID}); !errors.Is(err, task.ErrWorkflowConflict) {
+		t.Errorf("deleting the final status error = %v, want ErrWorkflowConflict", err)
+	}
+	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{BoardID: board.ID, StatusID: archive.ID}); err != nil {
+		t.Errorf("delete former final status: %v", err)
+	}
+
+	// The database itself refuses a second final status.
+	if _, err := f.db.ExecContext(f.ctx, `UPDATE board_statuses SET is_final = TRUE WHERE id = $1`, done.ID); err == nil {
+		t.Error("second final status was stored, want unique violation")
 	}
 }

@@ -65,12 +65,18 @@ func (f *storageFixture) threeColumnBoard(userID uuid.UUID, name string) task.Bo
 }
 
 // trimTemplateWorkflow deletes all but the first three statuses of an
-// empty board.
+// empty board and makes the third one final, so the board keeps exactly
+// one final status.
 func trimTemplateWorkflow(t *testing.T, ctx context.Context, db *sql.DB, boardID int64) {
 	t.Helper()
 
 	if _, err := db.ExecContext(ctx, `
 		DELETE FROM board_statuses WHERE board_id = $1 AND position >= 3
+	`, boardID); err != nil {
+		t.Fatalf("trim workflow of board %d: %v", boardID, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE board_statuses SET is_final = TRUE WHERE board_id = $1 AND position = 2
 	`, boardID); err != nil {
 		t.Fatalf("trim workflow of board %d: %v", boardID, err)
 	}
