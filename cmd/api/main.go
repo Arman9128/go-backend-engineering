@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,19 +38,46 @@ const (
 	taskWorkerGroup = "task-workers"
 )
 
+// runOptions holds what run takes from its caller rather than from the
+// configuration. The end-to-end test uses it to run the whole application
+// beside a development API on the same Redis server.
+type runOptions struct {
+	// listener accepts the HTTP connections; nil listens on cfg.HTTPAddr.
+	listener            net.Listener
+	eventStream         string
+	workerGroup         string
+	notificationChannel string
+	// rateLimitStore counts authentication attempts; nil uses Redis.
+	rateLimitStore httpapi.RateLimitStore
+}
+
+func defaultRunOptions() runOptions {
+	return runOptions{
+		eventStream:         taskEventStream,
+		workerGroup:         taskWorkerGroup,
+		notificationChannel: outbox.NotificationChannel,
+	}
+}
+
 func main() {
-	if err := run(); err != nil {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Application error: load config:", err)
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = run(ctx, cfg, defaultRunOptions())
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "Application error:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-
+// run starts the API, the outbox publisher, the workers and the background
+// jobs, and shuts them down when ctx is done.
+func run(ctx context.Context, cfg *config.Config, opts runOptions) error {
 	db, err := database.NewPostgresDB(cfg)
 	if err != nil {
 		return fmt.Errorf("connect to database: %w", err)
@@ -69,7 +97,7 @@ func run() error {
 
 	log.Println("Redis connection established")
 
-	statusPubSub, err := redisClient.SubscribeNotifications(context.Background(), outbox.NotificationChannel)
+	statusPubSub, err := redisClient.SubscribeNotifications(context.Background(), opts.notificationChannel)
 	if err != nil {
 		return fmt.Errorf("subscribe to task status notifications: %w", err)
 	}
@@ -92,16 +120,20 @@ func run() error {
 	statusHub.SetMembershipResolver(taskStorage.BoardMemberIDs)
 	handler.SetWebSocketHub(statusHub)
 	handler.SetJobMonitor(monitoring.NewMonitor(db, redisClient, monitoring.Config{
-		Stream:           taskEventStream,
-		Group:            taskWorkerGroup,
-		DeadLetterStream: taskEventStream + ":dead",
+		Stream:           opts.eventStream,
+		Group:            opts.workerGroup,
+		DeadLetterStream: opts.eventStream + ":dead",
 		WorkerCount:      cfg.WorkerCount,
 	}))
 
 	identityRepository := identitypostgres.NewRepository(db)
 	identityService := identity.NewService(identityRepository)
 	identityHandler := httpapi.NewIdentityHandler(identityService, cfg.CookieSecure)
-	identityHandler.SetRateLimitStore(redisClient)
+	if opts.rateLimitStore != nil {
+		identityHandler.SetRateLimitStore(opts.rateLimitStore)
+	} else {
+		identityHandler.SetRateLimitStore(redisClient)
+	}
 
 	trustedProxies, err := httpapi.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
@@ -121,12 +153,12 @@ func run() error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	signalCtx, stop := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-	)
-	defer stop()
+	listener := opts.listener
+	if listener == nil {
+		if listener, err = net.Listen("tcp", cfg.HTTPAddr); err != nil {
+			return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
+		}
+	}
 
 	publisherCtx, cancelPublisher := context.WithCancel(context.Background())
 	defer cancelPublisher()
@@ -137,13 +169,16 @@ func run() error {
 	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
 	defer cancelCleanup()
 
-	publisher := outbox.NewPublisher(db, redisClient, taskEventStream)
+	publisher := outbox.NewPublisher(db, redisClient, opts.eventStream)
+	if err := publisher.SetNotificationChannel(opts.notificationChannel); err != nil {
+		return fmt.Errorf("configure outbox publisher: %w", err)
+	}
 	taskProcessor := worker.NewTaskProcessor(taskService)
 	taskPool := worker.NewPool(
 		redisClient,
 		taskProcessor,
-		taskEventStream,
-		taskWorkerGroup,
+		opts.eventStream,
+		opts.workerGroup,
 		"worker",
 		cfg.WorkerCount,
 	)
@@ -181,8 +216,8 @@ func run() error {
 	}()
 
 	go func() {
-		log.Printf("HTTP server listening on %s", cfg.HTTPAddr)
-		serverErrors <- server.ListenAndServe()
+		log.Printf("HTTP server listening on %s", listener.Addr())
+		serverErrors <- server.Serve(listener)
 	}()
 
 	var (
@@ -207,7 +242,7 @@ func run() error {
 		runErr = fmt.Errorf("worker pool stopped unexpectedly: %w", workerErr)
 		log.Printf("%v", runErr)
 
-	case <-signalCtx.Done():
+	case <-ctx.Done():
 		log.Println("Shutdown signal received")
 	}
 

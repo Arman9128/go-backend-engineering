@@ -405,7 +405,7 @@ Status: IN PROGRESS
 - [x] Test WebSocket event delivery (`internal/httpapi/realtime_integration_test.go`: request → outbox → Redis Pub/Sub → hub → browsers, for every task and board event).
 - [x] Test multi-user synchronization (owner, editor, viewer, outsider and administrator connected at once: members receive the board's events in order, a member who leaves stops receiving them, others never do).
 - [x] Test authorization boundaries (`internal/httpapi/authorization_integration_test.go`: every role against every board, task, project and admin route).
-- [ ] Add end-to-end tests for complete user workflows.
+- [x] Add end-to-end tests for complete user workflows (`cmd/api/main_e2e_test.go`: the whole application, as `main` runs it, on a database of its own; sign up, sign in, set up a board, invite a second user by email, accept, work on a task together with live updates, worker processing, comments, activity, project analytics, sign out, graceful shutdown).
 - [ ] Run race detection and static analysis.
 - [x] Validate database consistency under failure scenarios (`internal/httpapi/failure_integration_test.go`: every change fails at commit, at its outbox write and by a client that gives up mid-transaction, and leaves no trace; `internal/outbox/publisher_failure_integration_test.go`: events survive a Redis outage and a crash between Redis and PostgreSQL, delivered at least once).
 
