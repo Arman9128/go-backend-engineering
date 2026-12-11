@@ -407,7 +407,7 @@ Status: IN PROGRESS
 - [x] Test authorization boundaries (`internal/httpapi/authorization_integration_test.go`: every role against every board, task, project and admin route).
 - [ ] Add end-to-end tests for complete user workflows.
 - [ ] Run race detection and static analysis.
-- [ ] Validate database consistency under failure scenarios.
+- [x] Validate database consistency under failure scenarios (`internal/httpapi/failure_integration_test.go`: every change fails at commit, at its outbox write and by a client that gives up mid-transaction, and leaves no trace; `internal/outbox/publisher_failure_integration_test.go`: events survive a Redis outage and a crash between Redis and PostgreSQL, delivered at least once).
 
 ## Future Engineering Roadmap
 

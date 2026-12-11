@@ -1193,7 +1193,7 @@ func (s *PostgresStorage) reorderBoardTasks(
 		}
 
 		if !sameTaskIDSet(columnIDs, taskIDs) {
-			return fmt.Errorf("reorder board tasks: task list does not match column contents")
+			return fmt.Errorf("reorder board tasks: task list does not match column contents: %w", task.ErrInvalidMove)
 		}
 
 		return setColumnOrder(ctx, tx, statusID, taskIDs)

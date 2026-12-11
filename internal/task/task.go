@@ -509,24 +509,24 @@ func (s *Service) ListAnyBoardTasks(
 
 func validateTaskOrder(boardID, statusID int64, taskIDs []int64) error {
 	if boardID <= 0 {
-		return fmt.Errorf("reorder board tasks: invalid board ID")
+		return fmt.Errorf("reorder board tasks: invalid board ID: %w", ErrInvalidMove)
 	}
 
 	if statusID <= 0 {
-		return fmt.Errorf("reorder board tasks: invalid status ID %d", statusID)
+		return fmt.Errorf("reorder board tasks: invalid status ID %d: %w", statusID, ErrInvalidMove)
 	}
 
 	if len(taskIDs) > MaxTaskListLimit {
-		return fmt.Errorf("reorder board tasks: too many task IDs")
+		return fmt.Errorf("reorder board tasks: too many task IDs: %w", ErrInvalidMove)
 	}
 
 	seen := make(map[int64]struct{}, len(taskIDs))
 	for _, id := range taskIDs {
 		if id <= 0 {
-			return fmt.Errorf("reorder board tasks: invalid task ID")
+			return fmt.Errorf("reorder board tasks: invalid task ID: %w", ErrInvalidMove)
 		}
 		if _, exists := seen[id]; exists {
-			return fmt.Errorf("reorder board tasks: duplicate task ID %d", id)
+			return fmt.Errorf("reorder board tasks: duplicate task ID %d: %w", id, ErrInvalidMove)
 		}
 		seen[id] = struct{}{}
 	}

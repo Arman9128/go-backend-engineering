@@ -619,7 +619,12 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "status not found on this board"})
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task order"})
+		if errors.Is(err, task.ErrInvalidMove) {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task order"})
+			return
+		}
+		// A database failure is not the client's mistake.
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to reorder tasks"})
 		return
 	}
 

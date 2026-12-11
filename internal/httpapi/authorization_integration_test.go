@@ -51,6 +51,7 @@ type authzEnv struct {
 	server   *httptest.Server
 	db       *sql.DB
 	hub      *httpapi.WebSocketHub
+	inFlight *atomic.Int64
 	sessions map[string]string // role -> session token
 	userIDs  map[string]string // role -> user ID
 	emails   map[string]string
@@ -149,11 +150,18 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", identityHandler.Routes())
 	mux.Handle("/", handler.ProtectedRoutes(identityHandler))
-	server := httptest.NewServer(mux)
+	// inFlight counts the requests the server is still handling, also
+	// after their client gave up.
+	inFlight := new(atomic.Int64)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inFlight.Add(1)
+		defer inFlight.Add(-1)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 
 	env := &authzEnv{
-		t: t, server: server, db: db, hub: hub,
+		t: t, server: server, db: db, hub: hub, inFlight: inFlight,
 		sessions: map[string]string{}, userIDs: map[string]string{}, emails: map[string]string{},
 	}
 	for _, role := range authzRoles[:5] {
@@ -185,6 +193,11 @@ func (e *authzEnv) do(role, method, path string, body any) (int, []byte) {
 // try is do for other goroutines than the test's: it returns errors
 // instead of failing the test.
 func (e *authzEnv) try(role, method, path string, body any) (int, []byte, error) {
+	return e.tryContext(context.Background(), role, method, path, body)
+}
+
+// tryContext is try with a context that can give up on the request.
+func (e *authzEnv) tryContext(ctx context.Context, role, method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -193,7 +206,7 @@ func (e *authzEnv) try(role, method, path string, body any) (int, []byte, error)
 		}
 		reader = bytes.NewReader(payload)
 	}
-	request, err := http.NewRequest(method, e.server.URL+path, reader)
+	request, err := http.NewRequestWithContext(ctx, method, e.server.URL+path, reader)
 	if err != nil {
 		return 0, nil, err
 	}
