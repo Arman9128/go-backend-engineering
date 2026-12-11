@@ -23,3 +23,6 @@ Thumbs.db
 # Build artifacts
 /bin/
 /hello
+
+# Load test output (machine-specific)
+loadtest/results/

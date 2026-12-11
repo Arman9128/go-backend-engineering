@@ -250,6 +250,36 @@ POSTGRES_INTEGRATION=1 REDIS_INTEGRATION=1 go test -race -count=1 ./cmd/... ./in
 
 Without the two variables only the unit tests run.
 
+### Load Testing
+
+`loadtest/run.sh` measures how many concurrent users one server runs. Each VPS size is one Docker container (`loadtest/vps`) in which PostgreSQL 18, Redis and the API share one CPU and memory limit, as on a small server. `cmd/loadtest` drives it from outside:
+
+- **Active users.** Teams of 10 users share a board. Each user keeps a WebSocket open, keeps its copy of the columns current from the events like the board page, and every 5 seconds on average opens the board (55%), moves a task (30%), or creates or deletes one (15%). Users are added step by step; a step passes while HTTP p95 ≤ 500 ms, WebSocket delivery p95 ≤ 2 s (from the move request to a teammate's event) and failures ≤ 1%. `409` conflicts from teammates moving the same column are expected and not failures.
+- **Sign-ins.** More and more users sign in at once with their passwords (Argon2id, 64 MiB per hash), each from its own address behind a trusted proxy.
+
+```bash
+loadtest/run.sh                              # 1:1g 1:2g 2:2g 2:4g 4:4g
+PROFILES="2:4g" loadtest/run.sh              # one size
+LOADTEST_ARGS="-think 30s" loadtest/run.sh   # calmer users
+```
+
+Results on a 12-thread desktop under WSL 2 (December 2026; a cloud vCPU is often slower):
+
+| VPS | Active users | Fails at | Sign-ins/s | Sign-ins at once before running out of memory |
+|---|---:|---|---:|---|
+| 1 vCPU, 1 GB | 200 | 300 | ~7 | 4 (8 get the server killed) |
+| 1 vCPU, 2 GB | 300 | 400 | ~6 | 16 (32 get it killed) |
+| 2 vCPU, 2 GB | 600 | 800 | ~13 | 16 (32 get it killed) |
+| 2 vCPU, 4 GB | 600 | 800 | ~13 | 32, using 2 GB |
+| 4 vCPU, 4 GB | 1200 | 1600 | ~22 | 32, using 3.3 GB |
+
+What the runs show:
+
+- **CPU decides capacity: about 300 active users per vCPU.** Below the limit, HTTP p50 is 5–7 ms and p95 under 20 ms at any size, and the steady load needs 200–470 MB; extra memory adds nothing.
+- **Past the limit the server falls off a cliff, not a slope.** At 100% CPU the outbox falls behind: WebSocket delivery goes from under 1 s to 10–28 s, boards go stale, stale moves get `409`, and the reloads add more load.
+- **Real-time delivery takes ~450 ms even when idle**, because the outbox publisher polls every 500 ms when it has nothing to send.
+- **Sign-ins are the weakest point.** Each takes ~75 ms of CPU, so one vCPU signs in about 6–7 people a second; a crowd of 1000 waits more than two minutes on 1 vCPU. Every hash at once holds 64 MiB: a crowd of sign-ins on 1–2 GB gets the container killed for memory (Docker reports `OOMKilled`, exit 137), taking every user down.
+
 ### Monitoring and Observability
 
 - Prometheus for metrics collection.
@@ -461,7 +491,7 @@ After the main product functionality is implemented and validated, development w
 - Index analysis.
 - Profiling with Go tools.
 - CPU and memory benchmarks.
-- Load testing.
+- Load testing (first round done: see Load Testing).
 - Worker throughput analysis.
 - Redis performance analysis.
 - API latency optimization.
