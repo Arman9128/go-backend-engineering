@@ -112,7 +112,7 @@ func (s *Service) AcceptInvitation(ctx context.Context, token, name, password st
 		return AuthResult{}, Invitation{}, fmt.Errorf("%w: %v", ErrInvalidRegistration, err)
 	}
 
-	passwordHash, err := HashPassword(password)
+	passwordHash, err := s.hashPassword(ctx, password)
 	if err != nil {
 		return AuthResult{}, Invitation{}, fmt.Errorf("hash invitation password: %w", err)
 	}

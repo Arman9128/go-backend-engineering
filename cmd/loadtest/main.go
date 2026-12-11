@@ -45,6 +45,7 @@ type options struct {
 	maxErrors float64
 
 	loginLevels   []int
+	seedUsers     int
 	loginDuration time.Duration
 	jsonOut       string
 }
@@ -76,7 +77,8 @@ func parseFlags() options {
 	flag.DurationVar(&o.maxP95, "max-p95", 500*time.Millisecond, "highest passing p95 of HTTP requests")
 	flag.DurationVar(&o.maxWSP95, "max-ws-p95", 2*time.Second, "highest passing p95 of WebSocket delivery")
 	flag.Float64Var(&o.maxErrors, "max-errors", 0.01, "highest passing share of failed requests")
-	flag.StringVar(&logins, "logins", "1,2,4,8,16,32", "concurrent sign-ins per login step; empty skips the phase")
+	flag.StringVar(&logins, "logins", "1,2,4,8,16,32,64,128", "concurrent sign-ins per login step; empty skips the phase")
+	flag.IntVar(&o.seedUsers, "seed", 5000, "users to seed at least; sign-ins take each account in turn, under its per-account limit")
 	flag.DurationVar(&o.loginDuration, "login-duration", 15*time.Second, "duration of a login step")
 	flag.StringVar(&o.jsonOut, "json", "", "file for the results as JSON")
 	flag.Parse()
@@ -126,7 +128,7 @@ func run(ctx context.Context, opts options) error {
 	}
 	defer db.Close()
 
-	maxUsers := opts.steps[len(opts.steps)-1]
+	maxUsers := max(opts.steps[len(opts.steps)-1], opts.seedUsers)
 	log.Printf("seeding %d users in teams of %d", maxUsers, opts.teamSize)
 	world, err := seed(ctx, db, maxUsers, opts.teamSize)
 	if err != nil {

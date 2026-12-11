@@ -29,6 +29,7 @@ var (
 type Service struct {
 	repository Repository
 	now        func() time.Time
+	hasher     *passwordHasher
 }
 
 func NewService(repository Repository) *Service {
@@ -41,6 +42,7 @@ func NewService(repository Repository) *Service {
 	return &Service{
 		repository: repository,
 		now:        time.Now,
+		hasher:     newPasswordHasher(0, defaultHashWait),
 	}
 }
 
@@ -57,7 +59,7 @@ func (s *Service) Register(
 		return AuthResult{}, fmt.Errorf("%w: %v", ErrInvalidRegistration, err)
 	}
 
-	passwordHash, err := HashPassword(password)
+	passwordHash, err := s.hashPassword(ctx, password)
 	if err != nil {
 		return AuthResult{}, fmt.Errorf("hash registration password: %w", err)
 	}
@@ -111,7 +113,7 @@ func (s *Service) Login(
 				)
 			}
 
-			if _, verifyErr := VerifyPassword(password, dummyPasswordHash); verifyErr != nil {
+			if _, verifyErr := s.verifyPassword(ctx, password, dummyPasswordHash); verifyErr != nil {
 				return AuthResult{}, fmt.Errorf(
 					"verify dummy login password: %w",
 					verifyErr,
@@ -128,7 +130,7 @@ func (s *Service) Login(
 		return AuthResult{}, ErrInvalidCredentials
 	}
 
-	valid, err := VerifyPassword(password, user.PasswordHash)
+	valid, err := s.verifyPassword(ctx, password, user.PasswordHash)
 	if err != nil {
 		return AuthResult{}, fmt.Errorf("verify login password: %w", err)
 	}

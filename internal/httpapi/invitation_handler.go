@@ -104,6 +104,8 @@ func writeInvitationError(w http.ResponseWriter, err error) {
 		// The detail is the service's own validation message.
 		detail := strings.TrimPrefix(err.Error(), identity.ErrInvalidRegistration.Error()+": ")
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: detail})
+	case errors.Is(err, identity.ErrBusy):
+		writeBusy(w)
 	default:
 		log.Printf("invitation request failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to process the invitation"})

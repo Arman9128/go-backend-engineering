@@ -15,6 +15,7 @@ type metrics struct {
 	requests  int
 	failures  int
 	conflicts int
+	shed      int
 	dropped   int
 	lastError string
 }
@@ -40,6 +41,16 @@ func (m *metrics) request(op string, took time.Duration, failed, conflict bool, 
 func (m *metrics) delivered(took time.Duration) {
 	m.mu.Lock()
 	m.delivery = append(m.delivery, took)
+	m.mu.Unlock()
+}
+
+// shedOne counts a request the server turned away with 503 to protect
+// itself; it is neither a success nor a crash.
+func (m *metrics) shedOne(op string, took time.Duration) {
+	m.mu.Lock()
+	m.requests++
+	m.shed++
+	m.latencies[op] = append(m.latencies[op], took)
 	m.mu.Unlock()
 }
 
@@ -85,6 +96,7 @@ type snapshot struct {
 	Requests   int                       `json:"requests"`
 	Failures   int                       `json:"failures"`
 	Conflicts  int                       `json:"conflicts"`
+	Shed       int                       `json:"shed"`
 	Dropped    int                       `json:"ws_dropped"`
 	ErrorShare float64                   `json:"error_share"`
 	LastError  string                    `json:"last_error,omitempty"`
@@ -107,6 +119,7 @@ func (m *metrics) snapshot() snapshot {
 		Requests:  m.requests,
 		Failures:  m.failures,
 		Conflicts: m.conflicts,
+		Shed:      m.shed,
 		Dropped:   m.dropped,
 		LastError: m.lastError,
 	}

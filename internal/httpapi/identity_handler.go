@@ -126,6 +126,8 @@ func (h *IdentityHandler) register(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, errorResponse{
 				Error: "invalid registration data",
 			})
+		case errors.Is(err, identity.ErrBusy):
+			writeBusy(w)
 		default:
 			writeJSON(w, http.StatusInternalServerError, errorResponse{
 				Error: "failed to register user",
@@ -138,6 +140,14 @@ func (h *IdentityHandler) register(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, identityAuthResponse{
 		User:      newIdentityUserResponse(result.User),
 		ExpiresAt: result.ExpiresAt,
+	})
+}
+
+// writeBusy answers a request that found no turn to hash its password.
+func writeBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "2")
+	writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+		Error: "too many sign-ins at once, try again in a few seconds",
 	})
 }
 
@@ -167,6 +177,8 @@ func (h *IdentityHandler) login(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusUnauthorized, errorResponse{
 				Error: "invalid email or password",
 			})
+		case errors.Is(err, identity.ErrBusy):
+			writeBusy(w)
 		default:
 			writeJSON(w, http.StatusInternalServerError, errorResponse{
 				Error: "failed to log in",

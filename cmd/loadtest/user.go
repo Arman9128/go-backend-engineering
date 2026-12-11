@@ -72,6 +72,10 @@ func (c *client) call(ctx context.Context, op, token, ip, method, path string, b
 		return 0, nil
 	}
 
+	if response.StatusCode == http.StatusServiceUnavailable && response.Header.Get("Retry-After") != "" {
+		c.metrics.Load().shedOne(op, took)
+		return response.StatusCode, data
+	}
 	ok := slices.Contains(want, response.StatusCode) && err == nil
 	conflict := response.StatusCode == http.StatusConflict
 	reason := ""

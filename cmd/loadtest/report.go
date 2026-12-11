@@ -32,16 +32,16 @@ func printReport(r report, opts options) {
 		return
 	}
 	fmt.Fprintln(out, "\nSign-ins (Argon2id, 64 MiB per hash):")
-	fmt.Fprintln(out, "\n| At once | Sign-ins/s | p50 | p95 | Failed | CPU | Memory | Result |")
-	fmt.Fprintln(out, "|---:|---:|---:|---:|---:|---:|---:|---|")
+	fmt.Fprintln(out, "\n| At once | Sign-ins/s | p50 | p95 | Failed | Busy (503) | CPU | Memory | Result |")
+	fmt.Fprintln(out, "|---:|---:|---:|---:|---:|---:|---:|---:|---|")
 	for _, l := range r.Logins {
 		result := "pass"
 		if !l.Pass {
 			result = l.Reason
 		}
-		fmt.Fprintf(out, "| %d | %.1f | %s | %s | %d | %.0f%% | %.0f MB | %s |\n",
+		fmt.Fprintf(out, "| %d | %.1f | %s | %s | %d | %d | %.0f%% | %.0f MB | %s |\n",
 			l.Concurrent, l.PerSecond, ms(l.Snapshot.HTTP.P50), ms(l.Snapshot.HTTP.P95),
-			l.Snapshot.Failures, l.Server.CPUPercent, l.Server.MemoryMB, result)
+			l.Snapshot.Failures, l.Snapshot.Shed, l.Server.CPUPercent, l.Server.MemoryMB, result)
 	}
 }
 

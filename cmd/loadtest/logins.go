@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -43,10 +42,11 @@ func runLogins(ctx context.Context, opts options, w world) []loginResult {
 			go func() {
 				defer wg.Done()
 				for stepCtx.Err() == nil {
-					user := w.users[rand.IntN(len(w.users))]
-					// Every attempt comes from its own address, as a crowd
-					// would, so the per-address limit does not apply.
+					// Accounts are taken in turn and every attempt comes
+					// from its own address, as a crowd would, so neither
+					// the per-account nor the per-address limit applies.
 					n := attempt.Add(1)
+					user := w.users[int(n)%len(w.users)]
 					ip := fmt.Sprintf("100.%d.%d.%d", 64+(n>>16)&63, (n>>8)&255, n&255)
 					c.call(stepCtx, "login", "", ip, http.MethodPost, "/auth/login",
 						map[string]string{"email": user.email, "password": password}, http.StatusOK)
@@ -60,7 +60,7 @@ func runLogins(ctx context.Context, opts options, w world) []loginResult {
 		snap := m.snapshot()
 		result := loginResult{
 			Concurrent: level,
-			PerSecond:  float64(snap.Requests-snap.Failures) / opts.loginDuration.Seconds(),
+			PerSecond:  float64(snap.Requests-snap.Failures-snap.Shed) / opts.loginDuration.Seconds(),
 			Snapshot:   snap,
 			Server:     server,
 		}
@@ -71,9 +71,9 @@ func runLogins(ctx context.Context, opts options, w world) []loginResult {
 			result.Pass, result.Reason = true, ""
 		}
 		results = append(results, result)
-		log.Printf("login %d at once: %.1f/s, p50 %s, p95 %s, failed %d, cpu %.0f%%, mem %.0f MB",
+		log.Printf("login %d at once: %.1f/s, p50 %s, p95 %s, failed %d, busy 503 %d, cpu %.0f%%, mem %.0f MB",
 			level, result.PerSecond, snap.HTTP.P50.Round(time.Millisecond), snap.HTTP.P95.Round(time.Millisecond),
-			snap.Failures, server.CPUPercent, server.MemoryMB)
+			snap.Failures, snap.Shed, server.CPUPercent, server.MemoryMB)
 		if !result.Pass {
 			log.Printf("login phase stopped: %s", result.Reason)
 			break

@@ -179,7 +179,7 @@ The following functionality has already been implemented in the repository.
 ### Authentication and Security
 
 - Email/password registration and login.
-- Argon2id password hashing.
+- Argon2id password hashing, at most one hash per CPU at once (`internal/identity/hashing.go`): further sign-ins wait up to 10 s, then get `503` with `Retry-After`.
 - Server-side sessions.
 - Hashed session tokens.
 - HttpOnly cookie authentication.
@@ -265,20 +265,21 @@ LOADTEST_ARGS="-think 30s" loadtest/run.sh   # calmer users
 
 Results on a 12-thread desktop under WSL 2 (December 2026; a cloud vCPU is often slower):
 
-| VPS | Active users | Fails at | Sign-ins/s | Sign-ins at once before running out of memory |
-|---|---:|---|---:|---|
-| 1 vCPU, 1 GB | 200 | 300 | ~7 | 4 (8 get the server killed) |
-| 1 vCPU, 2 GB | 300 | 400 | ~6 | 16 (32 get it killed) |
-| 2 vCPU, 2 GB | 600 | 800 | ~13 | 16 (32 get it killed) |
-| 2 vCPU, 4 GB | 600 | 800 | ~13 | 32, using 2 GB |
-| 4 vCPU, 4 GB | 1200 | 1600 | ~22 | 32, using 3.3 GB |
+| VPS | Active users | Fails at | Sign-ins/s | Memory at 128 sign-ins at once |
+|---|---:|---|---:|---:|
+| 1 vCPU, 1 GB | 200 | 300 | ~6 | 466 MB |
+| 1 vCPU, 2 GB | 300 | 400 | ~6 | 466 MB |
+| 2 vCPU, 2 GB | 600 | 800 | ~14 | 466 MB |
+| 2 vCPU, 4 GB | 600 | 800 | ~14 | 466 MB |
+| 4 vCPU, 4 GB | 1200 | 1600 | ~23 | 722 MB |
 
 What the runs show:
 
 - **CPU decides capacity: about 300 active users per vCPU.** Below the limit, HTTP p50 is 5–7 ms and p95 under 20 ms at any size, and the steady load needs 200–470 MB; extra memory adds nothing.
 - **Past the limit the server falls off a cliff, not a slope.** At 100% CPU the outbox falls behind: WebSocket delivery goes from under 1 s to 10–28 s, boards go stale, stale moves get `409`, and the reloads add more load.
 - **Real-time delivery takes ~450 ms even when idle**, because the outbox publisher polls every 500 ms when it has nothing to send.
-- **Sign-ins are the weakest point.** Each takes ~75 ms of CPU, so one vCPU signs in about 6–7 people a second; a crowd of 1000 waits more than two minutes on 1 vCPU. Every hash at once holds 64 MiB: a crowd of sign-ins on 1–2 GB gets the container killed for memory (Docker reports `OOMKilled`, exit 137), taking every user down.
+- **Sign-ins are bound by CPU.** Each takes ~75 ms of CPU, so one vCPU signs in about 6–7 people a second, and a crowd of 1000 waits more than two minutes on 1 vCPU.
+- **Sign-in crowds no longer take the server down.** The first run had no bound on Argon2id hashes, which hold 64 MiB each: 8 sign-ins at once got a 1 GB server killed for memory (Docker reported `OOMKilled`, exit 137), 32 a 2 GB one. Now at most one hash per CPU runs (`GOMAXPROCS`, which follows the container's CPU limit); other sign-ins wait their turn for up to 10 s and then get `503` with `Retry-After`. 128 sign-ins at once stay under 470 MB on 1–2 vCPU. On 1 vCPU about 40% of them wait the full 10 s and get `503`; on 2 vCPU and more all get in.
 
 ### Monitoring and Observability
 

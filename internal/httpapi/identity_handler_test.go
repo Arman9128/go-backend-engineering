@@ -710,3 +710,26 @@ func TestIdentityMutationsRejectDuplicateOrigin(t *testing.T) {
 		})
 	}
 }
+
+// TestIdentityBusyHashing checks that sign-in and registration answer 503
+// with Retry-After when the server has no turn to hash the password.
+func TestIdentityBusyHashing(t *testing.T) {
+	for _, path := range []string{"/auth/login", "/auth/register"} {
+		service := newMockIdentityService()
+		service.loginErr = identity.ErrBusy
+		service.registerErr = identity.ErrBusy
+		handler := newTestIdentityHandler(service, false)
+
+		request := newTestRequest(http.MethodPost, path, strings.NewReader(`{
+			"email":"user@example.com",
+			"name":"User",
+			"password":"correct-horse-battery"
+		}`))
+		recorder := httptest.NewRecorder()
+		handler.Routes().ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: status %d, Retry-After %q; want 503 with Retry-After", path, recorder.Code, recorder.Header().Get("Retry-After"))
+		}
+	}
+}
