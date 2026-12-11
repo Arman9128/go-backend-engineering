@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -22,7 +22,12 @@ import { DueDateBadge } from "@/components/tasks/due-date";
 import { PriorityIcon, descriptionText } from "@/components/tasks/priority";
 import { AssigneeAvatar } from "@/components/tasks/assignee";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faComment, faPlus } from "@fortawesome/free-solid-svg-icons";
+import {
+  faChevronLeft,
+  faChevronRight,
+  faComment,
+  faPlus,
+} from "@fortawesome/free-solid-svg-icons";
 
 type BoardItem = {
   id: number;
@@ -33,6 +38,47 @@ type BoardItem = {
   updated_at: string;
   task_count: number;
 };
+
+// useColumnScroller scrolls the column strip one column at a time and tells
+// which directions are still open.
+function useColumnScroller(columnCount: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ overflow: false, start: true, end: true });
+
+  useEffect(() => {
+    const strip = ref.current;
+    if (!strip) return;
+    const update = () => {
+      const max = strip.scrollWidth - strip.clientWidth;
+      setEdges({
+        overflow: max > 1,
+        start: strip.scrollLeft <= 1,
+        end: strip.scrollLeft >= max - 1,
+      });
+    };
+    // The observer also reports the first size, so no initial call is needed.
+    const observer = new ResizeObserver(update);
+    observer.observe(strip);
+    strip.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      strip.removeEventListener("scroll", update);
+    };
+  }, [columnCount]);
+
+  const scroll = useCallback((direction: -1 | 1) => {
+    const strip = ref.current;
+    const column = strip?.firstElementChild as HTMLElement | null;
+    if (!strip || !column) return;
+    // One step is a column plus the gap; land on a column edge even after
+    // a free scroll with the trackpad.
+    const step = column.offsetWidth + parseFloat(getComputedStyle(strip).columnGap || "0");
+    const current = Math.round(strip.scrollLeft / step);
+    strip.scrollTo({ left: (current + direction) * step, behavior: "smooth" });
+  }, []);
+
+  return { ref, edges, scroll };
+}
 
 type KanbanBoardProps = {
   board: BoardItem;
@@ -122,6 +168,11 @@ export default function KanbanBoard({
     { kind: "create"; statusId?: number } | { kind: "edit"; taskId: number } | null
   >(null);
   const [statuses, setStatuses] = useState(initialStatuses);
+  const {
+    ref: columnsRef,
+    edges: columnEdges,
+    scroll: scrollColumns,
+  } = useColumnScroller(statuses.length);
   // Quick filter: show only tasks assigned to the current user.
   const [onlyMine, setOnlyMine] = useState(false);
   // Quick filter: show only tasks with this label; null shows all.
@@ -475,7 +526,30 @@ export default function KanbanBoard({
         </div>
       )}
 
-      <div className="kanban-columns">
+      {columnEdges.overflow && (
+        <div className="kanban-scroll-controls">
+          <button
+            type="button"
+            onClick={() => scrollColumns(-1)}
+            disabled={columnEdges.start}
+            aria-label="Scroll columns left"
+            title="Previous column"
+          >
+            <FontAwesomeIcon icon={faChevronLeft} />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollColumns(1)}
+            disabled={columnEdges.end}
+            aria-label="Scroll columns right"
+            title="Next column"
+          >
+            <FontAwesomeIcon icon={faChevronRight} />
+          </button>
+        </div>
+      )}
+
+      <div className="kanban-columns" ref={columnsRef}>
         {columns.map((column) => {
           // Tasks in the final column are done: never shown as overdue.
           const doneColumn = column.is_final;

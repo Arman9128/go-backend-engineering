@@ -3137,6 +3137,44 @@ h1 span {
   color: var(--primary);
 }
 
+/* Previous / next column buttons above the column strip. */
+.kanban-scroll-controls {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.kanban-scroll-controls button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: #64708a;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.kanban-scroll-controls button:hover:not(:disabled) {
+  border-color: #d9ddf9;
+  background: #eef0fd;
+  color: var(--primary);
+}
+
+.kanban-scroll-controls button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.kanban-scroll-controls button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
 .kanban-task-card:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
