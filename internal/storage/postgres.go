@@ -27,6 +27,16 @@ func NewPostgresStorage(db *sql.DB) *PostgresStorage {
 // A task without a board goes to the user's default board, which is
 // created when the user has none.
 func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task.Task) error {
+	return s.saveTask(ctx, taskData, false)
+}
+
+// SaveForAdminContext saves a task created by an administrator, who may add
+// tasks to boards they are not a member of.
+func (s *PostgresStorage) SaveForAdminContext(ctx context.Context, taskData *task.Task) error {
+	return s.saveTask(ctx, taskData, true)
+}
+
+func (s *PostgresStorage) saveTask(ctx context.Context, taskData *task.Task, admin bool) error {
 	if taskData == nil || taskData.UserID == nil || *taskData.UserID == uuid.Nil {
 		return fmt.Errorf("save user task: valid user ID is required")
 	}
@@ -57,8 +67,16 @@ func (s *PostgresStorage) SaveForUserContext(ctx context.Context, taskData *task
 				return err
 			}
 			boardID = defaultBoardID
-		} else if err := lockBoardForUpdate(ctx, tx, boardID, &userID); err != nil {
-			return err
+		} else {
+			// A nil user skips the membership check, as for the other
+			// administrator operations.
+			member := &userID
+			if admin {
+				member = nil
+			}
+			if err := lockBoardForUpdate(ctx, tx, boardID, member); err != nil {
+				return err
+			}
 		}
 
 		// The requested status, or the board's initial one; the new task
@@ -482,6 +500,7 @@ func (s *PostgresStorage) ListActivityForUserContext(
 
 	return s.listActivityContext(
 		ctx,
+		`SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.id = $1 AND `+taskVisibleTo("t", "$2")+`)`,
 		`SELECT COUNT(*)
 		 FROM task_activity a
 		 WHERE a.task_id = $1
@@ -498,6 +517,7 @@ func (s *PostgresStorage) ListActivityForUserContext(
 		   )
 		 ORDER BY a.created_at DESC, a.id DESC
 		 LIMIT $3 OFFSET $4`,
+		[]any{taskID, userID},
 		[]any{taskID, userID},
 		[]any{taskID, userID, limit, offset},
 		limit,
@@ -516,6 +536,9 @@ func (s *PostgresStorage) ListActivityForAdminContext(
 
 	return s.listActivityContext(
 		ctx,
+		// The history outlives a deleted task, and administrators may audit it.
+		`SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $1)
+		     OR EXISTS (SELECT 1 FROM task_activity WHERE task_id = $1)`,
 		`SELECT COUNT(*) FROM task_activity WHERE task_id = $1`,
 		`SELECT id, task_id, actor_id, action, details, created_at
 		 FROM task_activity
@@ -523,16 +546,20 @@ func (s *PostgresStorage) ListActivityForAdminContext(
 		 ORDER BY created_at DESC, id DESC
 		 LIMIT $2 OFFSET $3`,
 		[]any{taskID},
+		[]any{taskID},
 		[]any{taskID, limit, offset},
 		limit,
 		offset,
 	)
 }
 
+// listActivityContext lists a task's activity. existsQuery tells whether
+// the task exists and the caller may see it; if not, the result is
+// task.ErrNotFound, as for the task itself, rather than an empty list.
 func (s *PostgresStorage) listActivityContext(
 	ctx context.Context,
-	countQuery, listQuery string,
-	countArgs, listArgs []any,
+	existsQuery, countQuery, listQuery string,
+	existsArgs, countArgs, listArgs []any,
 	limit, offset int,
 ) ([]task.Activity, int, error) {
 	if err := ctx.Err(); err != nil {
@@ -550,6 +577,14 @@ func (s *PostgresStorage) listActivityContext(
 		return nil, 0, fmt.Errorf("begin task activity list transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	var visible bool
+	if err := tx.QueryRowContext(ctx, existsQuery, existsArgs...).Scan(&visible); err != nil {
+		return nil, 0, fmt.Errorf("check task for activity: %w", err)
+	}
+	if !visible {
+		return nil, 0, fmt.Errorf("list task activity: %w", task.ErrNotFound)
+	}
 
 	var total int
 	if err := tx.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {

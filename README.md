@@ -395,7 +395,7 @@ Status: DONE
 
 ### Phase 8 — Testing and Product Hardening
 
-Status: PLANNED
+Status: IN PROGRESS
 
 - [ ] Expand unit test coverage.
 - [ ] Add integration tests for task CRUD.
@@ -404,7 +404,7 @@ Status: PLANNED
 - [ ] Test concurrent task movement.
 - [ ] Test WebSocket event delivery.
 - [ ] Test multi-user synchronization.
-- [ ] Test authorization boundaries.
+- [x] Test authorization boundaries (`internal/httpapi/authorization_integration_test.go`: every role against every board, task, project and admin route).
 - [ ] Add end-to-end tests for complete user workflows.
 - [ ] Run race detection and static analysis.
 - [ ] Validate database consistency under failure scenarios.

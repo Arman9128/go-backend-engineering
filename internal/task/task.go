@@ -21,6 +21,9 @@ type TaskProcessingStorage interface {
 
 type OwnedTaskStorage interface {
 	SaveForUserContext(ctx context.Context, taskData *Task) error
+	// SaveForAdminContext is SaveForUserContext without the board
+	// membership check: an administrator may add tasks to any board.
+	SaveForAdminContext(ctx context.Context, taskData *Task) error
 	GetByIDForUserContext(ctx context.Context, userID uuid.UUID, id int64) (Task, error)
 	GetByIDForAdminContext(ctx context.Context, id int64) (Task, error)
 }
@@ -171,6 +174,16 @@ func (s *Service) SubmitUserTaskWithDetailsInBoard(
 // CreateUserTask creates a task for userID. The description is sanitized
 // HTML; see SanitizeDescription.
 func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft NewTask) (*Task, error) {
+	return s.createTask(ctx, userID, draft, false)
+}
+
+// CreateAnyTask creates a task for the administrator adminID on any board,
+// whether or not the administrator is a member of it.
+func (s *Service) CreateAnyTask(ctx context.Context, adminID uuid.UUID, draft NewTask) (*Task, error) {
+	return s.createTask(ctx, adminID, draft, true)
+}
+
+func (s *Service) createTask(ctx context.Context, userID uuid.UUID, draft NewTask, admin bool) (*Task, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -229,7 +242,11 @@ func (s *Service) CreateUserTask(ctx context.Context, userID uuid.UUID, draft Ne
 		newTask.BoardID = *draft.BoardID
 	}
 
-	if err := storage.SaveForUserContext(ctx, newTask); err != nil {
+	save := storage.SaveForUserContext
+	if admin {
+		save = storage.SaveForAdminContext
+	}
+	if err := save(ctx, newTask); err != nil {
 		return nil, fmt.Errorf("submit user task %q: %w", name, err)
 	}
 	return newTask, nil

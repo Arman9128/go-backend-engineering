@@ -404,6 +404,9 @@ func TestPostgresStorageTaskCRUDRollsBackWhenOutboxInsertFails(t *testing.T) {
 
 func newPostgresTestDB(t *testing.T, maxMigration ...int) *sql.DB {
 	t.Helper()
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
 
 	cfg, err := config.Load()
 	if err != nil {

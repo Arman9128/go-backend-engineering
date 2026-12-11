@@ -92,6 +92,7 @@ func TestMarkTaskProcessed(t *testing.T) {
 
 type ownedMockStorage struct {
 	*mockStorage
+	saveForAdminCalls        int
 	saveForUserCalls         int
 	getForUserCalls          int
 	getForAdminCalls         int
@@ -126,6 +127,11 @@ func (m *ownedMockStorage) SaveForUserContext(ctx context.Context, taskData *Tas
 	m.ownedContext = ctx
 	m.ownedTask = taskData
 	return m.ownedStorageErr
+}
+
+func (m *ownedMockStorage) SaveForAdminContext(ctx context.Context, taskData *Task) error {
+	m.saveForAdminCalls++
+	return m.SaveForUserContext(ctx, taskData)
 }
 
 func (m *ownedMockStorage) GetByIDForUserContext(
@@ -762,6 +768,31 @@ func TestCreateUserTask(t *testing.T) {
 	}
 	if storage.ownedTask.Priority != DefaultPriority || storage.ownedTask.Status.ID != 0 {
 		t.Errorf("defaults = %+v, want medium priority and initial status", storage.ownedTask)
+	}
+}
+
+func TestCreateAnyTaskSkipsMembership(t *testing.T) {
+	ctx := context.Background()
+	boardID := int64(4)
+
+	storage := newOwnedMockStorage()
+	service := NewService("test", storage)
+	if _, err := service.CreateUserTask(ctx, uuid.New(), NewTask{BoardID: &boardID, Name: "user"}); err != nil {
+		t.Fatalf("CreateUserTask: %v", err)
+	}
+	if storage.saveForAdminCalls != 0 {
+		t.Fatalf("CreateUserTask used the administrator path")
+	}
+
+	adminID := uuid.New()
+	if _, err := service.CreateAnyTask(ctx, adminID, NewTask{BoardID: &boardID, Name: "  admin  "}); err != nil {
+		t.Fatalf("CreateAnyTask: %v", err)
+	}
+	if storage.saveForAdminCalls != 1 {
+		t.Errorf("admin saves = %d, want 1", storage.saveForAdminCalls)
+	}
+	if saved := storage.ownedTask; saved.Name != "admin" || saved.UserID == nil || *saved.UserID != adminID {
+		t.Errorf("saved task = %+v, want a normalized task created by the administrator", saved)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 
 type OwnedTaskService interface {
 	CreateUserTask(ctx context.Context, userID uuid.UUID, draft task.NewTask) (*task.Task, error)
+	CreateAnyTask(ctx context.Context, adminID uuid.UUID, draft task.NewTask) (*task.Task, error)
 	GetUserTask(ctx context.Context, userID uuid.UUID, id int64) (task.Task, error)
 	GetAnyTask(ctx context.Context, id int64) (task.Task, error)
 	ListUserTasks(ctx context.Context, userID uuid.UUID, limit, offset int) ([]task.Task, int, error)
@@ -297,7 +298,11 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		statusID = *request.StatusID
 	}
 
-	createdTask, err := service.CreateUserTask(r.Context(), user.ID, task.NewTask{
+	create := service.CreateUserTask
+	if user.Role == identity.RoleAdmin {
+		create = service.CreateAnyTask
+	}
+	createdTask, err := create(r.Context(), user.ID, task.NewTask{
 		BoardID:     request.BoardID,
 		StatusID:    statusID,
 		Name:        request.Name,

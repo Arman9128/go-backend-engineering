@@ -24,6 +24,7 @@ type mockOwnedTaskService struct {
 	createdName              string
 	createdDescription       string
 	createdBoardID           *int64
+	createdByAdmin           bool
 	createdLabelIDs          []int64
 	createdDraft             task.NewTask
 	updatedEdit              task.TaskEdit
@@ -105,6 +106,15 @@ func (m *mockOwnedTaskService) CreateUserTask(
 	m.createdDescription = draft.Description
 	m.createdLabelIDs = append([]int64(nil), draft.LabelIDs...)
 	return m.createdTask, m.createErr
+}
+
+func (m *mockOwnedTaskService) CreateAnyTask(
+	ctx context.Context,
+	adminID uuid.UUID,
+	draft task.NewTask,
+) (*task.Task, error) {
+	m.createdByAdmin = true
+	return m.CreateUserTask(ctx, adminID, draft)
 }
 
 func (m *mockOwnedTaskService) GetUserTask(
@@ -511,6 +521,27 @@ func TestProtectedCreateTaskPassesSelectedBoardID(t *testing.T) {
 	}
 	if service.createdBoardID == nil || *service.createdBoardID != 42 {
 		t.Errorf("created task board ID = %v, want 42", service.createdBoardID)
+	}
+}
+
+func TestProtectedCreateTaskUsesAdminPathForAdmins(t *testing.T) {
+	for _, role := range []string{identity.RoleUser, identity.RoleAdmin} {
+		service := newMockOwnedTaskService()
+		handler, _ := newProtectedTestHandler(t, service, role)
+
+		request := httptest.NewRequest(http.MethodPost, "/tasks", strings.NewReader(`{"name":"new-task","board_id":42}`))
+		request.Header.Set("Origin", "http://localhost:8080")
+		addSessionCookie(request)
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusCreated {
+			t.Fatalf("%s: expected status 201, got %d: %s", role, recorder.Code, recorder.Body.String())
+		}
+		if want := role == identity.RoleAdmin; service.createdByAdmin != want {
+			t.Errorf("%s: created by admin = %v, want %v", role, service.createdByAdmin, want)
+		}
 	}
 }
 
