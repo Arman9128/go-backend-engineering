@@ -233,7 +233,8 @@ func (s *PostgresStorage) ReorderBoardStatusesContext(
 
 // DeleteBoardStatusContext deletes a status. Its tasks move to the end of
 // the target status, keeping their order, with a "moved" activity entry
-// each. The board's last status and its initial status cannot be deleted.
+// each. The board's last status, its initial status and its final status cannot
+// be deleted.
 func (s *PostgresStorage) DeleteBoardStatusContext(
 	ctx context.Context,
 	actor task.Actor,

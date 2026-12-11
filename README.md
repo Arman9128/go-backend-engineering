@@ -406,9 +406,9 @@ Status: DONE
 
 ### Phase 8 — Testing and Product Hardening
 
-Status: IN PROGRESS
+Status: DONE
 
-- [ ] Expand unit test coverage.
+- [x] Expand unit test coverage (service packages without a database: `task` from 62% to 94%, `identity` from 64% to 92%; invitations, every board operation against failing and missing storage, canceled requests and validation before storage).
 - [x] Add integration tests for task CRUD (`internal/httpapi/tasks_integration_test.go`: create, read, edit, clear and delete through the API, with validation).
 - [x] Test pagination and filtering (page walks, limits and invalid parameters; task lists scoped to the board and to what the caller may see. The board filters in the UI run in the browser).
 - [x] Test dynamic workflow operations (create, rename, reorder and delete statuses, change the initial status, move and reorder tasks, refuse stale moves).

@@ -50,7 +50,7 @@ type ProjectDraft struct {
 }
 
 // ProjectAnalytics summarizes the tasks of a project's boards that the
-// requesting user can see. A task is done when it is in its board's last
+// requesting user can see. A task is done when it is in its board's final
 // column, and overdue when its due date has passed and it is not done.
 type ProjectAnalytics struct {
 	TaskCount       int
