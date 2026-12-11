@@ -398,9 +398,9 @@ Status: DONE
 Status: IN PROGRESS
 
 - [ ] Expand unit test coverage.
-- [ ] Add integration tests for task CRUD.
-- [ ] Test pagination and filtering.
-- [ ] Test dynamic workflow operations.
+- [x] Add integration tests for task CRUD (`internal/httpapi/tasks_integration_test.go`: create, read, edit, clear and delete through the API, with validation).
+- [x] Test pagination and filtering (page walks, limits and invalid parameters; task lists scoped to the board and to what the caller may see. The board filters in the UI run in the browser).
+- [x] Test dynamic workflow operations (create, rename, reorder and delete statuses, change the initial status, move and reorder tasks, refuse stale moves).
 - [ ] Test concurrent task movement.
 - [ ] Test WebSocket event delivery.
 - [ ] Test multi-user synchronization.
