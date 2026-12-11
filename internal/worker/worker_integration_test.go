@@ -9,10 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Arman9128/go-backend-engineering/internal/config"
-	"github.com/Arman9128/go-backend-engineering/internal/database"
 	"github.com/Arman9128/go-backend-engineering/internal/idempotency"
 	"github.com/Arman9128/go-backend-engineering/internal/queue"
+	"github.com/Arman9128/go-backend-engineering/internal/testdb"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -343,20 +342,7 @@ func TestWorkerIdempotencyRedisPostgresIntegration(t *testing.T) {
 		t.Skip("set REDIS_INTEGRATION=1 to run Redis integration test")
 	}
 
-	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
-		t.Skip("set POSTGRES_INTEGRATION=1 to run PostgreSQL integration test")
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-	defer db.Close()
+	db := testdb.New(t)
 
 	addr := os.Getenv("REDIS_ADDR")
 	if addr == "" {

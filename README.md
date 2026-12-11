@@ -238,6 +238,17 @@ The following functionality has already been implemented in the repository.
 - Outbox retry tests against PostgreSQL: a failing event does not block other tasks, per-task order is kept, and retries stop after the attempt limit.
 - Go race detector.
 - `go vet` static analysis.
+- Integration tests get a schema or database of their own (`internal/testdb`), so they run the same against a development database and an empty one.
+- Continuous integration (`.github/workflows/ci.yml`) on every push to `main` and every pull request: `gofmt`, `go vet`, all tests with the race detector against PostgreSQL 18 and Redis 8, `staticcheck` and `govulncheck`; for the frontend `tsc`, ESLint and a production build.
+
+Run the tests locally with PostgreSQL and Redis from `docker-compose.yml`:
+
+```bash
+export $(grep -E '^(DB_|REDIS_ADDR|APP_ORIGIN|COOKIE_SECURE|HTTP_ADDR|WORKER_COUNT)' .env | xargs)
+POSTGRES_INTEGRATION=1 REDIS_INTEGRATION=1 go test -race -count=1 ./cmd/... ./internal/...
+```
+
+Without the two variables only the unit tests run.
 
 ### Monitoring and Observability
 
@@ -406,7 +417,7 @@ Status: IN PROGRESS
 - [x] Test multi-user synchronization (owner, editor, viewer, outsider and administrator connected at once: members receive the board's events in order, a member who leaves stops receiving them, others never do).
 - [x] Test authorization boundaries (`internal/httpapi/authorization_integration_test.go`: every role against every board, task, project and admin route).
 - [x] Add end-to-end tests for complete user workflows (`cmd/api/main_e2e_test.go`: the whole application, as `main` runs it, on a database of its own; sign up, sign in, set up a board, invite a second user by email, accept, work on a task together with live updates, worker processing, comments, activity, project analytics, sign out, graceful shutdown).
-- [ ] Run race detection and static analysis.
+- [ ] Run race detection and static analysis. (Configured in CI; done once its first run on GitHub passes, `staticcheck` and `govulncheck` included.)
 - [x] Validate database consistency under failure scenarios (`internal/httpapi/failure_integration_test.go`: every change fails at commit, at its outbox write and by a client that gives up mid-transaction, and leaves no trace; `internal/outbox/publisher_failure_integration_test.go`: events survive a Redis outage and a crash between Redis and PostgreSQL, delivered at least once).
 
 ## Future Engineering Roadmap

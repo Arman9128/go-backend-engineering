@@ -4,38 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/Arman9128/go-backend-engineering/internal/config"
-	"github.com/Arman9128/go-backend-engineering/internal/database"
+	"github.com/Arman9128/go-backend-engineering/internal/testdb"
 )
 
 func newIntegrationStore(t *testing.T, leasePeriod time.Duration) (*PostgresStore, func() int64) {
 	t.Helper()
 
-	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
-		t.Skip("PostgreSQL integration test is disabled")
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-
-	db, err := database.NewPostgresDB(cfg)
-	if err != nil {
-		t.Fatalf("connect to PostgreSQL: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("close PostgreSQL connection: %v", err)
-		}
-	})
+	db := testdb.New(t)
 
 	store := NewPostgresStore(db, leasePeriod)
 

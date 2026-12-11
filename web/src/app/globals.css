@@ -4839,3 +4839,44 @@ h1 span {
   background: #f3f5f9;
   color: #5a6578;
 }
+
+/* =========================================================
+   Application shell — the page itself never scrolls
+   .dashboard and .main-content only had a minimum height, so a long page
+   (a board with many tasks) grew <body> and put a scrollbar on <html>.
+   Now the sidebar is fixed and the content beside it scrolls on its own;
+   a sidebar taller than a short window scrolls inside itself.
+
+   .main-content is positioned so that absolutely positioned elements
+   without a positioned ancestor, such as the screen-reader text of every
+   task card's priority (Tailwind's sr-only), are placed in the scrolling
+   content. Before, they were placed against the document and stretched
+   <html> down to the last card.
+
+   Below 700px the sidebar sits on top of the content and the page scrolls
+   as usual.
+   ========================================================= */
+.main-content {
+  position: relative;
+}
+
+@media (min-width: 701px) {
+  .dashboard {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sidebar {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .main-content {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
