@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
-	"github.com/Arman9128/go-backend-engineering/internal/identity"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
@@ -78,20 +76,17 @@ func commentRequestTarget(w http.ResponseWriter, r *http.Request, withComment bo
 	if !ok {
 		return task.Actor{}, 0, 0, false
 	}
-	taskID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || taskID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+	taskID, ok := pathID(w, r, "id", "task")
+	if !ok {
 		return task.Actor{}, 0, 0, false
 	}
 	var commentID int64
 	if withComment {
-		commentID, err = strconv.ParseInt(r.PathValue("commentId"), 10, 64)
-		if err != nil || commentID <= 0 {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid comment ID"})
+		if commentID, ok = pathID(w, r, "commentId", "comment"); !ok {
 			return task.Actor{}, 0, 0, false
 		}
 	}
-	return task.Actor{ID: user.ID, Admin: user.Role == identity.RoleAdmin}, taskID, commentID, true
+	return actorFor(user), taskID, commentID, true
 }
 
 func writeCommentError(w http.ResponseWriter, err error, fallback string) {

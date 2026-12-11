@@ -340,19 +340,7 @@ func (s *PostgresStorage) ListTasksForUserBoardContext(
 		return nil, 0, fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
 	}
 
-	return s.listTasksContext(
-		ctx,
-		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
-		taskSelect+`
-			WHERE t.board_id = $1
-			ORDER BY t.position ASC, t.id ASC
-			LIMIT $2 OFFSET $3
-		`,
-		[]any{boardID},
-		[]any{boardID, limit, offset},
-		limit,
-		offset,
-	)
+	return s.listBoardTasksContext(ctx, boardID, limit, offset)
 }
 
 func (s *PostgresStorage) ListTasksForAdminBoardContext(
@@ -375,6 +363,12 @@ func (s *PostgresStorage) ListTasksForAdminBoardContext(
 		return nil, 0, fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
 	}
 
+	return s.listBoardTasksContext(ctx, boardID, limit, offset)
+}
+
+// listBoardTasksContext lists a board's tasks in column order; callers
+// check first that the board is visible.
+func (s *PostgresStorage) listBoardTasksContext(ctx context.Context, boardID int64, limit, offset int) ([]task.Task, int, error) {
 	return s.listTasksContext(
 		ctx,
 		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
@@ -441,7 +435,7 @@ func (s *PostgresStorage) listTasksContext(
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	if limit < 1 || limit > task.MaxTaskListLimit || offset < 0 {
+	if !task.ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list tasks: invalid pagination")
 	}
 
@@ -565,7 +559,7 @@ func (s *PostgresStorage) listActivityContext(
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	if limit < 1 || limit > task.MaxTaskListLimit || offset < 0 {
+	if !task.ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list task activity: invalid pagination")
 	}
 

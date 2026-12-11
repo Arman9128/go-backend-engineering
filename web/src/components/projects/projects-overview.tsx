@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faFolderOpen, faLayerGroup, faPlus } from "@fortawesome/free-solid-svg-icons";
-import { readError, type ProjectItem } from "@/components/projects/types";
+import { readError } from "@/lib/api-error";
+import type { ProjectItem } from "@/components/projects/types";
 
 /**
  * ProjectsOverview lists the projects the user can see and creates new

@@ -1,14 +1,12 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string; commentId: string }>;
 };
 
-const positiveID = /^[1-9]\d*$/;
-
 async function commentPath(context: RouteContext): Promise<string | null> {
   const { id, commentId } = await context.params;
-  if (!positiveID.test(id) || !positiveID.test(commentId)) {
+  if (!isID(id) || !isID(commentId)) {
     return null;
   }
   return `/tasks/${id}/comments/${commentId}`;
@@ -20,7 +18,7 @@ export async function PATCH(
 ): Promise<Response> {
   const path = await commentPath(context);
   if (!path) {
-    return Response.json({ error: "Invalid comment ID" }, { status: 400 });
+    return invalidID("comment");
   }
   return proxyGoAPI(request, path, "PATCH");
 }
@@ -31,7 +29,7 @@ export async function DELETE(
 ): Promise<Response> {
   const path = await commentPath(context);
   if (!path) {
-    return Response.json({ error: "Invalid comment ID" }, { status: 400 });
+    return invalidID("comment");
   }
   return proxyGoAPI(request, path, "DELETE");
 }

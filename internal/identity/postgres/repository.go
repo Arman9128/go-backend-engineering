@@ -86,7 +86,19 @@ func createUser(ctx context.Context, tx *sql.Tx, user identity.User, session ide
 		return fmt.Errorf("add default board owner: %w", err)
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	if err := insertSession(ctx, tx, session); err != nil {
+		return fmt.Errorf("create registration session: %w", err)
+	}
+	return nil
+}
+
+// execer is a database or a transaction.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertSession(ctx context.Context, db execer, session identity.Session) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO user_sessions (
 			id, user_id, token_hash, expires_at, created_at
 		)
@@ -98,25 +110,13 @@ func createUser(ctx context.Context, tx *sql.Tx, user identity.User, session ide
 		session.ExpiresAt,
 		session.CreatedAt,
 	)
-	if err != nil {
-		return fmt.Errorf("create registration session: %w", err)
-	}
-	return nil
+	return err
 }
 
-func (r *Repository) GetUserByEmail(
-	ctx context.Context,
-	email string,
-) (identity.User, error) {
+// scanUser reads a user row; no row means ErrUserNotFound.
+func scanUser(row *sql.Row) (identity.User, error) {
 	var user identity.User
-
-	err := r.db.QueryRowContext(ctx, `
-		SELECT
-			id, role, email, name, COALESCE(password_hash, ''),
-			email_verified_at, created_at, updated_at
-		FROM users
-		WHERE LOWER(email) = LOWER($1)
-	`, email).Scan(
+	err := row.Scan(
 		&user.ID,
 		&user.Role,
 		&user.Email,
@@ -126,9 +126,25 @@ func (r *Repository) GetUserByEmail(
 		&user.CreatedAt,
 		&user.UpdatedAt,
 	)
-
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.User{}, identity.ErrUserNotFound
+	}
+	return user, err
+}
+
+func (r *Repository) GetUserByEmail(
+	ctx context.Context,
+	email string,
+) (identity.User, error) {
+	user, err := scanUser(r.db.QueryRowContext(ctx, `
+		SELECT
+			id, role, email, name, COALESCE(password_hash, ''),
+			email_verified_at, created_at, updated_at
+		FROM users
+		WHERE LOWER(email) = LOWER($1)
+	`, email))
+	if errors.Is(err, identity.ErrUserNotFound) {
+		return identity.User{}, err
 	}
 	if err != nil {
 		return identity.User{}, fmt.Errorf("get user by email: %w", err)
@@ -141,19 +157,7 @@ func (r *Repository) CreateSession(
 	ctx context.Context,
 	session identity.Session,
 ) error {
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO user_sessions (
-			id, user_id, token_hash, expires_at, created_at
-		)
-		VALUES ($1, $2, $3, $4, $5)
-	`,
-		session.ID,
-		session.UserID,
-		session.TokenHash,
-		session.ExpiresAt,
-		session.CreatedAt,
-	)
-	if err != nil {
+	if err := insertSession(ctx, r.db, session); err != nil {
 		return fmt.Errorf("create user session: %w", err)
 	}
 
@@ -164,9 +168,7 @@ func (r *Repository) GetUserBySessionTokenHash(
 	ctx context.Context,
 	tokenHash []byte,
 ) (identity.User, error) {
-	var user identity.User
-
-	err := r.db.QueryRowContext(ctx, `
+	user, err := scanUser(r.db.QueryRowContext(ctx, `
 		UPDATE user_sessions AS sessions
 		SET last_seen_at = NOW()
 		FROM users
@@ -183,19 +185,9 @@ func (r *Repository) GetUserBySessionTokenHash(
 			users.email_verified_at,
 			users.created_at,
 			users.updated_at
-	`, tokenHash).Scan(
-		&user.ID,
-		&user.Role,
-		&user.Email,
-		&user.Name,
-		&user.PasswordHash,
-		&user.EmailVerifiedAt,
-		&user.CreatedAt,
-		&user.UpdatedAt,
-	)
-
-	if errors.Is(err, sql.ErrNoRows) {
-		return identity.User{}, identity.ErrUserNotFound
+	`, tokenHash))
+	if errors.Is(err, identity.ErrUserNotFound) {
+		return identity.User{}, err
 	}
 	if err != nil {
 		return identity.User{}, fmt.Errorf("get user by session token: %w", err)

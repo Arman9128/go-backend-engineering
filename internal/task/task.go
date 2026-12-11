@@ -30,6 +30,12 @@ type OwnedTaskStorage interface {
 
 const MaxTaskListLimit = 100
 
+// ValidPage reports whether limit and offset describe a page of at most
+// MaxTaskListLimit items.
+func ValidPage(limit, offset int) bool {
+	return limit >= 1 && limit <= MaxTaskListLimit && offset >= 0
+}
+
 type TaskListStorage interface {
 	ListForUserContext(ctx context.Context, userID uuid.UUID, limit, offset int) ([]Task, int, error)
 	ListForAdminContext(ctx context.Context, limit, offset int) ([]Task, int, error)
@@ -77,7 +83,7 @@ func (s *Service) ListUserTaskActivity(
 	if userID == uuid.Nil || taskID <= 0 {
 		return nil, 0, fmt.Errorf("list user task activity: invalid user or task ID")
 	}
-	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list user task activity: invalid pagination")
 	}
 
@@ -104,7 +110,7 @@ func (s *Service) ListAnyTaskActivity(
 	if taskID <= 0 {
 		return nil, 0, fmt.Errorf("list task activity: invalid task ID")
 	}
-	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list task activity: invalid pagination")
 	}
 
@@ -348,7 +354,7 @@ func (s *Service) ListUserTasks(
 	if userID == uuid.Nil {
 		return nil, 0, fmt.Errorf("list user tasks: invalid user ID")
 	}
-	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list user tasks: invalid pagination")
 	}
 
@@ -371,7 +377,7 @@ func (s *Service) ListAnyTasks(
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list tasks: invalid pagination")
 	}
 
@@ -464,7 +470,7 @@ func (s *Service) ListUserBoardTasks(
 	if userID == uuid.Nil || boardID <= 0 {
 		return nil, 0, fmt.Errorf("list user board tasks: invalid user or board ID")
 	}
-	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list user board tasks: invalid pagination")
 	}
 
@@ -491,7 +497,7 @@ func (s *Service) ListAnyBoardTasks(
 	if boardID <= 0 {
 		return nil, 0, fmt.Errorf("list board tasks: invalid board ID")
 	}
-	if limit < 1 || limit > MaxTaskListLimit || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list board tasks: invalid pagination")
 	}
 

@@ -13,8 +13,8 @@ import {
   faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import ProjectAnalyticsView from "@/components/projects/project-analytics";
+import { readError } from "@/lib/api-error";
 import {
-  readError,
   type ProjectAnalytics,
   type ProjectBoard,
   type ProjectDetails,

@@ -1,18 +1,16 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
-
-const positiveID = /^[1-9]\d*$/;
 
 export async function GET(
   request: Request,
   context: RouteContext,
 ): Promise<Response> {
   const { id } = await context.params;
-  if (!positiveID.test(id)) {
-    return Response.json({ error: "Invalid task ID" }, { status: 400 });
+  if (!isID(id)) {
+    return invalidID("task");
   }
 
   const search = new URL(request.url).search;
@@ -24,8 +22,8 @@ export async function POST(
   context: RouteContext,
 ): Promise<Response> {
   const { id } = await context.params;
-  if (!positiveID.test(id)) {
-    return Response.json({ error: "Invalid task ID" }, { status: 400 });
+  if (!isID(id)) {
+    return invalidID("task");
   }
 
   return proxyGoAPI(request, `/tasks/${id}/comments`, "POST");

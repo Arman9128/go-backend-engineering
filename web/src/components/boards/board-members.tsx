@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { readError } from "@/lib/api-error";
 
 export type BoardRole = "owner" | "editor" | "viewer" | "admin";
 type AssignableRole = "editor" | "viewer";
@@ -43,13 +44,6 @@ export const roleLabels: Record<BoardRole, string> = {
   viewer: "Viewer",
   admin: "Admin",
 };
-
-async function readError(response: Response, fallback: string): Promise<string> {
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | null;
-  return data?.error || `${fallback} (HTTP ${response.status})`;
-}
 
 export default function BoardMembers({
   boardId,

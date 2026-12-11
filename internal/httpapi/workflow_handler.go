@@ -105,9 +105,8 @@ func workflowRequest(w http.ResponseWriter, r *http.Request, withStatus bool) (t
 
 	var statusID int64
 	if withStatus {
-		id, err := strconv.ParseInt(r.PathValue("statusId"), 10, 64)
-		if err != nil || id <= 0 {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid status ID"})
+		id, ok := pathID(w, r, "statusId", "status")
+		if !ok {
 			return task.Actor{}, 0, 0, false
 		}
 		statusID = id

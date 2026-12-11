@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/Arman9128/go-backend-engineering/internal/task"
@@ -76,9 +75,8 @@ func labelRequestTarget(w http.ResponseWriter, r *http.Request, withLabel bool) 
 	}
 	var labelID int64
 	if withLabel {
-		id, err := strconv.ParseInt(r.PathValue("labelId"), 10, 64)
-		if err != nil || id <= 0 {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid label ID"})
+		id, ok := pathID(w, r, "labelId", "label")
+		if !ok {
 			return task.Actor{}, 0, 0, false
 		}
 		labelID = id

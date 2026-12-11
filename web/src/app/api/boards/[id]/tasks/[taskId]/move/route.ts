@@ -1,4 +1,4 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string; taskId: string }>;
@@ -10,12 +10,12 @@ export async function PATCH(
 ): Promise<Response> {
   const { id, taskId } = await context.params;
 
-  if (!/^[1-9]\d*$/.test(id)) {
-    return Response.json({ error: "Invalid board ID" }, { status: 400 });
+  if (!isID(id)) {
+    return invalidID("board");
   }
 
-  if (!/^[1-9]\d*$/.test(taskId)) {
-    return Response.json({ error: "Invalid task ID" }, { status: 400 });
+  if (!isID(taskId)) {
+    return invalidID("task");
   }
 
   return proxyGoAPI(

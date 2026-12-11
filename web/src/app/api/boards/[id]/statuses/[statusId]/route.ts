@@ -1,19 +1,18 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string; statusId: string }>;
 };
 
-const idPattern = /^[1-9]\d*$/;
 
 async function statusPath(context: RouteContext): Promise<string | Response> {
   const { id, statusId } = await context.params;
 
-  if (!idPattern.test(id)) {
-    return Response.json({ error: "Invalid board ID" }, { status: 400 });
+  if (!isID(id)) {
+    return invalidID("board");
   }
-  if (!idPattern.test(statusId)) {
-    return Response.json({ error: "Invalid status ID" }, { status: 400 });
+  if (!isID(statusId)) {
+    return invalidID("status");
   }
   return `/boards/${id}/statuses/${statusId}`;
 }
@@ -35,8 +34,8 @@ export async function DELETE(
   if (typeof path !== "string") return path;
 
   const target = new URL(request.url).searchParams.get("target_status_id");
-  if (target !== null && !idPattern.test(target)) {
-    return Response.json({ error: "Invalid target status ID" }, { status: 400 });
+  if (target !== null && !isID(target)) {
+    return invalidID("target status");
   }
 
   const query = target === null ? "" : `?target_status_id=${target}`;

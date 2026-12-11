@@ -77,9 +77,8 @@ func logJobAction(r *http.Request, action string) {
 }
 
 func (h *Handler) retryOutboxEvent(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid event ID"})
+	id, ok := pathID(w, r, "id", "event")
+	if !ok {
 		return
 	}
 	if err := h.jobMonitor.RetryOutboxEvent(r.Context(), id); err != nil {

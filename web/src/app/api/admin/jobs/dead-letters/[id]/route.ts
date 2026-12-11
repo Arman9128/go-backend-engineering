@@ -1,4 +1,4 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -10,7 +10,7 @@ export async function DELETE(
 ): Promise<Response> {
   const { id } = await context.params;
   if (!/^\d+-\d+$/.test(id)) {
-    return Response.json({ error: "Invalid dead letter ID" }, { status: 400 });
+    return invalidID("dead letter");
   }
   return proxyGoAPI(request, `/admin/jobs/dead-letters/${id}`, "DELETE");
 }

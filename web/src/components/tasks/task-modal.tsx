@@ -25,6 +25,7 @@ import {
   PrioritySelect,
   type TaskPriority,
 } from "@/components/tasks/priority";
+import { readError } from "@/lib/api-error";
 
 type ModalStatus = {
   id: number;
@@ -60,13 +61,6 @@ type TaskModalProps = {
   onSaved: () => void;
   onClose: () => void;
 };
-
-async function readError(response: Response, fallback: string): Promise<string> {
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | null;
-  return data?.error || `${fallback} (HTTP ${response.status})`;
-}
 
 /**
  * TaskModal creates or edits a task: its summary, priority, assignee, due

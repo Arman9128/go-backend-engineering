@@ -26,25 +26,13 @@ import {
   announceCommentsChanged,
   isAssignee,
   isDueDate,
+  type BoardTask,
+  type ConnectionState,
   type TaskAssignee,
-  type TaskStatusRef,
 } from "@/components/boards/use-board-live-updates";
 
-type TaskItem = {
-  id: number;
-  name: string;
-  // Sanitized HTML from the rich-text editor.
-  description: string;
-  priority: TaskPriority;
-  assignee: TaskAssignee | null;
-  // Calendar day "YYYY-MM-DD", or null.
-  due_date: string | null;
-  comment_count: number;
-  status_id: number;
-  status: TaskStatusRef;
-  created_at: string;
-  labels: TaskLabel[];
-};
+// The task list shows tasks across columns, so it has no column position.
+type TaskItem = Omit<BoardTask, "position">;
 
 type TaskListResponse = {
   items: TaskItem[];
@@ -211,8 +199,6 @@ type TaskEvent =
   | TaskUpdatedEvent
   | TaskCommentsChangedEvent
   | TaskDeletedEvent;
-
-type ConnectionState = "connecting" | "connected" | "syncing" | "reconnecting";
 
 const TASKS_PAGE_SIZE = 20;
 

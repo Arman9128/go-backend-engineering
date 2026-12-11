@@ -1,4 +1,4 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -6,7 +6,7 @@ type RouteContext = {
 
 async function boardPath(context: RouteContext): Promise<string | null> {
   const { id } = await context.params;
-  return /^[1-9]\d*$/.test(id) ? `/boards/${id}` : null;
+  return isID(id) ? `/boards/${id}` : null;
 }
 
 export async function PATCH(
@@ -15,7 +15,7 @@ export async function PATCH(
 ): Promise<Response> {
   const path = await boardPath(context);
   if (!path) {
-    return Response.json({ error: "Invalid board ID" }, { status: 400 });
+    return invalidID("board");
   }
   return proxyGoAPI(request, path, "PATCH");
 }
@@ -26,7 +26,7 @@ export async function DELETE(
 ): Promise<Response> {
   const path = await boardPath(context);
   if (!path) {
-    return Response.json({ error: "Invalid board ID" }, { status: 400 });
+    return invalidID("board");
   }
   return proxyGoAPI(request, path, "DELETE");
 }

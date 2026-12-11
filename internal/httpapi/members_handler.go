@@ -2,18 +2,14 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/Arman9128/go-backend-engineering/internal/identity"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
@@ -130,9 +126,8 @@ func boardInvitationRequest(w http.ResponseWriter, r *http.Request) (task.Actor,
 	if !ok {
 		return task.Actor{}, 0, 0, false
 	}
-	invitationID, err := strconv.ParseInt(r.PathValue("invitationId"), 10, 64)
-	if err != nil || invitationID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid invitation ID"})
+	invitationID, ok := pathID(w, r, "invitationId", "invitation")
+	if !ok {
 		return task.Actor{}, 0, 0, false
 	}
 	return actor, boardID, invitationID, true
@@ -188,14 +183,14 @@ func boardMemberRequest(w http.ResponseWriter, r *http.Request, withUser bool) (
 		return task.Actor{}, 0, uuid.Nil, false
 	}
 
-	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || boardID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+	boardID, ok := pathID(w, r, "id", "board")
+	if !ok {
 		return task.Actor{}, 0, uuid.Nil, false
 	}
 
 	var userID uuid.UUID
 	if withUser {
+		var err error
 		userID, err = uuid.Parse(r.PathValue("userId"))
 		if err != nil || userID == uuid.Nil {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid user ID"})
@@ -203,25 +198,8 @@ func boardMemberRequest(w http.ResponseWriter, r *http.Request, withUser bool) (
 		}
 	}
 
-	actor := task.Actor{ID: user.ID, Admin: user.Role == identity.RoleAdmin}
+	actor := actorFor(user)
 	return actor, boardID, userID, true
-}
-
-func decodeSingleJSON(w http.ResponseWriter, r *http.Request, target any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
-		return false
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
-		return false
-	}
-	return true
 }
 
 func writeBoardMemberError(w http.ResponseWriter, err error, fallback string) {

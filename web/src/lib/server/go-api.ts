@@ -59,6 +59,18 @@ export async function goAPI(
   }
 }
 
+const idPattern = /^[1-9]\d*$/;
+
+// isID reports whether a path or query value is a positive integer ID.
+export function isID(value: string): boolean {
+  return idPattern.test(value);
+}
+
+// invalidID is the 400 response for a malformed ID, such as "board".
+export function invalidID(what: string): Response {
+  return Response.json({ error: `Invalid ${what} ID` }, { status: 400 });
+}
+
 export async function proxyGoAPI(
   request: Request,
   path: string,

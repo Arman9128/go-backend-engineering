@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowLeft, faArrowRight } from "@fortawesome/free-solid-svg-icons";
 import type { BoardStatus } from "@/components/boards/use-board-live-updates";
+import { readError } from "@/lib/api-error";
 
 // The API allows at most this many statuses on one board.
 const MAX_STATUSES = 20;
@@ -20,13 +21,6 @@ type BoardWorkflowProps = {
 type StatusPatch = Partial<
   Pick<BoardStatus, "name" | "color" | "is_initial" | "is_final">
 >;
-
-async function readError(response: Response, fallback: string): Promise<string> {
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | null;
-  return data?.error || `${fallback} (HTTP ${response.status})`;
-}
 
 /**
  * BoardWorkflow lets the board's owner (or an admin) edit its columns:

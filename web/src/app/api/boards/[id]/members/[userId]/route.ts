@@ -1,4 +1,4 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string; userId: string }>;
@@ -10,11 +10,11 @@ const uuidPattern =
 async function memberPath(context: RouteContext): Promise<string | Response> {
   const { id, userId } = await context.params;
 
-  if (!/^[1-9]\d*$/.test(id)) {
-    return Response.json({ error: "Invalid board ID" }, { status: 400 });
+  if (!isID(id)) {
+    return invalidID("board");
   }
   if (!uuidPattern.test(userId)) {
-    return Response.json({ error: "Invalid user ID" }, { status: 400 });
+    return invalidID("user");
   }
   return `/boards/${id}/members/${userId}`;
 }

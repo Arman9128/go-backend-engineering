@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -242,24 +240,8 @@ func (h *Handler) createOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
 	var request createOwnedTaskRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&request); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "invalid JSON request body",
-		})
-		return
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "request body must contain a single JSON object",
-		})
+	if !decodeSingleJSON(w, r, &request) {
 		return
 	}
 
@@ -485,18 +467,8 @@ func (h *Handler) createOwnedBoard(w http.ResponseWriter, r *http.Request, servi
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var request createBoardRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
-		return
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+	if !decodeSingleJSON(w, r, &request) {
 		return
 	}
 
@@ -520,9 +492,8 @@ func (h *Handler) listOwnedBoardTasks(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 
-	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || boardID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+	boardID, ok := pathID(w, r, "id", "board")
+	if !ok {
 		return
 	}
 
@@ -535,6 +506,7 @@ func (h *Handler) listOwnedBoardTasks(w http.ResponseWriter, r *http.Request, se
 	var (
 		items []task.Task
 		total int
+		err   error
 	)
 	if user.Role == identity.RoleAdmin {
 		items, total, err = service.ListAnyBoardTasks(r.Context(), boardID, limit, offset)
@@ -568,24 +540,13 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || boardID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+	boardID, ok := pathID(w, r, "id", "board")
+	if !ok {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var request reorderBoardTasksRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
-		return
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+	if !decodeSingleJSON(w, r, &request) {
 		return
 	}
 
@@ -600,6 +561,7 @@ func (h *Handler) reorderOwnedBoardTasks(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	var err error
 	if user.Role == identity.RoleAdmin {
 		err = orderingService.ReorderAnyBoardTasks(r.Context(), boardID, request.StatusID, request.TaskIDs)
 	} else {
@@ -637,30 +599,18 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 		return
 	}
 
-	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || boardID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+	boardID, ok := pathID(w, r, "id", "board")
+	if !ok {
 		return
 	}
 
-	taskID, err := strconv.ParseInt(r.PathValue("taskId"), 10, 64)
-	if err != nil || taskID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+	taskID, ok := pathID(w, r, "taskId", "task")
+	if !ok {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var request moveBoardTaskRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
-		return
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+	if !decodeSingleJSON(w, r, &request) {
 		return
 	}
 
@@ -681,6 +631,7 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 		StatusID: request.StatusID,
 		TaskIDs:  request.TaskIDs,
 	}
+	var err error
 	if user.Role == identity.RoleAdmin {
 		err = moveService.MoveAnyBoardTask(r.Context(), user.ID, move)
 	} else {
@@ -713,9 +664,8 @@ func (h *Handler) listOwnedTaskActivity(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+	id, ok := pathID(w, r, "id", "task")
+	if !ok {
 		return
 	}
 
@@ -734,8 +684,8 @@ func (h *Handler) listOwnedTaskActivity(w http.ResponseWriter, r *http.Request, 
 	var (
 		items []task.Activity
 		total int
+		err   error
 	)
-
 	if user.Role == identity.RoleAdmin {
 		items, total, err = activityService.ListAnyTaskActivity(r.Context(), id, limit, offset)
 	} else {
@@ -770,15 +720,15 @@ func (h *Handler) getOwnedTaskByID(w http.ResponseWriter, r *http.Request, servi
 		return
 	}
 
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error: "invalid task ID",
-		})
+	id, ok := pathID(w, r, "id", "task")
+	if !ok {
 		return
 	}
 
-	var foundTask task.Task
+	var (
+		foundTask task.Task
+		err       error
+	)
 	if user.Role == identity.RoleAdmin {
 		foundTask, err = service.GetAnyTask(r.Context(), id)
 	} else {
@@ -808,26 +758,13 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+	id, ok := pathID(w, r, "id", "task")
+	if !ok {
 		return
 	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
 	var request updateTaskRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&request); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
-		return
-	}
-
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "request body must contain a single JSON object"})
+	if !decodeSingleJSON(w, r, &request) {
 		return
 	}
 
@@ -836,6 +773,7 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
+	var err error
 	if user.Role == identity.RoleAdmin {
 		if actorService, ok := service.(interface {
 			UpdateAnyTaskByActor(context.Context, uuid.UUID, int64, task.TaskEdit) error
@@ -875,12 +813,12 @@ func (h *Handler) deleteOwnedTask(w http.ResponseWriter, r *http.Request, servic
 		return
 	}
 
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid task ID"})
+	id, ok := pathID(w, r, "id", "task")
+	if !ok {
 		return
 	}
 
+	var err error
 	if user.Role == identity.RoleAdmin {
 		if actorService, ok := service.(interface {
 			DeleteAnyTaskByActor(context.Context, uuid.UUID, int64) error

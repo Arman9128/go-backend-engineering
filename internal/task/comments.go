@@ -74,7 +74,7 @@ func (s *Service) ListTaskComments(ctx context.Context, actor Actor, taskID int6
 	if err != nil {
 		return nil, 0, err
 	}
-	if limit <= 0 || limit > 100 || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list task comments: invalid pagination")
 	}
 	comments, total, err := storage.ListTaskCommentsContext(ctx, actor, taskID, limit, offset)

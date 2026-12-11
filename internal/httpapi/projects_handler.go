@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/Arman9128/go-backend-engineering/internal/identity"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
@@ -158,7 +156,7 @@ func projectActor(w http.ResponseWriter, r *http.Request) (task.Actor, bool) {
 	if !ok {
 		return task.Actor{}, false
 	}
-	return task.Actor{ID: user.ID, Admin: user.Role == identity.RoleAdmin}, true
+	return actorFor(user), true
 }
 
 // projectTarget reads the actor and the ID in the path, which names a
@@ -168,9 +166,8 @@ func projectTarget(w http.ResponseWriter, r *http.Request, what string) (task.Ac
 	if !ok {
 		return task.Actor{}, 0, false
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid " + what + " ID"})
+	id, ok := pathID(w, r, "id", what)
+	if !ok {
 		return task.Actor{}, 0, false
 	}
 	return actor, id, true

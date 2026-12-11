@@ -126,6 +126,14 @@ func (p *Publisher) SetRetryPolicy(policy RetryPolicy) error {
 	return nil
 }
 
+// notify sends the event to the browsers' Pub/Sub channel.
+func (p *Publisher) notify(ctx context.Context, eventID int64, eventType string, payload []byte) error {
+	if p.notifications == nil {
+		return errors.New("notification publisher is not configured")
+	}
+	return p.notifications.PublishNotification(ctx, p.channel, eventID, eventType, payload)
+}
+
 func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -182,31 +190,11 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 			payload,
 		)
 		if publishErr == nil {
-			if p.notifications == nil {
-				publishErr = errors.New("notification publisher is not configured")
-			} else {
-				publishErr = p.notifications.PublishNotification(
-					ctx,
-					p.channel,
-					eventID,
-					eventType,
-					payload,
-				)
-			}
+			publishErr = p.notify(ctx, eventID, eventType, payload)
 		}
 	case "task.moved", "task.updated", "task.deleted", "task.comments_changed",
 		"board.workflow_changed", "board.labels_changed", "board.updated", "board.deleted":
-		if p.notifications == nil {
-			publishErr = errors.New("notification publisher is not configured")
-		} else {
-			publishErr = p.notifications.PublishNotification(
-				ctx,
-				p.channel,
-				eventID,
-				eventType,
-				payload,
-			)
-		}
+		publishErr = p.notify(ctx, eventID, eventType, payload)
 	default:
 		publishErr = permanentError{fmt.Errorf("unsupported outbox event type %q", eventType)}
 	}

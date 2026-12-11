@@ -21,6 +21,7 @@ import {
   plural,
 } from "@/components/charts/chart-kit";
 import type { JobSnapshot } from "@/components/jobs/types";
+import { readError } from "@/lib/api-error";
 
 const REFRESH_MS = 5000;
 
@@ -176,8 +177,7 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
         return;
       }
       if (!response.ok) {
-        const data = (await response.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(data?.error || `Request failed (HTTP ${response.status})`);
+        throw new Error(await readError(response, "Request failed"));
       }
       setNotice({ ok: true, text: await success(response) });
     } catch (actionError) {

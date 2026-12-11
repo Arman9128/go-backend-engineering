@@ -184,27 +184,8 @@ func (h *IdentityHandler) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *IdentityHandler) me(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, errorResponse{
-			Error: "authentication required",
-		})
-		return
-	}
-
-	user, err := h.service.Authenticate(r.Context(), cookie.Value)
-	if err != nil {
-		if errors.Is(err, identity.ErrInvalidSession) {
-			h.clearSessionCookie(w)
-			writeJSON(w, http.StatusUnauthorized, errorResponse{
-				Error: "invalid or expired session",
-			})
-			return
-		}
-
-		writeJSON(w, http.StatusInternalServerError, errorResponse{
-			Error: "failed to authenticate",
-		})
+	user, ok := h.sessionUser(w, r)
+	if !ok {
 		return
 	}
 
@@ -258,7 +239,7 @@ func (h *IdentityHandler) clearSessionCookie(w http.ResponseWriter) {
 }
 
 func decodeAuthRequest(w http.ResponseWriter, r *http.Request, destination *authRequest) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 
 	decoder := json.NewDecoder(r.Body)
 

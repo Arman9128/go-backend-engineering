@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 
-	"github.com/Arman9128/go-backend-engineering/internal/identity"
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
@@ -45,12 +43,11 @@ func boardRequestTarget(w http.ResponseWriter, r *http.Request) (task.Actor, int
 	if !ok {
 		return task.Actor{}, 0, false
 	}
-	boardID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || boardID <= 0 {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid board ID"})
+	boardID, ok := pathID(w, r, "id", "board")
+	if !ok {
 		return task.Actor{}, 0, false
 	}
-	return task.Actor{ID: user.ID, Admin: user.Role == identity.RoleAdmin}, boardID, true
+	return actorFor(user), boardID, true
 }
 
 func writeBoardError(w http.ResponseWriter, err error, fallback string) {
@@ -81,7 +78,7 @@ func (h *Handler) listBoardsPage(w http.ResponseWriter, r *http.Request, service
 		return
 	}
 
-	actor := task.Actor{ID: user.ID, Admin: user.Role == identity.RoleAdmin}
+	actor := actorFor(user)
 	boards, total, err := service.ListBoardsPage(r.Context(), actor, limit, offset)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to list boards"})

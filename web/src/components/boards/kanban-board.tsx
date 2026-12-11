@@ -28,6 +28,7 @@ import {
   faComment,
   faPlus,
 } from "@fortawesome/free-solid-svg-icons";
+import { readError } from "@/lib/api-error";
 
 type BoardItem = {
   id: number;
@@ -327,13 +328,7 @@ export default function KanbanBoard({
       }
 
       if (!moveResponse.ok) {
-        const data = (await moveResponse.json().catch(() => null)) as
-          | { error?: string }
-          | null;
-
-        throw new Error(
-          data?.error || `Unable to move task (HTTP ${moveResponse.status})`,
-        );
+        throw new Error(await readError(moveResponse, "Unable to move task"));
       }
 
       setTasks((current) =>

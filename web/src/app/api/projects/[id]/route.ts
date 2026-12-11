@@ -1,4 +1,4 @@
-import { proxyGoAPI } from "@/lib/server/go-api";
+import { isID, invalidID, proxyGoAPI } from "@/lib/server/go-api";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -6,11 +6,7 @@ type RouteContext = {
 
 async function projectPath(context: RouteContext): Promise<string | null> {
   const { id } = await context.params;
-  return /^[1-9]\d*$/.test(id) ? `/projects/${id}` : null;
-}
-
-function invalidID(): Response {
-  return Response.json({ error: "Invalid project ID" }, { status: 400 });
+  return isID(id) ? `/projects/${id}` : null;
 }
 
 export async function GET(
@@ -18,7 +14,7 @@ export async function GET(
   context: RouteContext,
 ): Promise<Response> {
   const path = await projectPath(context);
-  return path ? proxyGoAPI(request, path, "GET") : invalidID();
+  return path ? proxyGoAPI(request, path, "GET") : invalidID("project");
 }
 
 export async function PATCH(
@@ -26,7 +22,7 @@ export async function PATCH(
   context: RouteContext,
 ): Promise<Response> {
   const path = await projectPath(context);
-  return path ? proxyGoAPI(request, path, "PATCH") : invalidID();
+  return path ? proxyGoAPI(request, path, "PATCH") : invalidID("project");
 }
 
 export async function DELETE(
@@ -34,5 +30,5 @@ export async function DELETE(
   context: RouteContext,
 ): Promise<Response> {
   const path = await projectPath(context);
-  return path ? proxyGoAPI(request, path, "DELETE") : invalidID();
+  return path ? proxyGoAPI(request, path, "DELETE") : invalidID("project");
 }

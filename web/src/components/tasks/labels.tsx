@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCheck, faPlus, faXmark } from "@fortawesome/free-solid-svg-icons";
+import { readError } from "@/lib/api-error";
 
 // TaskLabel is a label as tasks and events carry it.
 export type TaskLabel = {
@@ -75,13 +76,6 @@ export function LabelChip({ label }: { label: TaskLabel }) {
       {label.name}
     </span>
   );
-}
-
-async function readError(response: Response, fallback: string): Promise<string> {
-  const data = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | null;
-  return data?.error || `${fallback} (HTTP ${response.status})`;
 }
 
 /**

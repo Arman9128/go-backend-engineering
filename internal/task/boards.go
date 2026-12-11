@@ -50,7 +50,7 @@ func (s *Service) ListBoardsPage(ctx context.Context, actor Actor, limit, offset
 	if err != nil {
 		return nil, 0, err
 	}
-	if limit <= 0 || limit > 100 || offset < 0 {
+	if !ValidPage(limit, offset) {
 		return nil, 0, fmt.Errorf("list boards: invalid pagination")
 	}
 	boards, total, err := storage.ListBoardsPageContext(ctx, actor, limit, offset)
