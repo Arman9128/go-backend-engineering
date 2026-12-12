@@ -21,6 +21,9 @@ func (h *IdentityHandler) RequireAuthentication(next http.Handler) http.Handler 
 		if !ok {
 			return
 		}
+		if !h.allowMutation(w, r, user.ID) {
+			return
+		}
 
 		ctx := context.WithValue(r.Context(), identityContextKey{}, user)
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -189,6 +189,7 @@ The following functionality has already been implemented in the repository.
 - Protected routes and task ownership checks.
 - Login and registration rate limits per client IP address, plus a login limit per account that changing the IP address does not bypass.
 - Client IP addresses behind proxies are read from `X-Forwarded-For` only when the request comes from a trusted proxy (`TRUSTED_PROXIES`).
+- Changes per user are limited to 5 a second in bursts of up to 30 (`429` with `Retry-After`); reads are not limited.
 
 ### Real-time Communication
 
@@ -264,22 +265,23 @@ PROFILES="2:4g" loadtest/run.sh              # one size
 LOADTEST_ARGS="-think 30s" loadtest/run.sh   # calmer users
 ```
 
-Results on a 12-thread desktop under WSL 2 (December 2026; a cloud vCPU is often slower). Active users were measured again after the outbox change below; the sign-in columns come from the run before it, which that change does not touch:
+Results on a 12-thread desktop under WSL 2 (December 2026; a cloud vCPU is often slower). Active users were measured three times: in the first run, after outbox batching, and now, after the per-request savings in *Cost per request*. The sign-in columns come from the first run; the later changes do not touch sign-ins:
 
-| VPS | Active users | Fails at | Before outbox batching | Sign-ins/s | Memory at 128 sign-ins at once |
-|---|---:|---:|---:|---:|---:|
-| 1 vCPU, 1 GB | 400 | 600 | 200 | ~6 | 466 MB |
-| 1 vCPU, 2 GB | 300 | 400 | 300 | ~6 | 466 MB |
-| 2 vCPU, 2 GB | 1200 | 1600 | 600 | ~14 | 466 MB |
-| 2 vCPU, 4 GB | 1200 | 1600 | 600 | ~14 | 466 MB |
-| 4 vCPU, 4 GB | 2400 | 3200 | 1200 | ~23 | 722 MB |
+| VPS | Active users | Fails at | After outbox batching | First run | Sign-ins/s | Memory at 128 sign-ins at once |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 vCPU, 1 GB | 400 | 600 | 400 | 200 | ~6 | 466 MB |
+| 1 vCPU, 2 GB | 400 | 600 | 300 | 300 | ~6 | 466 MB |
+| 2 vCPU, 2 GB | 1600 | 2400 | 1200 | 600 | ~14 | 466 MB |
+| 2 vCPU, 4 GB | 1600 | 2400 | 1200 | 600 | ~14 | 466 MB |
+| 4 vCPU, 4 GB | 3200 | 4800 | 2400 | 1200 | ~23 | 722 MB |
 
 What the runs show:
 
-- **CPU decides capacity: about 600 active users per vCPU from 2 vCPU up, 300–400 on one.** Below the limit, HTTP p50 is 5–7 ms and p95 under 20 ms at any size, and the steady load needs 200–650 MB; extra memory adds nothing. The two 1 vCPU sizes differ only by run-to-run noise at the edge.
-- **Batching the outbox doubled capacity from 2 vCPU up.** Before, the publisher sent one event per transaction and fell behind the writes first. Now on 2 and 4 vCPU it keeps up until the CPU is saturated, and on 1 vCPU the HTTP p95 crosses 500 ms before delivery does.
-- **Past the limit the server still falls off a cliff, not a slope.** At 100% CPU WebSocket delivery goes from about 1 s to 10–18 s, boards go stale, stale moves get `409`, and the reloads add more load. On 4 vCPU the last step reached only 93% CPU, so part of that limit may be the load generator sharing the host.
-- **Real-time delivery takes ~20 ms when the server is not busy**, down from ~450 ms: `LISTEN/NOTIFY` wakes the publisher at commit instead of a 500 ms poll.
+- **CPU decides capacity: about 800 active users per vCPU from 2 vCPU up, 400 on one.** Below the limit, HTTP p50 is 2–3 ms and p95 under 20 ms at any size, and the steady load needs 200–850 MB; extra memory adds nothing.
+- **Batching the outbox doubled capacity from 2 vCPU up.** Before, the publisher sent one event per transaction and fell behind the writes first. Now it keeps up until the CPU is saturated.
+- **Cheaper requests added another third.** Reading the session without writing it halved HTTP p50 (from 5–6 ms to 2–3 ms). Retrying a conflicting move instead of reloading the board cut the `409`s at the edge: on 2 vCPU with 1600 users, 457 instead of 1612.
+- **Past the limit the server still falls off a cliff, not a slope.** At 100% CPU WebSocket delivery goes from about 1 s to 8–25 s, boards go stale, and more moves conflict. On 4 vCPU the CPU never reached 100% (76–91%), so the load generator sharing the host is probably part of that limit.
+- **Real-time delivery takes ~15–20 ms when the server is not busy**, down from ~450 ms: `LISTEN/NOTIFY` wakes the publisher at commit instead of a 500 ms poll.
 - **Sign-ins are bound by CPU.** Each takes ~75 ms of CPU, so one vCPU signs in about 6–7 people a second, and a crowd of 1000 waits more than two minutes on 1 vCPU.
 - **Sign-in crowds no longer take the server down.** The first run had no bound on Argon2id hashes, which hold 64 MiB each: 8 sign-ins at once got a 1 GB server killed for memory (Docker reported `OOMKilled`, exit 137), 32 a 2 GB one. Now at most one hash per CPU runs (`GOMAXPROCS`, which follows the container's CPU limit); other sign-ins wait their turn for up to 10 s and then get `503` with `Retry-After`. 128 sign-ins at once stay under 470 MB on 1–2 vCPU. On 1 vCPU about 40% of them wait the full 10 s and get `503`; on 2 vCPU and more all get in.
 
@@ -580,6 +582,15 @@ Migration 024 creates `board_invitations`. A board owner or an administrator inv
 - **Access.** Administrators only: the snapshot covers every user's events.
 - **Dead letters.** Replaying runs one Lua script that adds the entry's event fields to the stream as a new message and deletes the entry, so a message is never lost or duplicated between the two streams. The worker's idempotency record skips an event that was processed after all.
 
+### Cost per request
+
+The load test showed that capacity is bound by CPU, so work done on every request or event was cut down:
+
+- **Sessions.** Every authenticated request read its session with an `UPDATE` that set `last_seen_at`, taking a row lock and writing WAL even for reads. The session is now read with a `SELECT`, and `last_seen_at` is written only when it is older than a minute, in the same statement.
+- **WebSocket fan-out.** The hub indexes connected clients by user. An event goes to the board's members and to administrators without walking every connection under the hub's lock, so its cost no longer grows with the number of users online.
+- **Changes per user.** Each user gets a token bucket in process memory: 5 changes a second, bursts of up to 30. Over the limit the API answers `429` with `Retry-After`. It costs no Redis round trip; each API instance limits on its own, which is enough to keep one client from taking a small server's CPU from everyone else.
+- **Not cached: sessions and board members.** Both are single indexed lookups. A cache would let a revoked session or a removed member keep working until it expires on every instance, which the real-time delivery deliberately prevents (members are looked up at delivery).
+
 ### Client IP addresses and login rate limits
 
 Browsers reach the Go API through the Next.js server, so every request used to come from the Next.js address. The per-IP login limit was therefore shared by all users: a few wrong passwords from anyone locked everybody out.
@@ -601,6 +612,7 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 - **Default boards.** Each user's default board stays personal: when it is shared, other members see it as an ordinary board.
 - **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect. Members are looked up at delivery, not at commit: an event still in the outbox when a member leaves no longer reaches them, so a delivery delay never extends access that was taken away.
 - **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column returns `409 Conflict`. An integration test runs two members' moves at the same time.
+- **Conflicting moves retry instead of reloading.** The teammate's change that caused a `409` is usually already on its way over the WebSocket. The board waits 300 ms for it, places the task again next to the card it was dropped on in the updated column, and retries once; it reloads the board only if that fails too, or answers nothing if the drop target was deleted meanwhile.
 
 ### Board workflows
 

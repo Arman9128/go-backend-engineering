@@ -671,3 +671,60 @@ func TestWebSocketHubClientCount(t *testing.T) {
 		t.Errorf("ClientCount = %d, want 0", got)
 	}
 }
+
+func TestWebSocketHubIndexesClientsByUser(t *testing.T) {
+	hub := NewWebSocketHub()
+	ownerID := uuid.New()
+	adminID := uuid.New()
+
+	register := func(id uuid.UUID, role string) *WebSocketClient {
+		t.Helper()
+		client, err := hub.Register(identity.User{ID: id, Role: role})
+		if err != nil {
+			t.Fatalf("register %s: %v", role, err)
+		}
+		return client
+	}
+	// The owner has two tabs open; the administrator is also a board
+	// member, and must still get each event once.
+	firstTab := register(ownerID, identity.RoleUser)
+	secondTab := register(ownerID, identity.RoleUser)
+	admin := register(adminID, identity.RoleAdmin)
+	other := register(uuid.New(), identity.RoleUser)
+	defer hub.Unregister(other)
+	defer hub.Unregister(admin)
+
+	hub.SetMembershipResolver(func(context.Context, int64) ([]uuid.UUID, error) {
+		return []uuid.UUID{ownerID, adminID}, nil
+	})
+
+	boardID := int64(5)
+	payload, err := json.Marshal(taskUpdatedPayload{ID: 42, UserID: &ownerID, BoardID: &boardID, Name: "renamed"})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if err := hub.Broadcast(1, "task.updated", payload); err != nil {
+		t.Fatalf("broadcast: %v", err)
+	}
+
+	for client, want := range map[*WebSocketClient]int{firstTab: 1, secondTab: 1, admin: 1, other: 0} {
+		if got := len(client.Messages()); got != want {
+			t.Errorf("client of user %s got %d messages, want %d", client.userID, got, want)
+		}
+	}
+
+	hub.Unregister(firstTab)
+	hub.Unregister(secondTab)
+	hub.mu.Lock()
+	_, indexed := hub.byUser[ownerID]
+	hub.mu.Unlock()
+	if indexed {
+		t.Fatal("user without clients is still indexed")
+	}
+	if err := hub.Broadcast(2, "task.updated", payload); err != nil {
+		t.Fatalf("broadcast after unregister: %v", err)
+	}
+	if got := hub.ClientCount(); got != 2 {
+		t.Fatalf("ClientCount = %d, want 2", got)
+	}
+}

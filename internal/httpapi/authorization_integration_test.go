@@ -146,6 +146,9 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 	identityService := identity.NewService(identitypostgres.NewRepository(db))
 	identityHandler := httpapi.NewIdentityHandler(identityService, false)
 	identityHandler.SetAllowedOrigin(authzOrigin)
+	// The tests set up boards faster than any person; the limit has tests
+	// of its own.
+	identityHandler.SetMutationRateLimit(0, 0)
 
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", identityHandler.Routes())

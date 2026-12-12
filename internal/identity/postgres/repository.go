@@ -164,28 +164,46 @@ func (r *Repository) CreateSession(
 	return nil
 }
 
+// sessionTouchInterval is how stale a session's last_seen_at may get.
+const sessionTouchInterval = "1 minute"
+
 func (r *Repository) GetUserBySessionTokenHash(
 	ctx context.Context,
 	tokenHash []byte,
 ) (identity.User, error) {
+	// Every authenticated request reads its session, so last_seen_at is
+	// written at most once per sessionTouchInterval: a read-only request
+	// then takes no row lock and writes no WAL.
 	user, err := scanUser(r.db.QueryRowContext(ctx, `
-		UPDATE user_sessions AS sessions
-		SET last_seen_at = NOW()
-		FROM users
-		WHERE sessions.user_id = users.id
-			AND sessions.token_hash = $1
-			AND sessions.revoked_at IS NULL
-			AND sessions.expires_at > NOW()
-		RETURNING
-			users.id,
-			users.role,
-			users.email,
-			users.name,
-			COALESCE(users.password_hash, ''),
-			users.email_verified_at,
-			users.created_at,
-			users.updated_at
-	`, tokenHash))
+		WITH found AS (
+			SELECT
+				sessions.id AS session_id,
+				sessions.last_seen_at,
+				users.id,
+				users.role,
+				users.email,
+				users.name,
+				COALESCE(users.password_hash, '') AS password_hash,
+				users.email_verified_at,
+				users.created_at,
+				users.updated_at
+			FROM user_sessions AS sessions
+			JOIN users ON users.id = sessions.user_id
+			WHERE sessions.token_hash = $1
+				AND sessions.revoked_at IS NULL
+				AND sessions.expires_at > NOW()
+		), touched AS (
+			UPDATE user_sessions
+			SET last_seen_at = NOW()
+			FROM found
+			WHERE user_sessions.id = found.session_id
+				AND found.last_seen_at < NOW() - $2::interval
+		)
+		SELECT
+			id, role, email, name, password_hash,
+			email_verified_at, created_at, updated_at
+		FROM found
+	`, tokenHash, sessionTouchInterval))
 	if errors.Is(err, identity.ErrUserNotFound) {
 		return identity.User{}, err
 	}

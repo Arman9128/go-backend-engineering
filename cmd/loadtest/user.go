@@ -251,21 +251,44 @@ func (u *virtualUser) moveTask(ctx context.Context) {
 	for target == from {
 		target = u.statuses[rand.IntN(len(u.statuses))]
 	}
-	order := slices.Clone(u.columns[target])
-	order = slices.Insert(order, rand.IntN(len(order)+1), taskID)
+	place := rand.IntN(len(u.columns[target]) + 1)
+	u.mu.Unlock()
+
+	status := u.sendMove(ctx, taskID, target, place)
+	if status == http.StatusConflict {
+		// Someone changed the column first, and their event is usually on
+		// its way: wait for it, then retry once from the updated columns,
+		// as the board page does.
+		if !sleep(ctx, moveRetryDelay) {
+			return
+		}
+		status = u.sendMove(ctx, taskID, target, place)
+	}
+	if status == http.StatusConflict || status == http.StatusNotFound {
+		u.loadBoard(ctx)
+	}
+}
+
+// moveRetryDelay is how long a conflicting move waits for the events that
+// explain the conflict before it is retried; the board page waits as long.
+const moveRetryDelay = 300 * time.Millisecond
+
+// sendMove moves the task to place in the target column as the user's copy
+// of the board has it now, and returns the response status.
+func (u *virtualUser) sendMove(ctx context.Context, taskID, target int64, place int) int {
+	u.mu.Lock()
+	order := slices.DeleteFunc(slices.Clone(u.columns[target]), func(id int64) bool { return id == taskID })
+	order = slices.Insert(order, min(place, len(order)), taskID)
 	u.mu.Unlock()
 
 	u.team.moveSent(taskID, u.index, time.Now())
 	status, _ := u.c.call(ctx, "move_task", u.token, u.ip, http.MethodPatch,
 		fmt.Sprintf("/boards/%d/tasks/%d/move", u.boardID, taskID),
 		map[string]any{"status_id": target, "task_ids": order}, http.StatusOK)
-	switch status {
-	case http.StatusOK:
+	if status == http.StatusOK {
 		u.applyMove(taskID, target, order)
-	case http.StatusConflict, http.StatusNotFound:
-		// Someone changed the column first: open the board again.
-		u.loadBoard(ctx)
 	}
+	return status
 }
 
 // createOrDelete keeps each board between 10 and 40 tasks.

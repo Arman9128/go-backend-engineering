@@ -178,6 +178,35 @@ func TestIdentityRepositoryIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("recently seen session is not written again", func(t *testing.T) {
+		var recentLastSeenAt time.Time
+		err := testDB.QueryRowContext(ctx, `
+			UPDATE user_sessions
+			SET last_seen_at = NOW() - INTERVAL '10 seconds'
+			WHERE id = $1
+			RETURNING last_seen_at
+		`, session.ID).Scan(&recentLastSeenAt)
+		if err != nil {
+			t.Fatalf("set recent last_seen_at: %v", err)
+		}
+
+		if _, err := repository.GetUserBySessionTokenHash(ctx, session.TokenHash); err != nil {
+			t.Fatalf("GetUserBySessionTokenHash: %v", err)
+		}
+
+		var lastSeenAt time.Time
+		if err := testDB.QueryRowContext(ctx, `
+			SELECT last_seen_at
+			FROM user_sessions
+			WHERE id = $1
+		`, session.ID).Scan(&lastSeenAt); err != nil {
+			t.Fatalf("read last_seen_at: %v", err)
+		}
+		if !lastSeenAt.Equal(recentLastSeenAt) {
+			t.Fatalf("last_seen_at = %v, want unchanged %v", lastSeenAt, recentLastSeenAt)
+		}
+	})
+
 	t.Run("duplicate email is rejected", func(t *testing.T) {
 		duplicateUser := user
 		duplicateUser.ID = uuid.New()

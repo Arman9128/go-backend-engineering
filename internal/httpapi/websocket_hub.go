@@ -23,9 +23,14 @@ const (
 // receive the events of the board's tasks.
 type BoardMembershipResolver func(ctx context.Context, boardID int64) ([]uuid.UUID, error)
 
+// WebSocketHub delivers events to the connected clients. Clients are
+// indexed by user, so an event costs as much as its recipients, not as the
+// number of connections; administrators receive every event.
 type WebSocketHub struct {
 	mu      sync.Mutex
 	clients map[*WebSocketClient]struct{}
+	byUser  map[uuid.UUID]map[*WebSocketClient]struct{}
+	admins  map[*WebSocketClient]struct{}
 	members BoardMembershipResolver
 }
 
@@ -111,6 +116,8 @@ type statusNotificationEnvelope struct {
 func NewWebSocketHub() *WebSocketHub {
 	return &WebSocketHub{
 		clients: make(map[*WebSocketClient]struct{}),
+		byUser:  make(map[uuid.UUID]map[*WebSocketClient]struct{}),
+		admins:  make(map[*WebSocketClient]struct{}),
 	}
 }
 
@@ -139,6 +146,16 @@ func (h *WebSocketHub) Register(user identity.User) (*WebSocketClient, error) {
 
 	h.mu.Lock()
 	h.clients[client] = struct{}{}
+	if client.role == identity.RoleAdmin {
+		h.admins[client] = struct{}{}
+	} else {
+		userClients := h.byUser[client.userID]
+		if userClients == nil {
+			userClients = make(map[*WebSocketClient]struct{})
+			h.byUser[client.userID] = userClients
+		}
+		userClients[client] = struct{}{}
+	}
 	h.mu.Unlock()
 
 	return client, nil
@@ -151,11 +168,23 @@ func (h *WebSocketHub) Unregister(client *WebSocketClient) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.removeLocked(client)
+}
 
-	if _, exists := h.clients[client]; exists {
-		delete(h.clients, client)
-		close(client.send)
+// removeLocked drops a client and closes its channel; h.mu must be held.
+func (h *WebSocketHub) removeLocked(client *WebSocketClient) {
+	if _, exists := h.clients[client]; !exists {
+		return
 	}
+	delete(h.clients, client)
+	delete(h.admins, client)
+	if userClients := h.byUser[client.userID]; userClients != nil {
+		delete(userClients, client)
+		if len(userClients) == 0 {
+			delete(h.byUser, client.userID)
+		}
+	}
+	close(client.send)
 }
 
 // ClientCount returns the number of connected clients.
@@ -318,19 +347,26 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for client := range h.clients {
-		if client.role != identity.RoleAdmin {
-			if _, ok := recipients[client.userID]; !ok {
-				continue
-			}
-		}
-
+	// A client whose buffer is full is too slow to keep up: it is dropped
+	// and reconciles through the REST API when it reconnects.
+	var slow []*WebSocketClient
+	deliver := func(client *WebSocketClient) {
 		select {
 		case client.send <- message:
 		default:
-			delete(h.clients, client)
-			close(client.send)
+			slow = append(slow, client)
 		}
+	}
+	for client := range h.admins {
+		deliver(client)
+	}
+	for userID := range recipients {
+		for client := range h.byUser[userID] {
+			deliver(client)
+		}
+	}
+	for _, client := range slow {
+		h.removeLocked(client)
 	}
 
 	return resolveErr

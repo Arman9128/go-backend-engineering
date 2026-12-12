@@ -327,8 +327,8 @@ func TestGetUserBySessionTokenHash(t *testing.T) {
 	repository, mock := newTestRepository(t)
 	user, session := testIdentityData()
 
-	mock.ExpectQuery("UPDATE user_sessions").
-		WithArgs(session.TokenHash).
+	mock.ExpectQuery("WITH found AS").
+		WithArgs(session.TokenHash, sessionTouchInterval).
 		WillReturnRows(
 			sqlmock.NewRows([]string{
 				"id",
@@ -371,8 +371,8 @@ func TestGetUserBySessionTokenHash(t *testing.T) {
 func TestGetUserBySessionTokenHashNotFound(t *testing.T) {
 	repository, mock := newTestRepository(t)
 
-	mock.ExpectQuery("UPDATE user_sessions").
-		WithArgs(make([]byte, 32)).
+	mock.ExpectQuery("WITH found AS").
+		WithArgs(make([]byte, 32), sessionTouchInterval).
 		WillReturnError(sql.ErrNoRows)
 
 	_, err := repository.GetUserBySessionTokenHash(

@@ -149,6 +149,37 @@ function formatDate(value: string): string {
   }).format(date);
 }
 
+// How long a move that hit a conflict waits for the teammate's events
+// before it is retried.
+const MOVE_RETRY_DELAY_MS = 300;
+
+// destinationOrder returns the order of the destination column with the
+// task dropped before targetTaskId (or at the end), or null when the target
+// task is not in the column or the drop changes nothing.
+function destinationOrder(
+  tasks: TaskItem[],
+  taskId: number,
+  statusId: number,
+  targetTaskId?: number,
+): number[] | null {
+  const byPosition = (a: TaskItem, b: TaskItem) =>
+    a.position - b.position || a.id - b.id;
+  const column = tasks.filter((item) => item.status_id === statusId).sort(byPosition);
+  const orderedIds = column.filter((item) => item.id !== taskId).map((item) => item.id);
+  const insertIndex =
+    targetTaskId === undefined ? orderedIds.length : orderedIds.indexOf(targetTaskId);
+
+  if (insertIndex === -1) {
+    return null;
+  }
+  orderedIds.splice(insertIndex, 0, taskId);
+
+  const unchanged =
+    column.length === orderedIds.length &&
+    column.every((item, index) => item.id === orderedIds[index]);
+  return unchanged ? null : orderedIds;
+}
+
 export default function KanbanBoard({
   board,
   initialStatuses,
@@ -185,6 +216,12 @@ export default function KanbanBoard({
       ? labelFilter
       : null;
   const [tasks, setTasks] = useState(initialTasks);
+  // The latest tasks, for a move that retries after a conflict: the drop
+  // handler's own tasks are those of the render it started in.
+  const tasksRef = useRef(tasks);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
   const [total, setTotal] = useState(initialTotal);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
   const [movingTaskIds, setMovingTaskIds] = useState<number[]>([]);
@@ -270,30 +307,8 @@ export default function KanbanBoard({
       return;
     }
 
-    const destinationTasks = tasks
-      .filter((item) => item.status_id === status.id && item.id !== taskId)
-      .sort((a, b) => a.position - b.position || a.id - b.id);
-
-    const orderedIds = destinationTasks.map((item) => item.id);
-    const insertIndex =
-      targetTaskId === undefined
-        ? orderedIds.length
-        : orderedIds.indexOf(targetTaskId);
-
-    if (targetTaskId !== undefined && insertIndex === -1) {
-      setDraggedTaskId(null);
-      return;
-    }
-
-    orderedIds.splice(insertIndex, 0, taskId);
-
-    if (
-      task.status_id === status.id &&
-      tasks
-        .filter((item) => item.status_id === status.id)
-        .sort((a, b) => a.position - b.position || a.id - b.id)
-        .every((item, index) => item.id === orderedIds[index])
-    ) {
+    const firstOrder = destinationOrder(tasks, taskId, status.id, targetTaskId);
+    if (firstOrder === null) {
       setDraggedTaskId(null);
       return;
     }
@@ -304,17 +319,34 @@ export default function KanbanBoard({
     try {
       // One request moves the task and saves the destination order
       // atomically: the server applies both or neither.
-      const moveResponse = await fetch(
-        `/api/boards/${board.id}/tasks/${taskId}/move`,
-        {
+      const sendMove = (orderedIds: number[]) =>
+        fetch(`/api/boards/${board.id}/tasks/${taskId}/move`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            status_id: status.id,
-            task_ids: orderedIds,
-          }),
-        },
-      );
+          body: JSON.stringify({ status_id: status.id, task_ids: orderedIds }),
+        });
+
+      let orderedIds = firstOrder;
+      let moveResponse = await sendMove(orderedIds);
+
+      if (moveResponse.status === 409) {
+        // A teammate changed the column first, and their event is usually
+        // already on its way: wait for it, then retry once from the updated
+        // board instead of reloading the whole board.
+        await new Promise((resolve) => setTimeout(resolve, MOVE_RETRY_DELAY_MS));
+        const retryOrder = destinationOrder(
+          tasksRef.current,
+          taskId,
+          status.id,
+          targetTaskId,
+        );
+        if (retryOrder === null) {
+          // The drop target is gone or the task is already in place.
+          return;
+        }
+        orderedIds = retryOrder;
+        moveResponse = await sendMove(orderedIds);
+      }
 
       if (moveResponse.status === 401) {
         router.push("/login");
@@ -325,6 +357,11 @@ export default function KanbanBoard({
         throw new Error(
           "The board was changed elsewhere. It has been reloaded; try the move again.",
         );
+      }
+
+      if (moveResponse.status === 429) {
+        setError("Too many changes at once. Wait a moment and try again.");
+        return;
       }
 
       if (!moveResponse.ok) {

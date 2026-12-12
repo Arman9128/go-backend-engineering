@@ -28,6 +28,7 @@ type IdentityHandler struct {
 	rateLimitStore RateLimitStore
 	proxies        TrustedProxies
 	allowedOrigin  string
+	mutations      *userRateLimiter
 }
 
 const (
@@ -40,7 +41,18 @@ func NewIdentityHandler(service IdentityService, cookieSecure bool) *IdentityHan
 	return &IdentityHandler{
 		service:      service,
 		cookieSecure: cookieSecure,
+		mutations:    newUserRateLimiter(DefaultMutationRate, DefaultMutationBurst),
 	}
+}
+
+// SetMutationRateLimit sets how many changes per second, in bursts of up to
+// burst, each authenticated user may make; a rate of 0 removes the limit.
+func (h *IdentityHandler) SetMutationRateLimit(rate float64, burst int) {
+	if rate <= 0 || burst < 1 {
+		h.mutations = nil
+		return
+	}
+	h.mutations = newUserRateLimiter(rate, burst)
 }
 
 func (h *IdentityHandler) SetRateLimitStore(store RateLimitStore) {
