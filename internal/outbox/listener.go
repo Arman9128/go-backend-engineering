@@ -8,6 +8,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -28,8 +29,14 @@ const listenRetryDelay = time.Second
 // Listen runs until ctx is cancelled, reconnecting after failures. The
 // publisher must still poll on a timer: a wakeup is a hint, not a guarantee.
 func Listen(ctx context.Context, db *sql.DB, wake chan<- struct{}) {
+	listen(ctx, db, EventsChannel, wake)
+}
+
+// listen is Listen on any channel, so that tests can listen on a channel
+// of their own instead of the database-wide EventsChannel.
+func listen(ctx context.Context, db *sql.DB, channel string, wake chan<- struct{}) {
 	for {
-		err := listenOnce(ctx, db, wake)
+		err := listenOnce(ctx, db, channel, wake)
 		if ctx.Err() != nil {
 			return
 		}
@@ -43,7 +50,7 @@ func Listen(ctx context.Context, db *sql.DB, wake chan<- struct{}) {
 	}
 }
 
-func listenOnce(ctx context.Context, db *sql.DB, wake chan<- struct{}) error {
+func listenOnce(ctx context.Context, db *sql.DB, channel string, wake chan<- struct{}) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("get listener connection: %w", err)
@@ -65,8 +72,8 @@ func listenOnce(ctx context.Context, db *sql.DB, wake chan<- struct{}) error {
 		}
 		pgxConn := stdlibConn.Conn()
 
-		if _, err := pgxConn.Exec(ctx, "LISTEN "+EventsChannel); err != nil {
-			return fmt.Errorf("listen %s: %w", EventsChannel, err)
+		if _, err := pgxConn.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize()); err != nil {
+			return fmt.Errorf("listen %s: %w", channel, err)
 		}
 		signal(wake)
 

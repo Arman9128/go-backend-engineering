@@ -161,6 +161,11 @@ func (p *Publisher) PublishNext(ctx context.Context) (bool, error) {
 // what makes a busy outbox cheap: the load test saw one event per
 // transaction fall behind at 100% CPU. Each failed publication is recorded
 // and rescheduled on its own; the failures are returned joined.
+//
+// Timestamps written here use clock_timestamp(), not NOW(): NOW() is the
+// start of the transaction, and a batch against a slow Redis can run longer
+// than a retry delay, so a retry time measured from NOW() would already be
+// due at commit.
 func (p *Publisher) PublishBatch(ctx context.Context, limit int) (int, error) {
 	if limit < 1 {
 		return 0, errors.New("publish outbox events: limit must be positive")
@@ -235,7 +240,7 @@ func (p *Publisher) PublishBatch(ctx context.Context, limit int) (int, error) {
 	if len(published) > 0 {
 		if _, err := tx.ExecContext(ctx, `
 		UPDATE outbox_events
-		SET published_at = NOW(),
+		SET published_at = clock_timestamp(),
 		    last_error = NULL
 		WHERE id = ANY($1::bigint[])
 	`, "{"+strings.Join(published, ",")+"}"); err != nil {
@@ -268,7 +273,9 @@ func (p *Publisher) publish(ctx context.Context, event pendingEvent) error {
 
 // recordFailure reschedules a failed event, or gives up on it after the
 // last attempt or a permanent error. It returns the failure to report, or
-// an error when the failure could not be recorded.
+// an error when the failure could not be recorded. The retry delay counts
+// from clock_timestamp(), the moment the failure is recorded, not from the
+// start of the batch transaction.
 func (p *Publisher) recordFailure(ctx context.Context, tx *sql.Tx, event pendingEvent, publishErr error) (error, error) {
 	attempts := event.attempts + 1
 	var permanent permanentError
@@ -279,8 +286,8 @@ func (p *Publisher) recordFailure(ctx context.Context, tx *sql.Tx, event pending
 			UPDATE outbox_events
 			SET attempts = $2,
 			    last_error = $3,
-			    next_attempt_at = NOW() + $4 * INTERVAL '1 millisecond',
-			    failed_at = CASE WHEN $5::boolean THEN NOW() END
+			    next_attempt_at = clock_timestamp() + $4 * INTERVAL '1 millisecond',
+			    failed_at = CASE WHEN $5::boolean THEN clock_timestamp() END
 			WHERE id = $1
 		`, event.id, attempts, publishErr.Error(), retryDelay.Milliseconds(), failed); err != nil {
 		return nil, fmt.Errorf("record outbox publish failure: %w", err)

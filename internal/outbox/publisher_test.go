@@ -10,6 +10,13 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
+// recordFailureSQL matches the UPDATE that records a failed publication. Its
+// times must come from clock_timestamp(), so that a retry delay counts from
+// the failure and not from the start of a long batch transaction.
+var recordFailureSQL = "(?s)" + regexp.QuoteMeta("UPDATE outbox_events") + ".*" +
+	regexp.QuoteMeta("next_attempt_at = clock_timestamp() + $4 * INTERVAL '1 millisecond'") + ".*" +
+	regexp.QuoteMeta("failed_at = CASE WHEN $5::boolean THEN clock_timestamp() END")
+
 type mockEventPublisher struct {
 	entryID string
 	err     error
@@ -62,7 +69,7 @@ func TestPublisherPublishNextSuccess(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(`
 		UPDATE outbox_events
-		SET published_at = NOW(),
+		SET published_at = clock_timestamp(),
 		    last_error = NULL
 		WHERE id = ANY($1::bigint[])
 	`)).
@@ -142,7 +149,7 @@ func TestPublisherPublishNextRedisError(t *testing.T) {
 				AddRow(int64(42), "task.created", []byte(`{"id":42}`), 0),
 		)
 
-	mock.ExpectExec("UPDATE outbox_events").
+	mock.ExpectExec(recordFailureSQL).
 		WithArgs(int64(42), 1, "Redis unavailable", int64(1000), false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -262,7 +269,7 @@ func TestPublisherPublishNextNotificationError(t *testing.T) {
 			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
 				AddRow(int64(42), "task.created", payload, 0),
 		)
-	mock.ExpectExec("UPDATE outbox_events").
+	mock.ExpectExec(recordFailureSQL).
 		WithArgs(int64(42), 1, notificationErr.Error(), int64(1000), false).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -316,7 +323,7 @@ func TestPublisherRoutesWorkflowChangesToNotifications(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(`
                 UPDATE outbox_events
-                SET published_at = NOW(),
+                SET published_at = clock_timestamp(),
                     last_error = NULL
                 WHERE id = ANY($1::bigint[])
         `)).
@@ -413,7 +420,7 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 				)
 			mock.ExpectExec(regexp.QuoteMeta(`
 				UPDATE outbox_events
-				SET published_at = NOW(),
+				SET published_at = clock_timestamp(),
 				    last_error = NULL
 				WHERE id = ANY($1::bigint[])
 			`)).
@@ -510,7 +517,7 @@ func TestPublisherMarksEventFailedAfterMaxAttempts(t *testing.T) {
 			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
 				AddRow(int64(42), "task.created", []byte(`{"id":42}`), 2),
 		)
-	mock.ExpectExec("UPDATE outbox_events").
+	mock.ExpectExec(recordFailureSQL).
 		WithArgs(int64(42), 3, "Redis unavailable", int64(4000), true).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -543,7 +550,7 @@ func TestPublisherFailsUnsupportedEventWithoutRetry(t *testing.T) {
 			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
 				AddRow(int64(42), "task.archived", []byte(`{"id":42}`), 0),
 		)
-	mock.ExpectExec("UPDATE outbox_events").
+	mock.ExpectExec(recordFailureSQL).
 		WithArgs(int64(42), 1, `unsupported outbox event type "task.archived"`, int64(1000), true).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()

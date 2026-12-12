@@ -279,7 +279,7 @@ What the runs show:
 
 - **CPU decides capacity: about 800 active users per vCPU from 2 vCPU up, 400 on one.** Below the limit, HTTP p50 is 2–3 ms and p95 under 20 ms at any size, and the steady load needs 200–850 MB; extra memory adds nothing.
 - **Batching the outbox doubled capacity from 2 vCPU up.** Before, the publisher sent one event per transaction and fell behind the writes first. Now it keeps up until the CPU is saturated.
-- **Cheaper requests added another third.** Reading the session without writing it halved HTTP p50 (from 5–6 ms to 2–3 ms). Retrying a conflicting move instead of reloading the board cut the `409`s at the edge: on 2 vCPU with 1600 users, 457 instead of 1612.
+- **Cheaper requests added another third.** HTTP p50 halved after these changes (from 5–6 ms to 2–3 ms); they were measured together, so the share of each is not known. Retrying a conflicting move instead of reloading the board cut the `409`s at the edge: on 2 vCPU with 1600 users, 457 instead of 1612.
 - **Past the limit the server still falls off a cliff, not a slope.** At 100% CPU WebSocket delivery goes from about 1 s to 8–25 s, boards go stale, and more moves conflict. On 4 vCPU the CPU never reached 100% (76–91%), so the load generator sharing the host is probably part of that limit.
 - **Real-time delivery takes ~15–20 ms when the server is not busy**, down from ~450 ms: `LISTEN/NOTIFY` wakes the publisher at commit instead of a 500 ms poll.
 - **Sign-ins are bound by CPU.** Each takes ~75 ms of CPU, so one vCPU signs in about 6–7 people a second, and a crowd of 1000 waits more than two minutes on 1 vCPU.
