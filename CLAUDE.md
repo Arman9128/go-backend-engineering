@@ -109,7 +109,7 @@ go test -race -count=1 ./...
 scripts/integration-test.sh ./cmd/... ./internal/...      # needs the Postgres and Redis containers
 gofmt -l cmd internal
 npm --prefix web run lint
-npx --prefix web tsc --noEmit
+npx --prefix web tsc --noEmit -p web
 npm --prefix web run build
 python3 -m unittest discover -s .claude/hooks/tests
 ```

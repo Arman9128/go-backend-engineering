@@ -263,7 +263,7 @@ class DeveloperShellTests(HookTestCase):
     def test_build_vet_and_unit_tests(self):
         for command in ("go build ./...", "go vet ./internal/tasks/", "go test ./internal/tasks/",
                         "go test -race -count=1 -run TestX ./internal/tasks/...", "gofmt -l internal/tasks/service.go",
-                        "npx --prefix web tsc --noEmit", "npm --prefix web run lint"):
+                        "npx --prefix web tsc --noEmit -p web", "npm --prefix web run lint"):
             with self.subTest(command=command):
                 self.assertIsNone(self.bash("full-stack-developer", command))
 
@@ -274,7 +274,9 @@ class DeveloperShellTests(HookTestCase):
 
     def test_other_commands_are_denied(self):
         for command in ("python3 -c 'print(1)'", "go run ./cmd/api", "go test -exec sh ./...",
-                        "scripts/integration-test.sh ./..."):
+                        "scripts/integration-test.sh ./...",
+                        # Without -p web, tsc runs from the root and checks nothing.
+                        "npx --prefix web tsc --noEmit"):
             with self.subTest(command=command):
                 self.assertEqual(self.bash("full-stack-developer", command), "deny")
 
@@ -332,3 +334,51 @@ class ReadTests(HookTestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class QuotedOperatorTests(HookTestCase):
+    def test_alternation_inside_quotes_is_a_test_filter(self):
+        for command in ("go test -run 'TestA|TestB' ./internal/tasks/",
+                        'go test -run "TestA|TestB" ./internal/tasks/',
+                        "scripts/integration-test.sh -v -run 'BoardActivity|ActivityBefore' ./internal/storage/ ./internal/httpapi/",
+                        "go test -run='TestA|TestB' ./internal/tasks/"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.bash("test-validator", command))
+
+    def test_operators_outside_quotes_are_denied(self):
+        for command in ("go test -run TestA|TestB ./internal/tasks/",
+                        "go test ./... | cat", "go test ./...|cat", "go test ./... ; ls",
+                        "go test ./... >out.txt", "go test ./... 2>&1", "go test ./... &",
+                        "go test -run 'A' ./... || true", "( go test ./... )"):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash("test-validator", command), "deny")
+
+    def test_substitution_is_denied_even_in_quotes(self):
+        for command in ('go test -run "$(id)" ./...', "go test -run '$(id)' ./...",
+                        'go test -run "`id`" ./...', "go test -run 'A\nB' ./..."):
+            with self.subTest(command=command):
+                self.assertEqual(self.bash("test-validator", command), "deny")
+
+    def test_unbalanced_quotes_are_denied(self):
+        self.assertEqual(self.bash("test-validator", "go test -run 'A|B ./..."), "deny")
+
+
+class EnvExampleTests(HookTestCase):
+    def test_env_example_is_not_a_secret(self):
+        (self.root / ".env.example").write_text("ACTIVITY_RETENTION_DAYS=0\n")
+        self.assert_allowed("orchestrator", "Read", {"file_path": self.path(".env.example")})
+        self.assertIsNone(self.bash("orchestrator", "cat .env.example"))
+        self.assertEqual(self.bash("orchestrator", "git diff -- .env.example"), None)
+        self.assertEqual(self.bash("orchestrator", "git add .env.example"), "ask")
+
+    def test_developer_may_edit_env_example_when_listed(self):
+        task = dict(self.active_task, allowed_paths=["internal/tasks/service.go", ".env.example"])
+        self.write_task(task)
+        self.assert_allowed("full-stack-developer", "Edit", {"file_path": self.path(".env.example")})
+
+    def test_other_env_files_stay_secret(self):
+        for name in (".env", ".env.local", ".env.production", ".env.example.local", ".env.examples"):
+            with self.subTest(name=name):
+                self.assert_denied("orchestrator", "Read", {"file_path": self.path(name)})
+                self.assertEqual(self.bash("orchestrator", f"cat {name}"), "deny")
+                self.assertEqual(self.bash("orchestrator", f"git add {name}"), "deny")

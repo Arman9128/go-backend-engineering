@@ -45,12 +45,14 @@ APPROVED = "IMPLEMENTATION_APPROVED"
 CLOSED = {"COMPLETED", "CANCELLED"}
 TASK_LEVELS = {"S", "M", "L"}
 
-# Shell syntax that could chain, redirect, background or substitute commands.
-SHELL_METACHARACTERS = (";", "&", "|", ">", "<", "`", "$(", "\n", "\r")
+# Substitution and line breaks run commands even inside double quotes.
+ALWAYS_FORBIDDEN = ("`", "$(", "\n", "\r")
+# Outside quotes these chain, pipe, redirect, background or group commands.
+SHELL_OPERATORS = set("();<>|&")
 
 GO_TEST_FLAGS = {"-race", "-count=1", "-v", "-short", "-cover"}
 GO_PACKAGE = re.compile(r"^\./(\.\.\.|(cmd|internal)(/[A-Za-z0-9_-]+)*(/\.\.\.)?/?)$")
-GO_RUN_FILTER = re.compile(r"^[A-Za-z0-9_^$.*()/-]+$")
+GO_RUN_FILTER = re.compile(r"^[A-Za-z0-9_^$.*()/|-]+$")
 INTEGRATION_ENV = {"POSTGRES_INTEGRATION", "REDIS_INTEGRATION"}
 
 GIT_READ_SUBCOMMANDS = {"status", "diff", "log", "show", "ls-files"}
@@ -62,7 +64,7 @@ GIT_FORBIDDEN_OPTIONS = (
 ORCHESTRATOR_READ_COMMANDS = {"ls", "cat", "head", "tail", "wc", "grep"}
 
 SECRET_TEXT = re.compile(
-    r"(^|[/\\\s=:'\"])\.env|(^|/)\.git(/|$)|\.ssh|\.aws|credentials|id_rsa|id_ed25519"
+    r"(^|[/\\\s=:'\"])\.env(?!\.example(?![\w.-]))|(^|/)\.git(/|$)|\.ssh|\.aws|credentials|id_rsa|id_ed25519"
     r"|\.(pem|key|p12|pfx)$",
     re.IGNORECASE,
 )
@@ -116,7 +118,7 @@ def is_secret(path):
     for part in path.parts:
         if part in {".git", ".ssh", ".aws", "credentials", "id_rsa", "id_ed25519"}:
             return True
-        if part == ".env" or part.startswith(".env."):
+        if part == ".env" or (part.startswith(".env.") and part != ".env.example"):
             return True
     return path.suffix.lower() in {".pem", ".key", ".p12", ".pfx"}
 
@@ -252,11 +254,17 @@ def check_edit(role, tool, tool_input):
 def parse(command):
     if not isinstance(command, str) or not command.strip():
         return None
-    if any(token in command for token in SHELL_METACHARACTERS):
+    if any(token in command for token in ALWAYS_FORBIDDEN):
         return None
+    # Split like the shell: operators outside quotes become tokens of their
+    # own; inside quotes, as in -run 'A|B', they stay part of a word.
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
     try:
-        parts = shlex.split(command)
+        parts = list(lexer)
     except ValueError:
+        return None
+    if any(part and set(part) <= SHELL_OPERATORS for part in parts):
         return None
     return parts or None
 
@@ -309,7 +317,8 @@ def web_ok(name, args):
     if name == "npm":
         return args in (["--prefix", "web", "run", "lint"], ["--prefix", "web", "run", "build"])
     if name == "npx":
-        return args == ["--prefix", "web", "tsc", "--noEmit"]
+        # -p web: npx runs tsc from the repository root, which has no tsconfig.
+        return args == ["--prefix", "web", "tsc", "--noEmit", "-p", "web"]
     return False
 
 

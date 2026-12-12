@@ -16,7 +16,7 @@ Run from the repository root, one command per call, with no pipes, `&&`, `;` or 
 - `scripts/integration-test.sh ./cmd/... ./internal/...` — integration tests against the local PostgreSQL and Redis; the script loads the settings from `.env` itself. Never read or print `.env`.
 - `gofmt -l cmd internal`
 - `staticcheck ./...`, `govulncheck ./...` (if installed)
-- `npm --prefix web run lint`, `npm --prefix web run build`, `npx --prefix web tsc --noEmit`
+- `npm --prefix web run lint`, `npm --prefix web run build`, `npx --prefix web tsc --noEmit -p web`
 - `python3 -m unittest discover -s .claude/hooks/tests`
 
 Run exactly the commands the Orchestrator asks for. If a command is denied or a tool is missing, report it as not run, with the exact message.
