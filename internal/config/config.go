@@ -29,6 +29,9 @@ type Config struct {
 	// SMTP sends board invitations; nil when SMTP_HOST is unset, and then
 	// only registered users can be added to boards.
 	SMTP *SMTPConfig
+	// ActivityRetentionDays is how long task and board activity is kept.
+	// Zero keeps it forever; a positive value enables a daily cleanup.
+	ActivityRetentionDays int
 }
 
 // SMTPConfig describes the mail server. Security is "tls" (STARTTLS,
@@ -47,6 +50,10 @@ type SMTPConfig struct {
 // defaultTrustedProxies trusts proxies on the same host, such as the
 // Next.js server in local development.
 const defaultTrustedProxies = "127.0.0.0/8,::1"
+
+// MaxActivityRetentionDays bounds ACTIVITY_RETENTION_DAYS at about 100
+// years, so the cleanup cutoff is always a sensible date in the past.
+const MaxActivityRetentionDays = 36500
 
 func normalizeOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
@@ -148,19 +155,28 @@ func Load() (*Config, error) {
 		trustedProxies = defaultTrustedProxies
 	}
 
+	retentionDays := 0
+	if value := strings.TrimSpace(os.Getenv("ACTIVITY_RETENTION_DAYS")); value != "" {
+		retentionDays, err = strconv.Atoi(value)
+		if err != nil || retentionDays < 0 || retentionDays > MaxActivityRetentionDays {
+			return nil, fmt.Errorf("invalid ACTIVITY_RETENTION_DAYS: must be 0 (keep forever) or a number of days from 1 to %d", MaxActivityRetentionDays)
+		}
+	}
+
 	cfg := &Config{
-		TrustedProxies: trustedProxies,
-		HTTPAddr:       httpAddr,
-		CookieSecure:   cookieSecure,
-		AppOrigin:      appOrigin,
-		RedisAddr:      redisAddr,
-		WorkerCount:    workerCount,
-		DBHost:         os.Getenv("DB_HOST"),
-		DBPort:         port,
-		DBUser:         os.Getenv("DB_USER"),
-		DBPassword:     os.Getenv("DB_PASSWORD"),
-		DBName:         os.Getenv("DB_NAME"),
-		DBSSLMode:      os.Getenv("DB_SSLMODE"),
+		ActivityRetentionDays: retentionDays,
+		TrustedProxies:        trustedProxies,
+		HTTPAddr:              httpAddr,
+		CookieSecure:          cookieSecure,
+		AppOrigin:             appOrigin,
+		RedisAddr:             redisAddr,
+		WorkerCount:           workerCount,
+		DBHost:                os.Getenv("DB_HOST"),
+		DBPort:                port,
+		DBUser:                os.Getenv("DB_USER"),
+		DBPassword:            os.Getenv("DB_PASSWORD"),
+		DBName:                os.Getenv("DB_NAME"),
+		DBSSLMode:             os.Getenv("DB_SSLMODE"),
 	}
 
 	smtp, err := loadSMTP()

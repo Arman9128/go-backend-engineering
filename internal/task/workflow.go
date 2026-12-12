@@ -18,6 +18,14 @@ type WorkflowStorage interface {
 	DeleteBoardStatusContext(ctx context.Context, actor Actor, deletion StatusDeletion) error
 }
 
+// BoardActivityStorage lists the history of a board's workflow, newest
+// first. Members of any role read it while the board exists; administrators
+// read it on any board, and after the board is deleted. Anyone else gets
+// ErrBoardNotFound.
+type BoardActivityStorage interface {
+	ListBoardActivityContext(ctx context.Context, actor Actor, boardID int64, limit, offset int) ([]BoardActivity, int, error)
+}
+
 const maxStatusNameLength = 50
 
 var statusColorPattern = regexp.MustCompile(`^#[0-9a-f]{6}$`)
@@ -77,6 +85,33 @@ func (s *Service) ListBoardStatuses(ctx context.Context, actor Actor, boardID in
 		return nil, fmt.Errorf("list statuses of board %d: %w", boardID, err)
 	}
 	return statuses, nil
+}
+
+// ListBoardActivity returns one page of the board's workflow history and the
+// total number of entries.
+func (s *Service) ListBoardActivity(
+	ctx context.Context,
+	actor Actor,
+	boardID int64,
+	limit, offset int,
+) ([]BoardActivity, int, error) {
+	const operation = "list board activity"
+	if err := validateMemberRequest(ctx, operation, actor, boardID); err != nil {
+		return nil, 0, err
+	}
+	if !ValidPage(limit, offset) {
+		return nil, 0, fmt.Errorf("%s: invalid pagination", operation)
+	}
+	storage, ok := s.storage.(BoardActivityStorage)
+	if !ok {
+		return nil, 0, fmt.Errorf("%s: storage does not support board activity", operation)
+	}
+
+	items, total, err := storage.ListBoardActivityContext(ctx, actor, boardID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list activity of board %d: %w", boardID, err)
+	}
+	return items, total, nil
 }
 
 func (s *Service) CreateBoardStatus(ctx context.Context, actor Actor, boardID int64, draft StatusDraft) (BoardStatus, error) {

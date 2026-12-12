@@ -19,6 +19,18 @@ type WorkflowService interface {
 	DeleteBoardStatus(ctx context.Context, actor task.Actor, deletion task.StatusDeletion) error
 }
 
+// BoardActivityService lists the workflow history of a board.
+type BoardActivityService interface {
+	ListBoardActivity(ctx context.Context, actor task.Actor, boardID int64, limit, offset int) ([]task.BoardActivity, int, error)
+}
+
+type boardActivityListResponse struct {
+	Items  []task.BoardActivity `json:"items"`
+	Total  int                  `json:"total"`
+	Limit  int                  `json:"limit"`
+	Offset int                  `json:"offset"`
+}
+
 // statusRequest is the body of status creation and update. Omitted fields
 // are left unchanged by an update.
 type statusRequest struct {
@@ -93,6 +105,37 @@ func (h *Handler) registerWorkflowRoutes(mux *http.ServeMux, identityHandler *Id
 	mux.Handle("PUT /boards/{id}/statuses/order", mutation(h.reorderBoardStatuses))
 	mux.Handle("PATCH /boards/{id}/statuses/{statusId}", mutation(h.updateBoardStatus))
 	mux.Handle("DELETE /boards/{id}/statuses/{statusId}", mutation(h.deleteBoardStatus))
+
+	if activityService, ok := service.(BoardActivityService); ok {
+		mux.Handle("GET /boards/{id}/activity", identityHandler.RequireAuthentication(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.listBoardActivity(w, r, activityService)
+		})))
+	}
+}
+
+// listBoardActivity returns one page of the board's workflow history,
+// newest first, with the same pagination as task activity.
+func (h *Handler) listBoardActivity(w http.ResponseWriter, r *http.Request, service BoardActivityService) {
+	actor, boardID, _, ok := workflowRequest(w, r, false)
+	if !ok {
+		return
+	}
+
+	limit, offset, ok := parseTaskListPagination(r)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid pagination parameters"})
+		return
+	}
+
+	items, total, err := service.ListBoardActivity(r.Context(), actor, boardID, limit, offset)
+	if err != nil {
+		writeWorkflowError(w, err, "failed to list board activity")
+		return
+	}
+	if items == nil {
+		items = make([]task.BoardActivity, 0)
+	}
+	writeJSON(w, http.StatusOK, boardActivityListResponse{Items: items, Total: total, Limit: limit, Offset: offset})
 }
 
 // workflowRequest authenticates the caller and parses the board ID and,

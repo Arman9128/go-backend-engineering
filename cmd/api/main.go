@@ -217,6 +217,17 @@ func run(ctx context.Context, cfg *config.Config, opts runOptions) error {
 		runSessionCleanup(cleanupCtx, identityRepository, time.Hour)
 	}()
 
+	activityCleanupDone := make(chan struct{})
+	if cfg.ActivityRetentionDays > 0 {
+		go func() {
+			defer close(activityCleanupDone)
+			runActivityCleanup(cleanupCtx, taskStorage, cfg.ActivityRetentionDays, activityCleanupInterval)
+		}()
+	} else {
+		close(activityCleanupDone)
+		log.Println("Activity retention: history is kept forever (ACTIVITY_RETENTION_DAYS=0)")
+	}
+
 	go func() {
 		log.Printf("Task worker pool starting: workers=%d", cfg.WorkerCount)
 		workerDone <- taskPool.Run(workerCtx)
@@ -286,6 +297,7 @@ func run(ctx context.Context, cfg *config.Config, opts runOptions) error {
 
 	cancelCleanup()
 	<-cleanupDone
+	<-activityCleanupDone
 
 	cancelWorker()
 	if !workerFinished {
@@ -385,6 +397,58 @@ func runOutboxPublisher(
 			log.Println("Outbox publisher stopped")
 			return
 		case <-wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+// The task service serves the board activity route; without this method the
+// route would not be registered.
+var _ httpapi.BoardActivityService = (*task.Service)(nil)
+
+// activityCleanupInterval is how often old activity history is deleted.
+const activityCleanupInterval = 24 * time.Hour
+
+// activityCleaner deletes task and board activity older than a cutoff.
+type activityCleaner interface {
+	DeleteActivityBefore(ctx context.Context, cutoff time.Time, batchSize int) (storage.ActivityCleanupResult, error)
+}
+
+// runActivityCleanup deletes task and board activity older than
+// retentionDays, once at start and then every interval, until ctx is done.
+// A retentionDays of 0 or less keeps the history forever: it returns at once.
+func runActivityCleanup(
+	ctx context.Context,
+	cleaner activityCleaner,
+	retentionDays int,
+	interval time.Duration,
+) {
+	if retentionDays <= 0 {
+		return
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	log.Printf("Activity cleanup started: retention=%d days", retentionDays)
+
+	for {
+		// AddDate cannot overflow the way a Duration of many days can, so
+		// the cutoff always lies retentionDays in the past.
+		cutoff := time.Now().AddDate(0, 0, -retentionDays)
+		result, err := cleaner.DeleteActivityBefore(ctx, cutoff, storage.ActivityCleanupBatchSize)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("Activity cleanup error: %v", err)
+			}
+		} else if result.TaskActivity > 0 || result.BoardActivity > 0 {
+			log.Printf("Old activity deleted: task=%d board=%d", result.TaskActivity, result.BoardActivity)
+		}
+
+		select {
+		case <-ctx.Done():
+			log.Println("Activity cleanup stopped")
+			return
 		case <-ticker.C:
 		}
 	}

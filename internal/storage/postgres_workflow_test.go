@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -34,6 +35,366 @@ func (f *storageFixture) workflowEvents(boardID int64) []string {
 		changes = append(changes, change)
 	}
 	return changes
+}
+
+type boardActivityRow struct {
+	actorID *uuid.UUID
+	action  string
+	details map[string]any
+}
+
+// boardActivity returns the board's workflow history, oldest first.
+func (f *storageFixture) boardActivity(boardID int64) []boardActivityRow {
+	f.t.Helper()
+
+	rows, err := f.db.QueryContext(f.ctx, `
+		SELECT actor_id, action, details FROM board_activity WHERE board_id = $1 ORDER BY id
+	`, boardID)
+	if err != nil {
+		f.t.Fatalf("query board activity: %v", err)
+	}
+	defer rows.Close()
+
+	var entries []boardActivityRow
+	for rows.Next() {
+		var (
+			entry   boardActivityRow
+			actor   uuid.NullUUID
+			details []byte
+		)
+		if err := rows.Scan(&actor, &entry.action, &details); err != nil {
+			f.t.Fatalf("scan board activity: %v", err)
+		}
+		if actor.Valid {
+			entry.actorID = &actor.UUID
+		}
+		if err := json.Unmarshal(details, &entry.details); err != nil {
+			f.t.Fatalf("decode board activity details: %v", err)
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		f.t.Fatalf("iterate board activity: %v", err)
+	}
+	return entries
+}
+
+// jsonIDs converts a JSON array of numbers to IDs.
+func jsonIDs(t *testing.T, value any) []int64 {
+	t.Helper()
+	list, ok := value.([]any)
+	if !ok {
+		t.Fatalf("value %v is not a list", value)
+	}
+	ids := make([]int64, len(list))
+	for i, item := range list {
+		number, ok := item.(float64)
+		if !ok {
+			t.Fatalf("list item %v is not a number", item)
+		}
+		ids[i] = int64(number)
+	}
+	return ids
+}
+
+func TestPostgresStorageWorkflowRecordsBoardActivity(t *testing.T) {
+	f := newStorageFixture(t)
+	ownerID := f.createUser("history-owner")
+	owner := task.Actor{ID: ownerID}
+	board := f.threeColumnBoard(ownerID, "History board")
+	s := f.statuses(board.ID)
+
+	count := func() int {
+		t.Helper()
+		return len(f.boardActivity(board.ID))
+	}
+
+	// Created.
+	review, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
+		Name: strPtr("Review"), Color: strPtr("#aa00ff"),
+	})
+	if err != nil {
+		t.Fatalf("create status: %v", err)
+	}
+	entries := f.boardActivity(board.ID)
+	if len(entries) != 1 {
+		t.Fatalf("activity after creation = %+v, want one entry", entries)
+	}
+	created := entries[0]
+	if created.action != task.BoardActivityStatusCreated || created.actorID == nil || *created.actorID != ownerID ||
+		created.details["status_id"] != float64(review.ID) || created.details["name"] != "Review" ||
+		created.details["color"] != "#aa00ff" || created.details["is_initial"] != false || created.details["is_final"] != false {
+		t.Errorf("creation entry = %+v", created)
+	}
+
+	// Failed changes record nothing: a duplicate name, a stale reorder, a
+	// refused deletion, and a forbidden change.
+	if _, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
+		Name: strPtr("review"), Color: strPtr("#000000"),
+	}); !errors.Is(err, task.ErrStatusExists) {
+		t.Fatalf("duplicate name error = %v, want ErrStatusExists", err)
+	}
+	if _, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, review.ID, task.StatusDraft{
+		Name: strPtr(s[0].Name),
+	}); !errors.Is(err, task.ErrStatusExists) {
+		t.Fatalf("rename to an existing name error = %v, want ErrStatusExists", err)
+	}
+	if _, err := f.storage.ReorderBoardStatusesContext(f.ctx, owner, board.ID, []int64{s[0].ID, s[1].ID}); !errors.Is(err, task.ErrWorkflowConflict) {
+		t.Fatalf("stale reorder error = %v, want ErrWorkflowConflict", err)
+	}
+	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{BoardID: board.ID, StatusID: s[0].ID}); !errors.Is(err, task.ErrWorkflowConflict) {
+		t.Fatalf("deleting the initial status error = %v, want ErrWorkflowConflict", err)
+	}
+	strangerID := f.createUser("history-stranger")
+	if _, err := f.storage.CreateBoardStatusContext(f.ctx, task.Actor{ID: strangerID}, board.ID, task.StatusDraft{
+		Name: strPtr("Hidden"), Color: strPtr("#000000"),
+	}); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Fatalf("stranger creating a status error = %v, want ErrBoardNotFound", err)
+	}
+	if got := count(); got != 1 {
+		t.Fatalf("activity entries after failed changes = %d, want 1", got)
+	}
+
+	// Updated: only the changed fields, with old and new values.
+	if _, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, review.ID, task.StatusDraft{
+		Name: strPtr("Design review"), Color: strPtr("#aa00ff"), IsInitial: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("update status: %v", err)
+	}
+	entries = f.boardActivity(board.ID)
+	if len(entries) != 2 {
+		t.Fatalf("activity after update = %d entries, want 2", len(entries))
+	}
+	updated := entries[1]
+	oldValues, _ := updated.details["old"].(map[string]any)
+	newValues, _ := updated.details["new"].(map[string]any)
+	if updated.action != task.BoardActivityStatusUpdated || updated.details["status_id"] != float64(review.ID) ||
+		updated.details["name"] != "Design review" ||
+		len(oldValues) != 2 || oldValues["name"] != "Review" || oldValues["is_initial"] != false ||
+		len(newValues) != 2 || newValues["name"] != "Design review" || newValues["is_initial"] != true {
+		t.Errorf("update entry = %+v, want name and is_initial changes only", updated)
+	}
+
+	// An update that changes nothing still writes one entry, with no fields.
+	if _, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, review.ID, task.StatusDraft{
+		Color: strPtr("#aa00ff"),
+	}); err != nil {
+		t.Fatalf("no-op update: %v", err)
+	}
+	entries = f.boardActivity(board.ID)
+	if len(entries) != 3 {
+		t.Fatalf("activity after no-op update = %d entries, want 3", len(entries))
+	}
+	if oldValues, _ := entries[2].details["old"].(map[string]any); entries[2].action != task.BoardActivityStatusUpdated || len(oldValues) != 0 {
+		t.Errorf("no-op update entry = %+v, want empty old values", entries[2])
+	}
+
+	// Reordered: the old and new column order.
+	before := []int64{s[0].ID, s[1].ID, s[2].ID, review.ID}
+	after := []int64{review.ID, s[2].ID, s[1].ID, s[0].ID}
+	if _, err := f.storage.ReorderBoardStatusesContext(f.ctx, owner, board.ID, after); err != nil {
+		t.Fatalf("reorder statuses: %v", err)
+	}
+	entries = f.boardActivity(board.ID)
+	if len(entries) != 4 || entries[3].action != task.BoardActivityStatusesReordered {
+		t.Fatalf("activity after reorder = %+v", entries)
+	}
+	assertIDs(t, "old order", jsonIDs(t, entries[3].details["old_order"]), before)
+	assertIDs(t, "new order", jsonIDs(t, entries[3].details["new_order"]), after)
+
+	// Deleted, with the target and the number of moved tasks.
+	moving := f.saveTask(ownerID, board.ID, "history-move")
+	if err := f.storage.MoveTaskForUserContext(f.ctx, ownerID, task.TaskMove{
+		BoardID: board.ID, TaskID: moving.ID, StatusID: s[1].ID, TaskIDs: []int64{moving.ID},
+	}); err != nil {
+		t.Fatalf("move task: %v", err)
+	}
+	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{
+		BoardID: board.ID, StatusID: s[1].ID, TargetStatusID: review.ID,
+	}); err != nil {
+		t.Fatalf("delete status with tasks: %v", err)
+	}
+	entries = f.boardActivity(board.ID)
+	if len(entries) != 5 {
+		t.Fatalf("activity after deletion = %d entries, want 5", len(entries))
+	}
+	deleted := entries[4]
+	if deleted.action != task.BoardActivityStatusDeleted || deleted.details["status_id"] != float64(s[1].ID) ||
+		deleted.details["name"] != s[1].Name || deleted.details["target_status_id"] != float64(review.ID) ||
+		deleted.details["moved_tasks"] != float64(1) {
+		t.Errorf("deletion entry = %+v", deleted)
+	}
+
+	// Deleting an empty status records no target.
+	extra, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
+		Name: strPtr("Extra"), Color: strPtr("#123456"),
+	})
+	if err != nil {
+		t.Fatalf("create extra status: %v", err)
+	}
+	if err := f.storage.DeleteBoardStatusContext(f.ctx, owner, task.StatusDeletion{BoardID: board.ID, StatusID: extra.ID}); err != nil {
+		t.Fatalf("delete empty status: %v", err)
+	}
+	entries = f.boardActivity(board.ID)
+	last := entries[len(entries)-1]
+	if len(entries) != 7 || last.action != task.BoardActivityStatusDeleted {
+		t.Fatalf("activity after deleting an empty status = %+v", entries)
+	}
+	if _, ok := last.details["target_status_id"]; ok {
+		t.Errorf("empty status deletion entry = %+v, want no target", last)
+	}
+	if _, ok := last.details["moved_tasks"]; ok {
+		t.Errorf("empty status deletion entry = %+v, want no moved tasks", last)
+	}
+
+	// Every change also queued exactly one event.
+	if events := f.workflowEvents(board.ID); len(events) != len(entries) {
+		t.Errorf("workflow events = %d, activity entries = %d; want one each per change", len(events), len(entries))
+	}
+}
+
+func TestPostgresStorageBoardActivityColorFinalAndSameOrder(t *testing.T) {
+	f := newStorageFixture(t)
+	ownerID := f.createUser("history-details")
+	owner := task.Actor{ID: ownerID}
+	board := f.threeColumnBoard(ownerID, "History details")
+	s := f.statuses(board.ID)
+
+	// Color and the final flag: only those fields, with old and new values.
+	if _, err := f.storage.UpdateBoardStatusContext(f.ctx, owner, board.ID, s[1].ID, task.StatusDraft{
+		Color: strPtr("#0a0b0c"), IsFinal: boolPtr(true),
+	}); err != nil {
+		t.Fatalf("update color and final flag: %v", err)
+	}
+	entries := f.boardActivity(board.ID)
+	if len(entries) != 1 || entries[0].action != task.BoardActivityStatusUpdated {
+		t.Fatalf("activity after update = %+v, want one update", entries)
+	}
+	oldValues, _ := entries[0].details["old"].(map[string]any)
+	newValues, _ := entries[0].details["new"].(map[string]any)
+	if entries[0].details["status_id"] != float64(s[1].ID) || entries[0].details["name"] != s[1].Name ||
+		len(oldValues) != 2 || oldValues["color"] != s[1].Color || oldValues["is_final"] != false ||
+		len(newValues) != 2 || newValues["color"] != "#0a0b0c" || newValues["is_final"] != true {
+		t.Errorf("update entry = %+v, want color and is_final changes only", entries[0])
+	}
+
+	// A reorder to the current order is still recorded, once, with equal
+	// old and new orders.
+	same := []int64{s[0].ID, s[1].ID, s[2].ID}
+	if _, err := f.storage.ReorderBoardStatusesContext(f.ctx, owner, board.ID, same); err != nil {
+		t.Fatalf("reorder to the same order: %v", err)
+	}
+	entries = f.boardActivity(board.ID)
+	if len(entries) != 2 || entries[1].action != task.BoardActivityStatusesReordered {
+		t.Fatalf("activity after same-order reorder = %+v, want two entries", entries)
+	}
+	assertIDs(t, "old order", jsonIDs(t, entries[1].details["old_order"]), same)
+	assertIDs(t, "new order", jsonIDs(t, entries[1].details["new_order"]), same)
+	if events := f.workflowEvents(board.ID); len(events) != 2 {
+		t.Errorf("workflow events = %v, want two", events)
+	}
+}
+
+func TestPostgresStorageListBoardActivity(t *testing.T) {
+	f := newStorageFixture(t)
+	ownerID := f.createUser("activity-owner")
+	owner := task.Actor{ID: ownerID}
+	board := f.createBoard(ownerID, "Activity board")
+	editorID, viewerID, strangerID, adminID := f.createUser("activity-editor"), f.createUser("activity-viewer"),
+		f.createUser("activity-stranger"), f.createUser("activity-admin")
+	for _, member := range []struct {
+		id   uuid.UUID
+		role string
+	}{{editorID, task.BoardRoleEditor}, {viewerID, task.BoardRoleViewer}} {
+		if _, err := f.db.ExecContext(f.ctx, `
+			INSERT INTO board_members (board_id, user_id, role) VALUES ($1, $2, $3)
+		`, board.ID, member.id, member.role); err != nil {
+			t.Fatalf("add member: %v", err)
+		}
+	}
+
+	var created []int64
+	for _, name := range []string{"First", "Second", "Third"} {
+		status, err := f.storage.CreateBoardStatusContext(f.ctx, owner, board.ID, task.StatusDraft{
+			Name: strPtr(name), Color: strPtr("#336699"),
+		})
+		if err != nil {
+			t.Fatalf("create status %s: %v", name, err)
+		}
+		created = append(created, status.ID)
+	}
+
+	// Every member and an administrator read the history, newest first.
+	admin := task.Actor{ID: adminID, Admin: true}
+	for name, actor := range map[string]task.Actor{
+		"owner":  owner,
+		"editor": {ID: editorID},
+		"viewer": {ID: viewerID},
+		"admin":  admin,
+	} {
+		items, total, err := f.storage.ListBoardActivityContext(f.ctx, actor, board.ID, 2, 0)
+		if err != nil {
+			t.Fatalf("%s listing activity: %v", name, err)
+		}
+		if total != 3 || len(items) != 2 {
+			t.Fatalf("%s: %d items of %d, want 2 of 3", name, len(items), total)
+		}
+		if items[0].Details["name"] != "Third" || items[1].Details["name"] != "Second" {
+			t.Errorf("%s: page = %+v, want newest first", name, items)
+		}
+		first := items[0]
+		if first.BoardID != board.ID || first.Action != task.BoardActivityStatusCreated ||
+			first.ActorID == nil || *first.ActorID != ownerID || first.ActorName != "activity-owner" || first.CreatedAt.IsZero() {
+			t.Errorf("%s: entry = %+v", name, first)
+		}
+	}
+	items, total, err := f.storage.ListBoardActivityContext(f.ctx, owner, board.ID, 2, 2)
+	if err != nil || total != 3 || len(items) != 1 || items[0].Details["status_id"] != float64(created[0]) {
+		t.Fatalf("second page = %+v, %d, %v; want the oldest entry", items, total, err)
+	}
+
+	// A non-member does not learn that the board exists.
+	if _, _, err := f.storage.ListBoardActivityContext(f.ctx, task.Actor{ID: strangerID}, board.ID, 20, 0); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Errorf("stranger listing activity error = %v, want ErrBoardNotFound", err)
+	}
+	if _, _, err := f.storage.ListBoardActivityContext(f.ctx, owner, board.ID, 0, 0); err == nil {
+		t.Error("invalid page error = nil, want an error")
+	}
+
+	// After the board is deleted the history stays, for administrators only.
+	if _, err := f.db.ExecContext(f.ctx, `DELETE FROM boards WHERE id = $1`, board.ID); err != nil {
+		t.Fatalf("delete board: %v", err)
+	}
+	for name, actor := range map[string]task.Actor{"owner": owner, "viewer": {ID: viewerID}} {
+		if _, _, err := f.storage.ListBoardActivityContext(f.ctx, actor, board.ID, 20, 0); !errors.Is(err, task.ErrBoardNotFound) {
+			t.Errorf("%s listing activity of a deleted board error = %v, want ErrBoardNotFound", name, err)
+		}
+	}
+	items, total, err = f.storage.ListBoardActivityContext(f.ctx, admin, board.ID, 20, 0)
+	if err != nil || total != 3 || len(items) != 3 {
+		t.Fatalf("admin listing activity of a deleted board = %d of %d, %v; want 3 of 3", len(items), total, err)
+	}
+
+	// A board that never existed is not found, for administrators too.
+	if _, _, err := f.storage.ListBoardActivityContext(f.ctx, admin, 999999999, 20, 0); !errors.Is(err, task.ErrBoardNotFound) {
+		t.Errorf("admin listing activity of an unknown board error = %v, want ErrBoardNotFound", err)
+	}
+
+	// A deleted actor stays in the history without a name.
+	other := f.createBoard(ownerID, "Activity board 2")
+	formerAdminID := f.createUser("activity-former-admin")
+	if _, err := f.storage.CreateBoardStatusContext(f.ctx, task.Actor{ID: formerAdminID, Admin: true}, other.ID, task.StatusDraft{
+		Name: strPtr("Audit"), Color: strPtr("#336699"),
+	}); err != nil {
+		t.Fatalf("admin creating a status: %v", err)
+	}
+	if _, err := f.db.ExecContext(f.ctx, `DELETE FROM users WHERE id = $1`, formerAdminID); err != nil {
+		t.Fatalf("delete admin: %v", err)
+	}
+	items, _, err = f.storage.ListBoardActivityContext(f.ctx, owner, other.ID, 20, 0)
+	if err != nil || len(items) != 1 || items[0].ActorID != nil || items[0].ActorName != "" {
+		t.Fatalf("activity after the actor was deleted = %+v, %v; want an entry without an actor", items, err)
+	}
 }
 
 func TestPostgresStorageWorkflowCreateAndUpdate(t *testing.T) {

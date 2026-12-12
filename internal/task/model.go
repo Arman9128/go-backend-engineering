@@ -262,3 +262,27 @@ const (
 	ActivityMoved   = "moved"
 	ActivityDeleted = "deleted"
 )
+
+// BoardActivity is one change to a board's workflow. Like task activity it
+// outlives the board: after the board is deleted, only administrators can
+// read it.
+type BoardActivity struct {
+	ID      int64      `json:"id"`
+	BoardID int64      `json:"board_id"`
+	ActorID *uuid.UUID `json:"actor_id"`
+	// ActorName is the acting user's current name; empty when the user was
+	// deleted.
+	ActorName string         `json:"actor_name"`
+	Action    string         `json:"action"`
+	Details   map[string]any `json:"details"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+// Board activity actions: the workflow changes that are recorded. They match
+// the change field of the board.workflow_changed event.
+const (
+	BoardActivityStatusCreated     = "status_created"
+	BoardActivityStatusUpdated     = "status_updated"
+	BoardActivityStatusesReordered = "statuses_reordered"
+	BoardActivityStatusDeleted     = "status_deleted"
+)

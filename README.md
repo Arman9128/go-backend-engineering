@@ -154,9 +154,14 @@ The following functionality has already been implemented in the repository.
 ### Activity History
 
 - Task activity records for creation, field edits, moves (including moves caused by deleting a status), and deletion.
-- Each record stores the acting user, a timestamp, and the change details.
-- Paginated activity API (`GET /tasks/{id}/activity`) with owner and administrator access checks.
-- Activity history view in the dashboard.
+- Board workflow history: every column change is recorded in `board_activity` in the same transaction as the change and its `board.workflow_changed` event — `status_created` (name, color, initial and final flags), `status_updated` (the changed fields with their old and new values; an update that changes nothing is recorded too), `statuses_reordered` (old and new column order) and `status_deleted` (name, and the target column and number of moved tasks when tasks were moved). A failed change records nothing. Board names, labels, members and invitations are not recorded.
+- Each record stores the acting user, a timestamp, and the change details. A deleted user's records stay, without the user.
+- Paginated activity APIs, newest first, with `items`, `total`, `limit` (1–100, default 20) and `offset`: `GET /tasks/{id}/activity` and `GET /boards/{id}/activity` (board entries also carry `actor_name`).
+- Access rules:
+  - Task history: members of the task's board (any role) and administrators; anyone else gets `404`. After the task is deleted, only administrators can read its history.
+  - Board workflow history: members of the board (owner, editor, viewer) and administrators; anyone else gets `404`, as for the board. After the board is deleted, only administrators can read its history, while any remains.
+- Retention: history is kept forever by default. `ACTIVITY_RETENTION_DAYS=N` (an integer from 1 to 36500) makes the API delete task and board activity older than N days, once at start and then every 24 hours, in batches of 1000 rows; `0` or unset keeps everything, and a negative, larger or non-numeric value stops the API at start.
+- Activity history view in the dashboard; a **Workflow history** list (who, when, what) in the board's workflow editor, reloaded whenever the board's columns change.
 
 ### Distributed Processing
 
@@ -221,7 +226,7 @@ The following functionality has already been implemented in the repository.
 - Label picker in the task popup, which can also create a label; label chips on Kanban cards and in the dashboard list; a label filter and a **Labels** panel (add, rename, recolor, delete) on the Kanban board.
 - Due date picker in the task popup; due badges on Kanban cards and a due column on the dashboard, amber on the day and red once overdue.
 - Comments in the task popup: add, edit your own, delete, and load more; a comment count on Kanban cards. Open popups reload comments when another browser changes them.
-- Next.js API proxy routes for boards, board tasks, members, and workflow statuses.
+- Next.js API proxy routes for boards, board tasks, members, workflow statuses, and board workflow history.
 - Kanban columns rendered from the board's workflow, and the workflow editor.
 - Dashboard task statistics by priority.
 - Live connection status.
@@ -237,6 +242,7 @@ The following functionality has already been implemented in the repository.
 - Transaction rollback tests that force Outbox insert failures.
 - Concurrency test for simultaneous task moves on one board.
 - Workflow integration tests: template statuses, create and edit, permissions, reorder, and deletion that moves tasks.
+- Activity history tests: one `board_activity` entry per workflow change with the expected details and none for a failed change; who may read board history, also after the board is deleted; retention deleting only rows older than the cutoff from both history tables, across several batches.
 - Outbox retry tests against PostgreSQL: a failing event does not block other tasks, per-task order is kept, and retries stop after the attempt limit.
 - Go race detector.
 - `go vet` static analysis.
@@ -384,7 +390,7 @@ Status: IN PROGRESS
 
 ### Phase 5 — Real-time Collaboration
 
-Status: IN PROGRESS
+Status: DONE
 
 Extend the existing WebSocket implementation to synchronize all relevant board and task operations.
 
@@ -414,16 +420,16 @@ Architectural requirement: PostgreSQL remains the source of truth. Persistent st
 
 ### Phase 6 — Activity History
 
-Status: IN PROGRESS
+Status: DONE
 
 - [x] Record task creation and deletion.
 - [x] Record task field changes.
 - [x] Record status and position changes.
-- [ ] Record workflow configuration changes.
+- [x] Record workflow configuration changes (column created, updated, reordered and deleted; `GET /boards/{id}/activity`).
 - [x] Associate each activity with the responsible user.
 - [x] Store timestamps and relevant change details.
 - [x] Provide an activity history interface.
-- [ ] Define access and retention rules.
+- [x] Define access and retention rules (board members and administrators read the history, administrators also after deletion; `ACTIVITY_RETENTION_DAYS`, forever by default).
 
 ### Phase 7 — Extended Project Management
 
@@ -626,6 +632,14 @@ Migration 014 replaces the fixed task statuses (`pending`, `processing`, `comple
 - **Deleting a column.** Its tasks move to the target column in one statement, after the target's own tasks, and each gets a `moved` activity with `reason: status_deleted`. Clients learn about it from a single `board.workflow_changed` event and reload the board, instead of one event per task.
 - **Removed legacy.** Board-less tasks, the in-memory storage, the unauthenticated task routes, `PATCH /tasks/{id}/status`, and the `task.status_changed` event were removed. Migration 014 deletes tasks without a board.
 
+### Activity history and retention
+
+Migration 027 creates `board_activity` (`board_id`, `actor_id`, `action`, `details` JSONB, `created_at`) and adds `created_at` indexes to it and to `task_activity`.
+
+- **Recorded with the change.** `recordWorkflowChange` writes the history entry and the `board.workflow_changed` outbox event in the transaction of the workflow change, so a change, its history and its event are committed or rolled back together. An update reads the status before changing it, to record old and new values.
+- **History outlives the board.** `board_id` has no foreign key, like `task_activity.task_id`; `actor_id` references `users` with `ON DELETE SET NULL`. Members read a board's history through their membership, like the board itself; administrators also read the history of a deleted board as long as any of it remains. The access check, the count and the page are read in one read-only `REPEATABLE READ` transaction.
+- **Retention.** `ACTIVITY_RETENTION_DAYS` (default `0`: keep forever). When positive, `cmd/api` runs a cleanup once at start and then every 24 hours: it deletes rows of `task_activity` and `board_activity` older than the cutoff, oldest first, 1000 per statement, until a statement deletes fewer than 1000, so locks stay short. Each statement locks its rows with `FOR UPDATE SKIP LOCKED`, so several API instances can clean up at the same time without waiting for or deadlocking with each other. Values above 36500 days are rejected, and the cutoff is computed as a calendar date, so it is always in the past. The cleanup stops with the API. The variable is read from the environment or `.env` like the other settings.
+
 ### Rich-text descriptions and priorities
 
 Migration 015 adds `tasks.priority` (checked against the five levels, default `medium`) and converts existing plain-text descriptions to HTML: the text is escaped, wrapped in a paragraph, and line breaks become `<br>`.
@@ -641,7 +655,7 @@ Migration 017 gives every board the seven template columns and maps the old ones
 ### Board renaming and deletion
 
 - **Permissions.** Only the owner or an administrator renames or deletes a board, the same rule as for the workflow.
-- **Deletion.** The board row is locked first, which waits for task writes on the board (their foreign keys share-lock the board row) and blocks new ones; the database then cascades to tasks, comments, statuses and memberships. Task activity is kept.
+- **Deletion.** The board row is locked first, which waits for task writes on the board (their foreign keys share-lock the board row) and blocks new ones; the database then cascades to tasks, comments, statuses and memberships. Task activity and the board's workflow history are kept.
 - **Events.** A rename emits `board.updated` (`board_id`, `name`) to the board's members. A deletion emits `board.deleted` with `member_ids`: the memberships are deleted with the board, so the hub cannot look the members up and delivers it to the listed users.
 
 ### Task assignment

@@ -372,6 +372,7 @@ var authzCases = []authzCase{
 	{"delete status", http.MethodDelete, func(f authzFixture, _ *authzEnv) string {
 		return fmt.Sprintf("/boards/%d/statuses/%d?target_status_id=%d", f.BoardID, f.ExtraStatus, f.InitialStatus)
 	}, nil, manageable(noContent)},
+	{"board activity", http.MethodGet, path("/boards/%d/activity", board), nil, readable},
 
 	// Labels
 	{"list labels", http.MethodGet, path("/boards/%d/labels", board), nil, readable},
@@ -508,6 +509,51 @@ func TestAuthorizationListsHideOtherBoards(t *testing.T) {
 		if status, _ := env.do(roleAnonymous, http.MethodGet, path, nil); status != unauth {
 			t.Errorf("GET %s anonymously: status %d, want 401", path, status)
 		}
+	}
+}
+
+// TestAuthorizationBoardActivityAfterDeletion checks that a board's workflow
+// history outlives the board, for administrators only.
+func TestAuthorizationBoardActivityAfterDeletion(t *testing.T) {
+	env := newAuthzEnv(t)
+	f := env.newFixture()
+	activityPath := fmt.Sprintf("/boards/%d/activity?limit=10", f.BoardID)
+
+	var history struct {
+		Items []struct {
+			Action    string         `json:"action"`
+			ActorName string         `json:"actor_name"`
+			Details   map[string]any `json:"details"`
+		} `json:"items"`
+		Total  int `json:"total"`
+		Limit  int `json:"limit"`
+		Offset int `json:"offset"`
+	}
+	// The fixture created the "Extra" status.
+	env.must(roleViewer, http.MethodGet, activityPath, nil, ok, &history)
+	if history.Total != 1 || len(history.Items) != 1 || history.Limit != 10 || history.Offset != 0 {
+		t.Fatalf("history = %+v, want the one creation", history)
+	}
+	if entry := history.Items[0]; entry.Action != "status_created" || entry.ActorName != "Owner" || entry.Details["name"] != "Extra" {
+		t.Errorf("entry = %+v", entry)
+	}
+
+	env.must(roleOwner, http.MethodDelete, fmt.Sprintf("/boards/%d", f.BoardID), nil, noContent, nil)
+
+	want := statuses{notFound, notFound, notFound, notFound, ok, unauth}
+	for i, role := range authzRoles {
+		if status, data := env.do(role, http.MethodGet, activityPath, nil); status != want[i] {
+			t.Errorf("history of a deleted board as %s: status %d, want %d: %s", role, status, want[i], data)
+		}
+	}
+	env.must(roleAdmin, http.MethodGet, activityPath, nil, ok, &history)
+	if history.Total != 1 {
+		t.Errorf("history of a deleted board for the admin = %+v, want the one entry", history)
+	}
+
+	// A board that never existed is not found, for administrators too.
+	if status, _ := env.do(roleAdmin, http.MethodGet, "/boards/999999999/activity", nil); status != notFound {
+		t.Errorf("history of an unknown board as admin: status %d, want 404", status)
 	}
 }
 

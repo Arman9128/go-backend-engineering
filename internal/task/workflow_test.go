@@ -41,7 +41,74 @@ func (s *workflowRecordingStorage) DeleteBoardStatusContext(context.Context, Act
 	return nil
 }
 
+func (s *workflowRecordingStorage) ListBoardActivityContext(_ context.Context, _ Actor, boardID int64, limit, offset int) ([]BoardActivity, int, error) {
+	s.calls++
+	return []BoardActivity{{ID: 7, BoardID: boardID, Action: BoardActivityStatusCreated}}, 1, nil
+}
+
+type failingBoardActivityStorage struct {
+	Storage
+	err error
+}
+
+func (s failingBoardActivityStorage) ListBoardActivityContext(context.Context, Actor, int64, int, int) ([]BoardActivity, int, error) {
+	return nil, 0, s.err
+}
+
 func ptr[T any](value T) *T { return &value }
+
+func TestListBoardActivity(t *testing.T) {
+	ctx := context.Background()
+	actor := Actor{ID: uuid.New()}
+
+	t.Run("passes a valid page to storage", func(t *testing.T) {
+		storage := &workflowRecordingStorage{}
+		items, total, err := NewService("Test API", storage).ListBoardActivity(ctx, actor, 3, 20, 0)
+		if err != nil {
+			t.Fatalf("list board activity: %v", err)
+		}
+		if storage.calls != 1 || total != 1 || len(items) != 1 || items[0].BoardID != 3 {
+			t.Fatalf("items = %+v, total = %d, calls = %d", items, total, storage.calls)
+		}
+	})
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	for name, call := range map[string]func(*Service) error{
+		"zero limit": func(s *Service) error { _, _, err := s.ListBoardActivity(ctx, actor, 3, 0, 0); return err },
+		"limit too large": func(s *Service) error {
+			_, _, err := s.ListBoardActivity(ctx, actor, 3, MaxTaskListLimit+1, 0)
+			return err
+		},
+		"negative offset":  func(s *Service) error { _, _, err := s.ListBoardActivity(ctx, actor, 3, 20, -1); return err },
+		"no actor":         func(s *Service) error { _, _, err := s.ListBoardActivity(ctx, Actor{}, 3, 20, 0); return err },
+		"invalid board":    func(s *Service) error { _, _, err := s.ListBoardActivity(ctx, actor, 0, 20, 0); return err },
+		"canceled context": func(s *Service) error { _, _, err := s.ListBoardActivity(canceled, actor, 3, 20, 0); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := &workflowRecordingStorage{}
+			if err := call(NewService("Test API", storage)); err == nil {
+				t.Fatal("error = nil, want an error")
+			}
+			if storage.calls != 0 {
+				t.Error("storage was called for an invalid request")
+			}
+		})
+	}
+
+	t.Run("storage without board activity", func(t *testing.T) {
+		if _, _, err := NewService("Test API", struct{ Storage }{}).ListBoardActivity(ctx, actor, 3, 20, 0); err == nil {
+			t.Fatal("error = nil, want an error")
+		}
+	})
+
+	t.Run("wraps storage errors", func(t *testing.T) {
+		service := NewService("Test API", failingBoardActivityStorage{err: ErrBoardNotFound})
+		if _, _, err := service.ListBoardActivity(ctx, actor, 3, 20, 0); !errors.Is(err, ErrBoardNotFound) {
+			t.Fatalf("error = %v, want ErrBoardNotFound", err)
+		}
+	})
+}
 
 func TestWorkflowServiceNormalizesDrafts(t *testing.T) {
 	storage := &workflowRecordingStorage{}

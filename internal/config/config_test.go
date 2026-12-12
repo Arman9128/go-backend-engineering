@@ -17,6 +17,7 @@ func setTestEnv(t *testing.T) {
 	t.Setenv("DB_NAME", "task_platform")
 	t.Setenv("DB_SSLMODE", "disable")
 	t.Setenv("WORKER_COUNT", "")
+	t.Setenv("ACTIVITY_RETENTION_DAYS", "")
 	for _, name := range []string{"SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_SECURE", "SMTP_FROM", "SMTP_FROM_NAME"} {
 		t.Setenv(name, "")
 	}
@@ -238,6 +239,44 @@ func TestLoadZeroWorkerCount(t *testing.T) {
 	_, err := Load()
 	if err == nil {
 		t.Fatal("expected error for zero WORKER_COUNT")
+	}
+}
+
+func TestLoadActivityRetentionDays(t *testing.T) {
+	for name, tt := range map[string]struct {
+		value     string
+		want      int
+		wantError bool
+	}{
+		"default keeps forever": {value: "", want: 0},
+		"explicit zero":         {value: "0", want: 0},
+		"positive":              {value: "90", want: 90},
+		"surrounding spaces":    {value: " 30 ", want: 30},
+		"maximum":               {value: "36500", want: 36500},
+		"above maximum":         {value: "36501", wantError: true},
+		"far above maximum":     {value: "999999", wantError: true},
+		"negative":              {value: "-1", wantError: true},
+		"not a number":          {value: "ninety", wantError: true},
+		"fraction":              {value: "1.5", wantError: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestEnv(t)
+			t.Setenv("ACTIVITY_RETENTION_DAYS", tt.value)
+
+			cfg, err := Load()
+			if tt.wantError {
+				if err == nil {
+					t.Fatal("Load() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.ActivityRetentionDays != tt.want {
+				t.Fatalf("ActivityRetentionDays = %d, want %d", cfg.ActivityRetentionDays, tt.want)
+			}
+		})
 	}
 }
 

@@ -3,20 +3,24 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Arman9128/go-backend-engineering/internal/task"
 )
 
-var _ task.WorkflowStorage = (*PostgresStorage)(nil)
+var (
+	_ task.WorkflowStorage      = (*PostgresStorage)(nil)
+	_ task.BoardActivityStorage = (*PostgresStorage)(nil)
+)
 
 // workflowChangedEvent is published after every change to a board's
 // statuses; clients reload the board's columns and tasks when they get it.
 const workflowChangedEvent = "board.workflow_changed"
-
 const boardStatusSelect = `
 	SELECT s.id, s.board_id, s.name, s.color, s.position, s.is_initial, s.is_final,
 	       (SELECT COUNT(*) FROM tasks AS t WHERE t.status_id = s.id),
@@ -130,7 +134,13 @@ func (s *PostgresStorage) CreateBoardStatusContext(
 		if created, err = getBoardStatus(ctx, tx, boardID, id); err != nil {
 			return err
 		}
-		return recordWorkflowChange(ctx, tx, boardID, actor, "status_created", created.ID)
+		return recordWorkflowChange(ctx, tx, boardID, actor, task.BoardActivityStatusCreated, created.ID, map[string]any{
+			"status_id":  created.ID,
+			"name":       created.Name,
+			"color":      created.Color,
+			"is_initial": created.IsInitial,
+			"is_final":   created.IsFinal,
+		})
 	})
 	if err != nil {
 		return task.BoardStatus{}, err
@@ -149,7 +159,8 @@ func (s *PostgresStorage) UpdateBoardStatusContext(
 		if err := lockBoardAsOwner(ctx, tx, boardID, actor); err != nil {
 			return err
 		}
-		if _, err := boardStatusName(ctx, tx, boardID, statusID); err != nil {
+		previous, err := getBoardStatus(ctx, tx, boardID, statusID)
+		if err != nil {
 			return err
 		}
 
@@ -178,11 +189,11 @@ func (s *PostgresStorage) UpdateBoardStatusContext(
 			return statusWriteError(boardID, err)
 		}
 
-		var err error
 		if updated, err = getBoardStatus(ctx, tx, boardID, statusID); err != nil {
 			return err
 		}
-		return recordWorkflowChange(ctx, tx, boardID, actor, "status_updated", statusID)
+		return recordWorkflowChange(ctx, tx, boardID, actor, task.BoardActivityStatusUpdated, statusID,
+			statusUpdateDetails(previous, updated))
 	})
 	if err != nil {
 		return task.BoardStatus{}, err
@@ -223,7 +234,14 @@ func (s *PostgresStorage) ReorderBoardStatusesContext(
 		if statuses, err = listBoardStatuses(ctx, tx, boardID); err != nil {
 			return err
 		}
-		return recordWorkflowChange(ctx, tx, boardID, actor, "statuses_reordered", 0)
+		newIDs := make([]int64, len(statuses))
+		for i, status := range statuses {
+			newIDs[i] = status.ID
+		}
+		return recordWorkflowChange(ctx, tx, boardID, actor, task.BoardActivityStatusesReordered, 0, map[string]any{
+			"old_order": currentIDs,
+			"new_order": newIDs,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -286,8 +304,42 @@ func (s *PostgresStorage) DeleteBoardStatusContext(
 			return err
 		}
 
-		return recordWorkflowChange(ctx, tx, boardID, actor, "status_deleted", statusID)
+		details := map[string]any{
+			"status_id": statusID,
+			"name":      status.Name,
+		}
+		if status.TaskCount > 0 {
+			details["target_status_id"] = targetID
+			details["moved_tasks"] = status.TaskCount
+		}
+		return recordWorkflowChange(ctx, tx, boardID, actor, task.BoardActivityStatusDeleted, statusID, details)
 	})
+}
+
+// statusUpdateDetails describes a status update: the fields that changed,
+// with their old and new values. The status's current name is included so
+// the entry can be read without looking the status up.
+func statusUpdateDetails(previous, updated task.BoardStatus) map[string]any {
+	oldValues := map[string]any{}
+	newValues := map[string]any{}
+	if previous.Name != updated.Name {
+		oldValues["name"], newValues["name"] = previous.Name, updated.Name
+	}
+	if previous.Color != updated.Color {
+		oldValues["color"], newValues["color"] = previous.Color, updated.Color
+	}
+	if previous.IsInitial != updated.IsInitial {
+		oldValues["is_initial"], newValues["is_initial"] = previous.IsInitial, updated.IsInitial
+	}
+	if previous.IsFinal != updated.IsFinal {
+		oldValues["is_final"], newValues["is_final"] = previous.IsFinal, updated.IsFinal
+	}
+	return map[string]any{
+		"status_id": updated.ID,
+		"name":      updated.Name,
+		"old":       oldValues,
+		"new":       newValues,
+	}
 }
 
 // moveStatusTasks moves every task of status to the end of the target
@@ -418,8 +470,10 @@ func statusWriteError(boardID int64, err error) error {
 	return fmt.Errorf("save status of board %d: %w", boardID, err)
 }
 
-// recordWorkflowChange queues the board.workflow_changed event. The board
-// is the event's aggregate, so a board's workflow events stay in order.
+// recordWorkflowChange writes the board_activity entry of a workflow change
+// and queues the board.workflow_changed event, in the transaction of the
+// change itself. The board is the event's aggregate, so a board's workflow
+// events stay in order.
 func recordWorkflowChange(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -427,7 +481,19 @@ func recordWorkflowChange(
 	actor task.Actor,
 	change string,
 	statusID int64,
+	details map[string]any,
 ) error {
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		return fmt.Errorf("marshal %s activity: %w", change, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO board_activity (board_id, actor_id, action, details)
+		VALUES ($1, $2, $3, $4)
+	`, boardID, actor.ID, change, string(encoded)); err != nil {
+		return fmt.Errorf("save %s activity of board %d: %w", change, boardID, err)
+	}
+
 	payload := map[string]any{
 		"board_id": boardID,
 		"actor_id": actor.ID,
@@ -437,4 +503,105 @@ func recordWorkflowChange(
 		payload["status_id"] = statusID
 	}
 	return insertOutboxEvent(ctx, tx, "board", boardID, workflowChangedEvent, payload)
+}
+
+// ListBoardActivityContext lists the workflow history of a board, newest
+// first. Members of any role read the history of a board that exists.
+// Administrators also read the history of a deleted board, as long as any
+// remains. Everyone else gets task.ErrBoardNotFound, as for the board.
+func (s *PostgresStorage) ListBoardActivityContext(
+	ctx context.Context,
+	actor task.Actor,
+	boardID int64,
+	limit, offset int,
+) ([]task.BoardActivity, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !task.ValidPage(limit, offset) {
+		return nil, 0, fmt.Errorf("list board activity: invalid pagination")
+	}
+
+	// One snapshot for the access check, the count and the page.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin board activity list transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	if actor.Admin {
+		var visible bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM boards WHERE id = $1)
+			    OR EXISTS (SELECT 1 FROM board_activity WHERE board_id = $1)
+		`, boardID).Scan(&visible); err != nil {
+			return nil, 0, fmt.Errorf("check board %d for activity: %w", boardID, err)
+		}
+		if !visible {
+			return nil, 0, fmt.Errorf("board %d: %w", boardID, task.ErrBoardNotFound)
+		}
+	} else if _, err := boardAccess(ctx, tx, boardID, actor); err != nil {
+		return nil, 0, err
+	}
+
+	var total int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM board_activity WHERE board_id = $1
+	`, boardID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count activity of board %d: %w", boardID, err)
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT a.id, a.board_id, a.actor_id, COALESCE(u.name, ''), a.action, a.details, a.created_at
+		FROM board_activity AS a
+		LEFT JOIN users AS u ON u.id = a.actor_id
+		WHERE a.board_id = $1
+		ORDER BY a.created_at DESC, a.id DESC
+		LIMIT $2 OFFSET $3
+	`, boardID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list activity of board %d: %w", boardID, err)
+	}
+	defer rows.Close()
+
+	items := make([]task.BoardActivity, 0)
+	for rows.Next() {
+		var (
+			activity task.BoardActivity
+			actorID  sql.NullString
+			details  []byte
+		)
+		if err := rows.Scan(
+			&activity.ID,
+			&activity.BoardID,
+			&actorID,
+			&activity.ActorName,
+			&activity.Action,
+			&details,
+			&activity.CreatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scan activity of board %d: %w", boardID, err)
+		}
+		if actorID.Valid {
+			parsed, err := uuid.Parse(actorID.String)
+			if err != nil {
+				return nil, 0, fmt.Errorf("parse board activity actor ID: %w", err)
+			}
+			activity.ActorID = &parsed
+		}
+		if err := json.Unmarshal(details, &activity.Details); err != nil {
+			return nil, 0, fmt.Errorf("decode board activity details: %w", err)
+		}
+		items = append(items, activity)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate activity of board %d: %w", boardID, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, fmt.Errorf("close board activity rows: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("commit board activity list transaction: %w", err)
+	}
+	return items, total, nil
 }
