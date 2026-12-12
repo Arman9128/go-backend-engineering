@@ -46,6 +46,53 @@ type TaskListResponse = {
   offset: number;
 };
 
+// Copies of BOARD_TASK_PAGE_SIZE and BOARD_TASK_CAP in
+// use-board-live-updates.ts: a server component cannot read values from a
+// client module. Keep them equal.
+const TASK_PAGE_SIZE = 100;
+const TASK_CAP = 2000;
+
+type BoardTasksResult =
+  | { ok: true; items: BoardTask[]; total: number }
+  | { ok: false; status: number };
+
+// loadBoardTasks loads a board's tasks page by page until it has `total`
+// tasks, a page comes back empty, or TASK_CAP is reached. Pages are merged by
+// task id, because positions can shift between requests; the client's live
+// resync corrects any gap. It mirrors loadBoardTasks in
+// use-board-live-updates.ts.
+async function loadBoardTasks(
+  id: string,
+  headers: Record<string, string>,
+): Promise<BoardTasksResult> {
+  const tasksById = new Map<number, BoardTask>();
+  let total = 0;
+
+  for (let offset = 0; offset < TASK_CAP; offset += TASK_PAGE_SIZE) {
+    const response = await goAPI(
+      `/boards/${id}/tasks?limit=${TASK_PAGE_SIZE}&offset=${offset}`,
+      { headers },
+    );
+    if (!response.ok) return { ok: false, status: response.status };
+
+    const page = (await response.json()) as TaskListResponse;
+    total = page.total;
+    for (const task of page.items) {
+      if (!tasksById.has(task.id)) tasksById.set(task.id, task);
+    }
+
+    if (
+      page.items.length === 0 ||
+      tasksById.size >= total ||
+      offset + TASK_PAGE_SIZE >= total
+    ) {
+      break;
+    }
+  }
+
+  return { ok: true, items: [...tasksById.values()], total };
+}
+
 async function BoardDetails({ params }: RouteContext) {
   const { id } = await params;
 
@@ -90,16 +137,22 @@ async function BoardDetails({ params }: RouteContext) {
     notFound();
   }
 
-  const [statusesResponse, tasksResponse] = await Promise.all([
+  const [statusesResponse, taskData] = await Promise.all([
     goAPI(`/boards/${id}/statuses`, { headers }),
-    goAPI(`/boards/${id}/tasks?limit=100&offset=0`, { headers }),
+    loadBoardTasks(id, headers),
   ]);
 
-  if (statusesResponse.status === 401 || tasksResponse.status === 401) {
+  if (
+    statusesResponse.status === 401 ||
+    (!taskData.ok && taskData.status === 401)
+  ) {
     redirect("/login");
   }
 
-  if (statusesResponse.status === 404 || tasksResponse.status === 404) {
+  if (
+    statusesResponse.status === 404 ||
+    (!taskData.ok && taskData.status === 404)
+  ) {
     notFound();
   }
 
@@ -107,12 +160,11 @@ async function BoardDetails({ params }: RouteContext) {
     throw new Error("Unable to load board workflow");
   }
 
-  if (!tasksResponse.ok) {
+  if (!taskData.ok) {
     throw new Error("Unable to load board tasks");
   }
 
   const statusData = (await statusesResponse.json()) as StatusListResponse;
-  const taskData = (await tasksResponse.json()) as TaskListResponse;
 
   const apiBaseUrl = process.env.GO_API_URL;
   if (!apiBaseUrl) {

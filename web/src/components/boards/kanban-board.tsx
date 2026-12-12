@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  BOARD_TASK_LIMIT,
+  BOARD_TASK_CAP,
   useBoardLiveUpdates,
   type BoardStatus,
   type BoardTask as TaskItem,
@@ -294,9 +294,9 @@ export default function KanbanBoard({
       return;
     }
 
-    if (total > BOARD_TASK_LIMIT || tasks.length !== total) {
+    if (total > BOARD_TASK_CAP || tasks.length !== total) {
       setError(
-        "Reordering is unavailable because this board has more than 100 tasks or not all tasks are loaded.",
+        `Reordering is unavailable because this board has more than ${BOARD_TASK_CAP} tasks or not all tasks are loaded.`,
       );
       setDraggedTaskId(null);
       return;

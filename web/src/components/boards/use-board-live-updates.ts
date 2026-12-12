@@ -90,9 +90,13 @@ export type ConnectionState =
   | "connected"
   | "reconnecting";
 
-// The board page loads at most this many tasks; see the reorder limit in
-// KanbanBoard.
-export const BOARD_TASK_LIMIT = 100;
+// The board loads its tasks in pages of BOARD_TASK_PAGE_SIZE (the API
+// maximum), up to BOARD_TASK_CAP tasks; see the reorder limit in KanbanBoard.
+// The server page in app/boards/[id]/page.tsx keeps its own copies of these
+// values, because a server component cannot read values from this client
+// module.
+export const BOARD_TASK_PAGE_SIZE = 100;
+export const BOARD_TASK_CAP = 2000;
 
 type BoardEvent =
   | {
@@ -241,6 +245,53 @@ type TaskListResponse = {
 type StatusListResponse = {
   items: BoardStatus[];
 };
+
+type BoardTasksResult =
+  | { ok: true; items: BoardTask[]; total: number }
+  | { ok: false; status: number };
+
+/**
+ * loadBoardTasks loads a board's tasks page by page until it has `total`
+ * tasks, a page comes back empty, or BOARD_TASK_CAP is reached. Pages are
+ * merged by task id: the list is ordered by position, which can shift
+ * between requests, so the result may hold fewer than `total` tasks; the
+ * next resync corrects that. Every request uses the given signal.
+ */
+async function loadBoardTasks(
+  boardId: number,
+  signal: AbortSignal,
+): Promise<BoardTasksResult> {
+  const tasksById = new Map<number, BoardTask>();
+  let total = 0;
+
+  for (
+    let offset = 0;
+    offset < BOARD_TASK_CAP;
+    offset += BOARD_TASK_PAGE_SIZE
+  ) {
+    const response = await fetch(
+      `/api/boards/${boardId}/tasks?limit=${BOARD_TASK_PAGE_SIZE}&offset=${offset}`,
+      { cache: "no-store", signal },
+    );
+    if (!response.ok) return { ok: false, status: response.status };
+
+    const page = (await response.json()) as TaskListResponse;
+    total = page.total;
+    for (const task of page.items) {
+      if (!tasksById.has(task.id)) tasksById.set(task.id, task);
+    }
+
+    if (
+      page.items.length === 0 ||
+      tasksById.size >= total ||
+      offset + BOARD_TASK_PAGE_SIZE >= total
+    ) {
+      break;
+    }
+  }
+
+  return { ok: true, items: [...tasksById.values()], total };
+}
 
 /**
  * useBoardLiveUpdates keeps a board's columns and tasks in sync with
@@ -453,29 +504,25 @@ export function useBoardLiveUpdates({
       syncController = controller;
 
       try {
-        const [statusResponse, taskResponse] = await Promise.all([
+        const [statusResponse, data] = await Promise.all([
           fetch(`/api/boards/${boardId}/statuses`, {
             cache: "no-store",
             signal: controller.signal,
           }),
-          fetch(
-            `/api/boards/${boardId}/tasks?limit=${BOARD_TASK_LIMIT}&offset=0`,
-            { cache: "no-store", signal: controller.signal },
-          ),
+          loadBoardTasks(boardId, controller.signal),
         ]);
 
-        if (statusResponse.status === 401 || taskResponse.status === 401) {
+        if (statusResponse.status === 401 || (!data.ok && data.status === 401)) {
           onUnauthorizedRef.current();
           return;
         }
-        if (!statusResponse.ok || !taskResponse.ok) {
+        if (!statusResponse.ok || !data.ok) {
           throw new Error(
-            `Board synchronization failed: ${statusResponse.status}/${taskResponse.status}`,
+            `Board synchronization failed: ${statusResponse.status}/${data.ok ? 200 : data.status}`,
           );
         }
 
         const statusData = (await statusResponse.json()) as StatusListResponse;
-        const data = (await taskResponse.json()) as TaskListResponse;
         if (!active || controller.signal.aborted) return;
 
         statusesRef.current = statusData.items;

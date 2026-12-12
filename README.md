@@ -386,7 +386,7 @@ Status: IN PROGRESS
 - [x] Persist task positions.
 - [x] Validate moves and permissions on the backend.
 - [x] Handle concurrent task movement safely.
-- [ ] Support loading tasks by column with pagination. Reordering is currently limited to boards with at most 100 tasks.
+- [ ] Support loading tasks by column with pagination. The board currently loads all of its tasks in pages of 100, up to 2000 tasks; reordering is limited to boards with at most 2000 tasks.
 
 ### Phase 5 — Real-time Collaboration
 
