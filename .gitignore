@@ -26,3 +26,15 @@ Thumbs.db
 
 # Load test output (machine-specific)
 loadtest/results/
+
+# Claude Code: local workflow state and personal settings
+.claude/workflow/
+.claude/settings.local.json
+__pycache__/
+
+# Claude Code: personal project instructions
+CLAUDE.local.md
+
+# Binaries from go build in the repository root
+/api
+/loadtest
