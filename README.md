@@ -120,7 +120,7 @@ The following functionality has already been implemented in the repository.
 - Task-to-board association through `board_id`.
 - Listing tasks belonging to a selected board.
 - Paginated board task retrieval.
-- Board access checks: users can access their own boards, while administrators can list and access all boards.
+- Board access checks: users can access the boards they are members of (as owner, editor or viewer), while administrators can list and access all boards.
 - Shared boards: the owner adds registered users by email as **editors** (read and change every task on the board) or **viewers** (read only). Membership is stored in `board_members`; every board has exactly one owner.
 - Member management API: `GET /boards/{id}/members`, `POST /boards/{id}/members` (`{email, role}`), `PATCH /boards/{id}/members/{userId}` (`{role}`) and `DELETE /boards/{id}/members/{userId}`. Only the owner or an administrator manages members; any member may leave a board.
 - Email invitations: when SMTP is configured, adding an email that has no account sends an invitation (`202 Accepted`) instead of failing. The link opens `/invite/{token}`, where the person chooses a name and password; the account is created with the ordinary `user` role and joins the board with the invited role. Owners and administrators list, resend and revoke pending invitations: `GET /boards/{id}/invitations`, `POST /boards/{id}/invitations/{invitationId}/resend`, `DELETE /boards/{id}/invitations/{invitationId}`. The public endpoints are `GET /auth/invitations/{token}` and `POST /auth/invitations/{token}/accept` (`{name, password}`).
