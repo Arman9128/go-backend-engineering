@@ -44,13 +44,13 @@ The practical application is the main environment for applying and validating th
 - Prometheus
 - Grafana
 - Node Exporter
+- GitHub Actions
 
 ### Planned technologies
 
 - RabbitMQ
 - Kubernetes
 - OpenTelemetry
-- GitHub Actions
 
 Technologies are introduced progressively. Their presence in this list does not imply that they are already implemented.
 
@@ -69,7 +69,7 @@ The roadmap is divided into twelve engineering stages.
 | 7 | Linux and Networking | IN PROGRESS |
 | 8 | Docker and Containerization | IN PROGRESS |
 | 9 | Kubernetes and Cloud Infrastructure | PLANNED |
-| 10 | Observability and Production Reliability | PLANNED |
+| 10 | Observability and Production Reliability | IN PROGRESS |
 | 11 | Performance Optimization | PLANNED |
 | 12 | Senior-Level System Design | PLANNED |
 
@@ -108,7 +108,7 @@ The following functionality has already been implemented in the repository.
 - Task comments in rich text, sanitized like descriptions: `GET /tasks/{id}/comments?limit&offset`, `POST /tasks/{id}/comments`, `PATCH` and `DELETE /tasks/{id}/comments/{commentId}`. Tasks carry `comment_count`.
 - Server-side task pagination with `limit`, `offset`, and `total` response metadata.
 - PostgreSQL persistence and database migrations.
-- Task ownership and access checks.
+- Board membership and role-based access checks for tasks.
 - Authentication and protected API routes.
 
 ### Boards
@@ -191,7 +191,7 @@ The following functionality has already been implemented in the repository.
 - HttpOnly cookie authentication.
 - Logout.
 - Authentication middleware.
-- Protected routes and task ownership checks.
+- Protected routes and board membership and role checks.
 - Login and registration rate limits per client IP address, plus a login limit per account that changing the IP address does not bypass.
 - Client IP addresses behind proxies are read from `X-Forwarded-For` only when the request comes from a trusted proxy (`TRUSTED_PROXIES`).
 - Changes per user are limited to 5 a second in bursts of up to 30 (`429` with `Retry-After`); reads are not limited.
@@ -252,11 +252,10 @@ The following functionality has already been implemented in the repository.
 Run the tests locally with PostgreSQL and Redis from `docker-compose.yml`:
 
 ```bash
-export $(grep -E '^(DB_|REDIS_ADDR|APP_ORIGIN|COOKIE_SECURE|HTTP_ADDR|WORKER_COUNT)' .env | xargs)
-POSTGRES_INTEGRATION=1 REDIS_INTEGRATION=1 go test -race -count=1 ./cmd/... ./internal/...
+scripts/integration-test.sh ./cmd/... ./internal/...
 ```
 
-Without the two variables only the unit tests run.
+The script reads the database, Redis and application settings from `.env` without printing them, sets `POSTGRES_INTEGRATION=1` and `REDIS_INTEGRATION=1`, and runs `go test -race -count=1` with the given arguments. A plain `go test` without the two variables runs only the unit tests.
 
 ### Load Testing
 
@@ -332,7 +331,7 @@ Status: IN PROGRESS
 - [x] Implement server-side task pagination (`limit`, `offset`, and `total`).
 - [x] Implement frontend pagination controls and page navigation.
 - [ ] Preserve correct task counts and pagination after modifications.
-- [ ] Add integration and frontend tests.
+- [ ] Add frontend tests (integration tests: see Phase 8).
 
 ### Phase 2 — Board Architecture
 
@@ -471,7 +470,7 @@ After the main product functionality is implemented and validated, development w
 - Independent organizations.
 - Organization membership.
 - Role and permission management.
-- Invitations.
+- Organization invitations (board invitations exist).
 - Project-level access control.
 - Google OAuth integration.
 
@@ -481,7 +480,7 @@ After the main product functionality is implemented and validated, development w
 - Docker-based application containerization.
 - Kubernetes.
 - Cloud infrastructure.
-- CI/CD with GitHub Actions.
+- Continuous deployment with GitHub Actions (CI exists).
 - Environment and secrets management.
 - Backup and recovery procedures.
 
@@ -529,7 +528,7 @@ The following principles guide implementation decisions throughout the project.
 4. **Outbox protects event publication.** Persistent changes and corresponding events must not become inconsistent.
 5. **Event processing must tolerate retries.** Consumers and event handlers should be idempotent where required.
 6. **WebSockets synchronize clients.** REST APIs remain responsible for querying and modifying persistent state.
-7. **Workflow configuration is data-driven.** Administrators must be able to create and manage statuses without code changes.
+7. **Workflow configuration is data-driven.** The board owner and administrators must be able to create and manage statuses without code changes.
 8. **Concurrency must be tested.** Shared state and concurrent operations must be validated with appropriate tests and the race detector.
 9. **Changes must be incremental.** Existing functionality and architectural guarantees must be preserved when adding new capabilities.
 10. **Implementation must be verifiable.** Features are marked as complete only after appropriate tests and validation.
@@ -540,7 +539,7 @@ The following principles guide implementation decisions throughout the project.
 
 A Kanban move used to be two requests: a status update followed by a column reorder. If the second request failed, the task kept its new status but not its new order. A move is now a single request and a single transaction:
 
-1. Lock the board row (`SELECT … FOR UPDATE`). All moves on a board are serialized, and the lock also checks board ownership.
+1. Lock the board row (`SELECT … FOR UPDATE`). All moves on a board are serialized, and the lock also checks the caller's role: a non-member gets `404`, a viewer `403`.
 2. Lock the task row and confirm that it belongs to the board.
 3. Lock the destination column and compare its tasks with the `task_ids` sent by the client. A mismatch means the client's view is outdated: the request fails with `409 Conflict` and nothing changes.
 4. Update the status, write all destination positions with one `UPDATE … FROM unnest(…)` statement, and renumber the source column.
@@ -560,7 +559,6 @@ Each event now has a retry schedule (`next_attempt_at`) and a terminal state (`f
 
 Failed events keep their `last_error`. Once the cause is fixed, an administrator queues them again from the `/admin/jobs` page, one at a time or all at once. A retried event goes out after any later events of the same task that were already published; pages that already applied a later event of the task ignore it, but a page opened in between may show the older state until the task changes again or the page is reloaded.
 
-
 ### Outbox publication
 
 The publisher used to publish one event per transaction and look for work every 500 ms, so a real-time update waited ~450 ms on an idle server, and under load the outbox fell behind the writes.
@@ -568,6 +566,7 @@ The publisher used to publish one event per transaction and look for work every 
 - **Wakeup.** Migration 026 adds a statement-level trigger on `outbox_events` that calls `pg_notify('outbox_events', '')`. Postgres delivers the notification when the transaction commits, drops it on rollback, and merges duplicates within a transaction. `outbox.Listen` holds one pool connection in `LISTEN outbox_events` and wakes the publisher through a channel with a buffer of one, so a burst of commits costs one wakeup. It also wakes the publisher whenever it (re)connects, because notifications sent while nobody listened are lost. The publisher still polls every second, for lost wakeups and for retries that come due.
 - **Batches.** `PublishBatch` locks up to 100 due events with `FOR UPDATE SKIP LOCKED`, publishes them, records each failure with its own retry schedule, marks the published ones with one `UPDATE … WHERE id = ANY(…)`, and commits once. A batch still takes at most one event per task, so a task's events keep their order; the publisher drains until a batch comes back empty, so a task's next event goes out in the following batch instead of waiting for the poll. A failed event does not hold back the rest of its batch.
 - **Delivery stays at least once.** If the commit fails after Redis accepted the events, the whole batch is published again; the workers skip events their idempotency records already hold, and pages ignore events they already applied.
+
 ### Board invitations
 
 Migration 024 creates `board_invitations`. A board owner or an administrator invites an email that has no account; registered users are still added directly.
@@ -614,7 +613,7 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 
 - **Roles.** `owner` and `editor` may create, edit, move, reorder, and delete any task on the board; `viewer` may only read. The checks run inside the same transactions that lock the board or task, so a role change cannot race a write.
 - **Hiding versus refusing.** A non-member gets `404`, as if the board did not exist. A member whose role is too low gets `403`, because they already know the board exists.
-- **Adding members.** Members are added by the email of an already registered user, without an invitation step. The lookup is case-insensitive. The owner role cannot be assigned, changed, or removed, so a board can never be left without an owner.
+- **Adding members.** A registered user is added directly by email; the lookup is case-insensitive. An email without an account gets an invitation when SMTP is configured (see *Board invitations*). The owner role cannot be assigned, changed, or removed, so a board can never be left without an owner.
 - **Default boards.** Each user's default board stays personal: when it is shared, other members see it as an ordinary board.
 - **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect. Members are looked up at delivery, not at commit: an event still in the outbox when a member leaves no longer reaches them, so a delivery delay never extends access that was taken away.
 - **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column returns `409 Conflict`. An integration test runs two members' moves at the same time.
@@ -626,6 +625,7 @@ Migration 014 replaces the fixed task statuses (`pending`, `processing`, `comple
 
 - **Statuses are data.** `board_statuses` holds each board's columns. `tasks.status_id` references a status through a composite foreign key on `(board_id, status_id)`, so a task can never sit in another board's column. Unique indexes allow one initial status and one final status per board and one status per name (ignoring case).
 - **No categories.** Migration 014 also gave each status a category (`todo`, `in_progress`, `done`); migration 015 removed it. A task's state is the column it is in, so the dashboard summarizes priorities instead. The only exception is the final flag (migration 025): one column per board means done.
+- **Final status.** Migration 025 adds `board_statuses.is_final`. Analytics and the overdue marks used to treat each board's last column as done, so adding a column after Done or reordering columns silently changed what counted as done. The migration makes every board's current last column final, so nothing changes on upgrade, and new boards get Done as final. A partial unique index allows one final status per board.
 - **Template workflow.** An `AFTER INSERT` trigger on `boards` creates the default columns — since migration 016 Pending, Assigned, In Development, Code Review, Testing, Returned and Done — so every code path that creates a board, registration included, gets the same columns. Existing boards were migrated to their old five statuses, with tasks keeping their status by name.
 - **The worker no longer changes statuses.** A status now belongs to people working on the board, so background processing only sets `tasks.processed_at`, once.
 - **Locking.** Workflow changes lock the board row, as task moves do, so deleting a column cannot race a move into it.
@@ -676,8 +676,6 @@ Migration 021 replaces the free-form `tasks.tags` array with board labels: `boar
 - **Events.** Task events and activity carry the labels. Every label change emits `board.labels_changed` to the board's members, whose pages reload the board and its label list.
 
 ### Due dates
-
-Migration 025 adds `board_statuses.is_final`. Analytics and the overdue marks used to treat each board's last column as done, so adding a column after Done or reordering columns silently changed what counted as done. The migration makes every board's current last column final, so nothing changes on upgrade, and new boards get Done as final. A partial unique index allows one final status per board.
 
 Migration 019 adds `tasks.due_date DATE` with a partial index on `(board_id, due_date)`. A due date is a calendar day, not an instant: the browser compares it with today's date in its own time zone. Tasks in the board's final column are done and never shown as overdue.
 
