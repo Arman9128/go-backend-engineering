@@ -133,7 +133,6 @@ async function Dashboard() {
       user={user}
       activeNav="overview"
       breadcrumb="Overview"
-      taskCount={taskData.total}
     >
       <section className="welcome-row">
         <div>

@@ -34,7 +34,6 @@ button { cursor: pointer; }
 .nav-item svg { width: 17px; height: 17px; opacity: .85; }
 .nav-item:hover { background: #253448; color: #fff; }
 .nav-item.active { background: #303d59; color: #fff; box-shadow: inset 3px 0 #818aff; }
-.nav-count { margin-left: auto; background: #3d4b64; color: #d7def0; border-radius: 5px; padding: 3px 7px; font-size: 10px; }
 .settings-label { margin-top: 36px; }
 .sidebar-bottom { margin-top: auto; }
 .plan-card { border: 1px solid #344258; border-radius: 10px; padding: 15px 13px; margin: 0 2px 17px; background: #202e40; }
@@ -196,7 +195,6 @@ td { height: 57px; border-top: 1px solid #f0f2f6; padding: 0 15px; font-size: 10
   .sidebar .nav-list { display: flex; overflow-x: auto; margin-top: 14px; }
   .nav-item { min-height: 36px; white-space: nowrap; font-size: 11px; padding: 0 10px; }
   .nav-item svg { width: 15px; height: 15px; }
-  .nav-count { display: none; }
   .main-content { margin-left: 0; }
   .topbar { height: 55px; padding: 0 17px; }
   .search-box { width: 36px; padding: 0 10px; border: 0; }
@@ -573,14 +571,6 @@ input {
   border-color: rgba(133, 144, 255, .13);
   color: #fff;
   box-shadow: inset 3px 0 #8790ff;
-}
-
-.nav-count {
-  background: rgba(151, 164, 255, .16);
-  color: #cbd1ff;
-  border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 10px;
 }
 
 .settings-label {

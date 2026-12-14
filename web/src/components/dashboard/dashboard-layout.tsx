@@ -11,7 +11,6 @@ type DashboardLayoutProps = {
   user: DashboardUser;
   activeNav: "overview" | "projects" | "boards" | "tasks" | "jobs";
   breadcrumb: string;
-  taskCount?: number;
   children: ReactNode;
 };
 
@@ -34,7 +33,6 @@ export default function DashboardLayout({
   user,
   activeNav,
   breadcrumb,
-  taskCount,
   children,
 }: DashboardLayoutProps) {
   const userInitials = user.name
@@ -73,7 +71,6 @@ export default function DashboardLayout({
           <Link className={`nav-item ${activeNav === "tasks" ? "active" : ""}`} href="/#tasks">
             <Icon name="tasks" />
             Tasks
-            {taskCount !== undefined && <span className="nav-count">{taskCount}</span>}
           </Link>
 
           {user.role === "admin" && (

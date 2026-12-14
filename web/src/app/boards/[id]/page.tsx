@@ -181,7 +181,6 @@ async function BoardDetails({ params }: RouteContext) {
       user={user}
       activeNav="boards"
       breadcrumb={board.name}
-      taskCount={taskData.total}
     >
       <KanbanBoard
         board={board}
