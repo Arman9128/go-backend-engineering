@@ -296,7 +296,7 @@ func TestServiceRejectsInvalidBoardRequests(t *testing.T) {
 			return s.ReorderAnyBoardTasks(ctx, 7, 0, nil)
 		},
 		"reorder too many": func(ctx context.Context, s *Service) error {
-			ids := make([]int64, MaxTaskListLimit+1)
+			ids := make([]int64, MaxColumnOrderLength+1)
 			for i := range ids {
 				ids[i] = int64(i + 1)
 			}

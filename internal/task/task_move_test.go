@@ -39,10 +39,7 @@ func TestServiceMoveRejectsInvalidMovesBeforeStorage(t *testing.T) {
 		{name: "duplicate task ID", modify: func(m *TaskMove) { m.TaskIDs = []int64{10, 10} }},
 		{name: "non-positive task ID in order", modify: func(m *TaskMove) { m.TaskIDs = []int64{10, -1} }},
 		{name: "too many task IDs", modify: func(m *TaskMove) {
-			m.TaskIDs = make([]int64, MaxTaskListLimit+1)
-			for i := range m.TaskIDs {
-				m.TaskIDs[i] = int64(i + 10)
-			}
+			m.TaskIDs = sequentialTaskIDs(10, MaxColumnOrderLength+1)
 		}},
 	}
 
@@ -61,6 +58,43 @@ func TestServiceMoveRejectsInvalidMovesBeforeStorage(t *testing.T) {
 			}
 			if storage.userCalls != 0 || storage.adminCalls != 0 {
 				t.Fatal("storage must not be called for an invalid move")
+			}
+		})
+	}
+}
+
+// sequentialTaskIDs returns n distinct positive task IDs starting at first.
+func sequentialTaskIDs(first int64, n int) []int64 {
+	ids := make([]int64, n)
+	for i := range ids {
+		ids[i] = first + int64(i)
+	}
+	return ids
+}
+
+func TestServiceMoveAcceptsColumnsLargerThanListPage(t *testing.T) {
+	tests := []struct {
+		name  string
+		count int
+	}{
+		{name: "one more than the list page limit", count: MaxTaskListLimit + 1},
+		{name: "column order limit", count: MaxColumnOrderLength},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			storage := &moveRecordingStorage{}
+			service := NewService("Test API", storage)
+			move := TaskMove{BoardID: 1, TaskID: 10, StatusID: 3, TaskIDs: sequentialTaskIDs(10, test.count)}
+
+			if err := service.MoveUserBoardTask(context.Background(), uuid.New(), move); err != nil {
+				t.Fatalf("user move with %d task IDs: %v", test.count, err)
+			}
+			if err := service.MoveAnyBoardTask(context.Background(), uuid.New(), move); err != nil {
+				t.Fatalf("admin move with %d task IDs: %v", test.count, err)
+			}
+			if storage.userCalls != 1 || storage.adminCalls != 1 {
+				t.Fatalf("storage calls: user=%d admin=%d, want 1 and 1", storage.userCalls, storage.adminCalls)
 			}
 		})
 	}

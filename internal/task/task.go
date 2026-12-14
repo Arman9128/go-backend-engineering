@@ -30,6 +30,12 @@ type OwnedTaskStorage interface {
 
 const MaxTaskListLimit = 100
 
+// MaxColumnOrderLength is the maximum number of task IDs accepted as the
+// order of a single board column. It matches the board page's task cap
+// (web TASK_CAP), so a column of a fully loaded board can always be
+// reordered.
+const MaxColumnOrderLength = 2000
+
 // ValidPage reports whether limit and offset describe a page of at most
 // MaxTaskListLimit items.
 func ValidPage(limit, offset int) bool {
@@ -522,7 +528,7 @@ func validateTaskOrder(boardID, statusID int64, taskIDs []int64) error {
 		return fmt.Errorf("reorder board tasks: invalid status ID %d: %w", statusID, ErrInvalidMove)
 	}
 
-	if len(taskIDs) > MaxTaskListLimit {
+	if len(taskIDs) > MaxColumnOrderLength {
 		return fmt.Errorf("reorder board tasks: too many task IDs: %w", ErrInvalidMove)
 	}
 
