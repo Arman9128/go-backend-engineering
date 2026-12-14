@@ -171,6 +171,9 @@ func (h *Handler) ProtectedRoutes(identityHandler *IdentityHandler) http.Handler
 	if commentService, ok := service.(CommentService); ok {
 		h.registerCommentRoutes(mux, identityHandler, commentService)
 	}
+	if archiveService, ok := service.(ArchiveService); ok {
+		h.registerArchiveRoutes(mux, identityHandler, archiveService)
+	}
 	if h.jobMonitor != nil {
 		h.registerJobRoutes(mux, identityHandler)
 	}
@@ -649,6 +652,8 @@ func (h *Handler) moveOwnedBoardTask(w http.ResponseWriter, r *http.Request, ser
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
 	case errors.Is(err, task.ErrStatusNotFound):
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: "status not found on this board"})
+	case errors.Is(err, task.ErrTaskArchived):
+		writeJSON(w, http.StatusConflict, errorResponse{Error: task.ErrTaskArchived.Error()})
 	case errors.Is(err, task.ErrOrderConflict):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "the board has changed; reload it and try again"})
 	case errors.Is(err, task.ErrInvalidMove):
@@ -798,6 +803,8 @@ func (h *Handler) updateOwnedTask(w http.ResponseWriter, r *http.Request, servic
 			writeForbiddenBoardRole(w)
 		case errors.Is(err, task.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: "task not found"})
+		case errors.Is(err, task.ErrTaskArchived):
+			writeJSON(w, http.StatusConflict, errorResponse{Error: task.ErrTaskArchived.Error()})
 		default:
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to update task"})
 		}

@@ -157,6 +157,11 @@ type taskResponse struct {
 	CreatedAt    time.Time          `json:"created_at"`
 	ProcessedAt  *time.Time         `json:"processed_at"`
 	Labels       []task.LabelRef    `json:"labels"`
+	// ArchivedAt is null for an active task.
+	ArchivedAt *time.Time `json:"archived_at"`
+	// ArchivedBy is the user who archived the task; null for an active
+	// task or once that user's account is deleted.
+	ArchivedBy *assigneeResponse `json:"archived_by"`
 }
 
 type errorResponse struct {
@@ -204,7 +209,18 @@ func newTaskResponse(taskData *task.Task) taskResponse {
 		dueDate = &formatted
 	}
 
+	var archivedBy *assigneeResponse
+	if taskData.ArchivedAt != nil && taskData.ArchivedBy != nil {
+		archivedBy = &assigneeResponse{
+			ID:    taskData.ArchivedBy.ID,
+			Name:  taskData.ArchivedBy.Name,
+			Email: taskData.ArchivedBy.Email,
+		}
+	}
+
 	return taskResponse{
+		ArchivedAt:   taskData.ArchivedAt,
+		ArchivedBy:   archivedBy,
 		DueDate:      dueDate,
 		CommentCount: taskData.CommentCount,
 		Assignee:     assignee,

@@ -112,6 +112,15 @@ func (s *failingStorage) RenameBoardContext(context.Context, Actor, int64, strin
 func (s *failingStorage) DeleteBoardContext(context.Context, Actor, int64) error {
 	return s.fail()
 }
+func (s *failingStorage) ArchiveTaskContext(context.Context, Actor, int64) (Task, error) {
+	return Task{}, s.fail()
+}
+func (s *failingStorage) RestoreTaskContext(context.Context, Actor, int64) (Task, error) {
+	return Task{}, s.fail()
+}
+func (s *failingStorage) ListArchivedTasksContext(context.Context, Actor, int64, string, int, int) ([]Task, int, error) {
+	return nil, 0, s.fail()
+}
 
 // validBoardCalls are board-scoped operations with valid arguments: each
 // must reach storage exactly once.
@@ -238,6 +247,18 @@ func validBoardCalls(actor Actor) map[string]serviceCall {
 		"delete board": func(ctx context.Context, s *Service) error {
 			return s.DeleteBoard(ctx, actor, 1)
 		},
+		"archive task": func(ctx context.Context, s *Service) error {
+			_, err := s.ArchiveTask(ctx, actor, 5)
+			return err
+		},
+		"restore task": func(ctx context.Context, s *Service) error {
+			_, err := s.RestoreTask(ctx, actor, 5)
+			return err
+		},
+		"list archived tasks": func(ctx context.Context, s *Service) error {
+			_, _, err := s.ListArchivedTasks(ctx, actor, 1, "report", 20, 0)
+			return err
+		},
 	}
 }
 
@@ -348,6 +369,22 @@ func TestBoardOperationsRejectInvalidIDs(t *testing.T) {
 		},
 		"boards with negative offset": func(ctx context.Context, s *Service) error {
 			_, _, err := s.ListBoardsPage(ctx, actor, 10, -1)
+			return err
+		},
+		"archive task zero": func(ctx context.Context, s *Service) error {
+			_, err := s.ArchiveTask(ctx, actor, 0)
+			return err
+		},
+		"restore task zero": func(ctx context.Context, s *Service) error {
+			_, err := s.RestoreTask(ctx, actor, -1)
+			return err
+		},
+		"archive of board zero": func(ctx context.Context, s *Service) error {
+			_, _, err := s.ListArchivedTasks(ctx, actor, 0, "", 20, 0)
+			return err
+		},
+		"archive over the limit": func(ctx context.Context, s *Service) error {
+			_, _, err := s.ListArchivedTasks(ctx, actor, 1, "", MaxTaskListLimit+1, 0)
 			return err
 		},
 	}

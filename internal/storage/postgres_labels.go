@@ -112,9 +112,13 @@ func labelNames(labels []task.LabelRef) string {
 	return strings.Join(names, ", ")
 }
 
+// boardLabelSelect selects the columns scanBoardLabel reads. The task count
+// covers active tasks only, like the board's other counts.
 const boardLabelSelect = `
 	SELECT l.id, l.board_id, l.name, l.color,
-	       (SELECT COUNT(*) FROM task_labels AS tl WHERE tl.label_id = l.id),
+	       (SELECT COUNT(*) FROM task_labels AS tl
+	        JOIN tasks AS t ON t.id = tl.task_id
+	        WHERE tl.label_id = l.id AND t.archived_at IS NULL),
 	       l.created_at, l.updated_at
 	FROM board_labels AS l
 `

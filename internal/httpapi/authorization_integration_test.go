@@ -59,16 +59,18 @@ type authzEnv struct {
 }
 
 // authzFixture is one board owned by the owner, shared with the editor and
-// the viewer, with a task, a label, the editor's comment and a project.
+// the viewer, with a task, an archived task, a label, the editor's comment
+// and a project.
 type authzFixture struct {
-	BoardID       int64
-	InitialStatus int64
-	OtherStatus   int64
-	ExtraStatus   int64
-	TaskID        int64
-	LabelID       int64
-	CommentID     int64
-	ProjectID     int64
+	BoardID        int64
+	InitialStatus  int64
+	OtherStatus    int64
+	ExtraStatus    int64
+	TaskID         int64
+	ArchivedTaskID int64
+	LabelID        int64
+	CommentID      int64
+	ProjectID      int64
 }
 
 func newAuthzTestDB(t *testing.T) *sql.DB {
@@ -295,6 +297,11 @@ func (e *authzEnv) newFixture() authzFixture {
 	e.must(roleEditor, http.MethodPost, fmt.Sprintf("/tasks/%d/comments", f.TaskID), map[string]any{"body": "Editor's note"}, http.StatusCreated, &comment)
 	f.CommentID = comment.ID
 
+	var archivedTask struct{ ID int64 }
+	e.must(roleOwner, http.MethodPost, "/tasks", map[string]any{"board_id": f.BoardID, "name": "Archived"}, http.StatusCreated, &archivedTask)
+	e.must(roleOwner, http.MethodPost, fmt.Sprintf("/tasks/%d/archive", archivedTask.ID), nil, http.StatusOK, nil)
+	f.ArchivedTaskID = archivedTask.ID
+
 	var project struct{ ID int64 }
 	e.must(roleOwner, http.MethodPost, "/projects", map[string]any{"name": fmt.Sprintf("Project %d", n)}, http.StatusCreated, &project)
 	f.ProjectID = project.ID
@@ -338,12 +345,13 @@ func body(value map[string]any) func(authzFixture, *authzEnv) any {
 }
 
 var (
-	board   = func(f authzFixture) int64 { return f.BoardID }
-	taskID  = func(f authzFixture) int64 { return f.TaskID }
-	label   = func(f authzFixture) int64 { return f.LabelID }
-	comment = func(f authzFixture) int64 { return f.CommentID }
-	project = func(f authzFixture) int64 { return f.ProjectID }
-	extra   = func(f authzFixture) int64 { return f.ExtraStatus }
+	board    = func(f authzFixture) int64 { return f.BoardID }
+	taskID   = func(f authzFixture) int64 { return f.TaskID }
+	archived = func(f authzFixture) int64 { return f.ArchivedTaskID }
+	label    = func(f authzFixture) int64 { return f.LabelID }
+	comment  = func(f authzFixture) int64 { return f.CommentID }
+	project  = func(f authzFixture) int64 { return f.ProjectID }
+	extra    = func(f authzFixture) int64 { return f.ExtraStatus }
 )
 
 // Members read, owners and editors work on tasks, owners manage the board;
@@ -408,6 +416,12 @@ var authzCases = []authzCase{
 	{"reorder tasks", http.MethodPatch, path("/boards/%d/tasks/order", board), func(f authzFixture, _ *authzEnv) any {
 		return map[string]any{"status_id": f.InitialStatus, "task_ids": []int64{f.TaskID}}
 	}, workable(ok)},
+
+	// Archive: owners and editors archive and restore, members read it.
+	{"archive task", http.MethodPost, path("/tasks/%d/archive", taskID), nil, workable(ok)},
+	{"restore task", http.MethodPost, path("/tasks/%d/restore", archived), nil, workable(ok)},
+	{"list archived tasks", http.MethodGet, path("/boards/%d/archived-tasks", board), nil, readable},
+	{"read archived task", http.MethodGet, path("/tasks/%d", archived), nil, readable},
 
 	// Comments: the editor wrote the fixture's comment.
 	{"list comments", http.MethodGet, path("/tasks/%d/comments", taskID), nil, readable},
@@ -554,6 +568,57 @@ func TestAuthorizationBoardActivityAfterDeletion(t *testing.T) {
 	// A board that never existed is not found, for administrators too.
 	if status, _ := env.do(roleAdmin, http.MethodGet, "/boards/999999999/activity", nil); status != notFound {
 		t.Errorf("history of an unknown board as admin: status %d, want 404", status)
+	}
+}
+
+// TestAuthorizationArchivedTaskIsReadOnly checks that changes to an archived
+// task are refused with 409 only after the access checks: callers who may
+// not see the task get 404 and viewers 403, as for an active task.
+func TestAuthorizationArchivedTaskIsReadOnly(t *testing.T) {
+	env := newAuthzEnv(t)
+	f := env.newFixture()
+	conflict := http.StatusConflict
+	taskPath := fmt.Sprintf("/tasks/%d", f.ArchivedTaskID)
+	edit := map[string]any{"name": "Edited", "description": "", "priority": "high"}
+	move := map[string]any{"status_id": f.OtherStatus, "task_ids": []int64{f.ArchivedTaskID}}
+	movePath := fmt.Sprintf("/boards/%d/tasks/%d/move", f.BoardID, f.ArchivedTaskID)
+
+	tests := []struct {
+		name         string
+		method, path string
+		body         any
+		want         statuses
+	}{
+		{"update", http.MethodPatch, taskPath, edit, statuses{conflict, conflict, forbidden, notFound, conflict, unauth}},
+		{"move", http.MethodPatch, movePath, move, statuses{conflict, conflict, forbidden, notFound, conflict, unauth}},
+		{"comment", http.MethodPost, taskPath + "/comments", map[string]any{"body": "Late"}, statuses{conflict, conflict, forbidden, notFound, conflict, unauth}},
+		{"archive again", http.MethodPost, taskPath + "/archive", nil, statuses{conflict, conflict, forbidden, notFound, conflict, unauth}},
+		{"restore the active task", http.MethodPost, fmt.Sprintf("/tasks/%d/restore", f.TaskID), nil, statuses{conflict, conflict, forbidden, notFound, conflict, unauth}},
+	}
+	for _, test := range tests {
+		for i, role := range authzRoles {
+			if status, data := env.do(role, test.method, test.path, test.body); status != test.want[i] {
+				t.Errorf("%s as %s: status %d, want %d: %s", test.name, role, status, test.want[i], data)
+			}
+		}
+	}
+
+	var got struct {
+		Name       string  `json:"name"`
+		ArchivedAt *string `json:"archived_at"`
+		ArchivedBy *struct {
+			ID string `json:"id"`
+		} `json:"archived_by"`
+	}
+	env.must(roleViewer, http.MethodGet, taskPath, nil, ok, &got)
+	if got.Name != "Archived" || got.ArchivedAt == nil || got.ArchivedBy == nil || got.ArchivedBy.ID != env.userIDs[roleOwner] {
+		t.Errorf("archived task after refused changes = %+v", got)
+	}
+
+	// Deleting an archived task is allowed.
+	env.must(roleEditor, http.MethodDelete, taskPath, nil, noContent, nil)
+	if status, _ := env.do(roleOwner, http.MethodGet, taskPath, nil); status != notFound {
+		t.Errorf("deleted archived task: status %d, want 404", status)
 	}
 }
 

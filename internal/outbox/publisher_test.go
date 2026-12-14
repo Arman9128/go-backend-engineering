@@ -391,6 +391,17 @@ func TestPublisherRoutesTaskMutationsToNotifications(t *testing.T) {
 			eventType: "task.moved",
 			payload:   `{"id":42,"user_id":"user-1","board_id":7,"old_status_id":1,"new_status_id":2,"task_ids":[42]}`,
 		},
+		{
+			// An archived or restored task is not new work for the workers.
+			name:      "task archived",
+			eventType: "task.archived",
+			payload:   `{"id":42,"user_id":"user-1","board_id":7,"status_id":2,"archived_at":"2026-12-14T10:00:00Z","archived_by":"user-2"}`,
+		},
+		{
+			name:      "task restored",
+			eventType: "task.restored",
+			payload:   `{"id":42,"user_id":"user-1","board_id":7,"status_id":2,"position":3}`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -548,10 +559,10 @@ func TestPublisherFailsUnsupportedEventWithoutRetry(t *testing.T) {
 	mock.ExpectQuery("SELECT id, event_type, payload, attempts").
 		WillReturnRows(
 			sqlmock.NewRows([]string{"id", "event_type", "payload", "attempts"}).
-				AddRow(int64(42), "task.archived", []byte(`{"id":42}`), 0),
+				AddRow(int64(42), "task.unknown", []byte(`{"id":42}`), 0),
 		)
 	mock.ExpectExec(recordFailureSQL).
-		WithArgs(int64(42), 1, `unsupported outbox event type "task.archived"`, int64(1000), true).
+		WithArgs(int64(42), 1, `unsupported outbox event type "task.unknown"`, int64(1000), true).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 

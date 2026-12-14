@@ -39,7 +39,7 @@ func (s *PostgresStorage) ListBoardsPageContext(
 		if err == nil {
 			boards, err = s.listBoardsContext(ctx, `
 				SELECT b.id, b.user_id, b.name, b.is_default, '' AS role,
-				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
+				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL), pr.id, pr.name,
 				       b.created_at, b.updated_at
 				FROM boards b
                 LEFT JOIN projects pr ON pr.id = b.project_id
@@ -56,7 +56,7 @@ func (s *PostgresStorage) ListBoardsPageContext(
 				-- As in ListBoardsForUserContext, a board is the default only
 				-- for its owner.
 				SELECT b.id, b.user_id, b.name, b.is_default AND b.user_id = $1, m.role,
-				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
+				       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL), pr.id, pr.name,
 				       b.created_at, b.updated_at
 				FROM boards b
                 LEFT JOIN projects pr ON pr.id = b.project_id
@@ -95,7 +95,7 @@ func (s *PostgresStorage) RenameBoardContext(
 			RETURNING b.id, b.user_id, b.name, b.is_default AND b.user_id = $3,
 			          COALESCE((SELECT m.role FROM board_members m
 			                    WHERE m.board_id = b.id AND m.user_id = $3), ''),
-			          (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id),
+			          (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL),
 			          b.project_id, (SELECT pr.name FROM projects pr WHERE pr.id = b.project_id),
 			          b.created_at, b.updated_at
 		`, boardID, name, actor.ID))

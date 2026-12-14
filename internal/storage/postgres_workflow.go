@@ -21,9 +21,12 @@ var (
 // workflowChangedEvent is published after every change to a board's
 // statuses; clients reload the board's columns and tasks when they get it.
 const workflowChangedEvent = "board.workflow_changed"
+
+// boardStatusSelect selects the columns scanBoardStatus reads. The task
+// count covers active tasks only: archived tasks are not in the column.
 const boardStatusSelect = `
 	SELECT s.id, s.board_id, s.name, s.color, s.position, s.is_initial, s.is_final,
-	       (SELECT COUNT(*) FROM tasks AS t WHERE t.status_id = s.id),
+	       (SELECT COUNT(*) FROM tasks AS t WHERE t.status_id = s.id AND t.archived_at IS NULL),
 	       s.created_at, s.updated_at
 	FROM board_statuses AS s
 `
@@ -249,10 +252,13 @@ func (s *PostgresStorage) ReorderBoardStatusesContext(
 	return statuses, nil
 }
 
-// DeleteBoardStatusContext deletes a status. Its tasks move to the end of
-// the target status, keeping their order, with a "moved" activity entry
-// each. The board's last status, its initial status and its final status cannot
-// be deleted.
+// DeleteBoardStatusContext deletes a status. Its active tasks move to the
+// end of the target status, keeping their order, with a "moved" activity
+// entry each. Its archived tasks move to the board's initial status, also
+// with a "moved" entry each, so a later restore puts them there; they do
+// not count as tasks of the status, so a status holding only archived
+// tasks needs no target. The board's last status, its initial status and
+// its final status cannot be deleted.
 func (s *PostgresStorage) DeleteBoardStatusContext(
 	ctx context.Context,
 	actor task.Actor,
@@ -283,6 +289,9 @@ func (s *PostgresStorage) DeleteBoardStatusContext(
 			if err := moveStatusTasks(ctx, tx, boardID, status, targetID, actor); err != nil {
 				return err
 			}
+		}
+		if err := remapArchivedStatusTasks(ctx, tx, boardID, status, actor); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, `
@@ -367,7 +376,7 @@ func moveStatusTasks(
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE tasks SET status_id = $1 WHERE status_id = $2
+		UPDATE tasks SET status_id = $1 WHERE status_id = $2 AND archived_at IS NULL
 	`, targetID, status.ID); err != nil {
 		return fmt.Errorf("move tasks of status %d: %w", status.ID, err)
 	}
@@ -388,6 +397,47 @@ func moveStatusTasks(
 		FROM unnest($1::bigint[]) AS moved(id)
 	`, sourceIDs, actor.ID, status.Name, targetName, status.ID, targetID); err != nil {
 		return fmt.Errorf("record moves of status %d: %w", status.ID, err)
+	}
+	return nil
+}
+
+// remapArchivedStatusTasks moves the archived tasks of a status that is
+// being deleted to the board's initial status, where a restore will put
+// them, and records a "moved" activity entry for each. Their positions are
+// left alone: a restore appends the task to the end of the column.
+func remapArchivedStatusTasks(
+	ctx context.Context,
+	tx *sql.Tx,
+	boardID int64,
+	status task.BoardStatus,
+	actor task.Actor,
+) error {
+	var initialID int64
+	var initialName string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id, name FROM board_statuses WHERE board_id = $1 AND is_initial
+	`, boardID).Scan(&initialID, &initialName); err != nil {
+		return fmt.Errorf("get initial status of board %d: %w", boardID, err)
+	}
+
+	// One statement moves the tasks and writes their activity entries.
+	if _, err := tx.ExecContext(ctx, `
+		WITH remapped AS (
+		    UPDATE tasks SET status_id = $1
+		    WHERE status_id = $2 AND archived_at IS NOT NULL
+		    RETURNING id
+		)
+		INSERT INTO task_activity (task_id, actor_id, action, details)
+		SELECT remapped.id, $3, 'moved', jsonb_build_object(
+		    'old_status', $4::text,
+		    'new_status', $5::text,
+		    'old_status_id', $2::bigint,
+		    'new_status_id', $1::bigint,
+		    'reason', 'status_deleted'
+		)
+		FROM remapped
+	`, initialID, status.ID, actor.ID, status.Name, initialName); err != nil {
+		return fmt.Errorf("move archived tasks of status %d: %w", status.ID, err)
 	}
 	return nil
 }

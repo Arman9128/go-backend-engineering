@@ -112,7 +112,8 @@ var failOutbox = failure{"outbox", func(e *authzEnv) {
 		FOR EACH ROW EXECUTE FUNCTION test_injected_failure()`)
 }}
 
-// mutations are the matrix's changes the owner may make.
+// mutations are the matrix's changes the owner may make, archiving and
+// restoring a task included.
 func mutations() []authzCase {
 	var result []authzCase
 	for _, tc := range authzCases {
@@ -176,6 +177,7 @@ func TestCanceledRequestsLeaveNoPartialState(t *testing.T) {
 	slow := []string{
 		"create task", "update task", "move task", "delete task", "add comment",
 		"delete status", "add member", "remove the viewer", "delete board",
+		"archive task", "restore task",
 	}
 	cases := slices.DeleteFunc(mutations(), func(tc authzCase) bool { return !slices.Contains(slow, tc.name) })
 	if len(cases) != len(slow) {

@@ -106,6 +106,12 @@ The following functionality has already been implemented in the repository.
 - Task assignment: a task can be assigned to an owner or editor of its board; responses and events carry `assignee {id, name, email}`.
 - Due dates: a calendar day, `due_date: "YYYY-MM-DD"` or `null`, without a time or time zone.
 - Task comments in rich text, sanitized like descriptions: `GET /tasks/{id}/comments?limit&offset`, `POST /tasks/{id}/comments`, `PATCH` and `DELETE /tasks/{id}/comments/{commentId}`. Tasks carry `comment_count`.
+- Task archive (API only; the web UI is planned):
+  - `POST /tasks/{id}/archive` and `POST /tasks/{id}/restore` (owner, editors and administrators) return the task. Archiving an archived task, or restoring an active one, returns `409 Conflict`.
+  - `GET /boards/{id}/archived-tasks?q&limit&offset` lists a board's archived tasks for members of any role and administrators, newest first, as `{items, total, limit, offset}` (`limit` 1–100, default 20). `q` is a case-insensitive substring of the name, at most 200 characters.
+  - Tasks carry `archived_at` and `archived_by {id, name, email}`, both `null` for an active task.
+  - An archived task keeps its status (column) but is not shown in the column. It stays readable (task, activity, comments), but editing it, moving it, or adding, editing or deleting its comments returns `409 Conflict` until it is restored; it can still be deleted. Restoring puts it at the end of its column.
+  - Archived tasks are left out of board task lists, the dashboard task list, every task count (boards, projects, workflow statuses, labels) and project analytics.
 - Server-side task pagination with `limit`, `offset`, and `total` response metadata.
 - PostgreSQL persistence and database migrations.
 - Board membership and role-based access checks for tasks.
@@ -139,7 +145,7 @@ The following functionality has already been implemented in the repository.
 - A new board gets a software development workflow from a database trigger: **Pending** (initial) → **Assigned** → **In Development** → **Code Review** → **Testing** → **Returned** / **Done**. A manager creates tasks in Pending, assigns them, and they move through development, review and testing until they are returned or done. Migration 017 moved existing boards to this workflow too.
 - Workflow API (owner or administrator only): `GET /boards/{id}/statuses`, `POST /boards/{id}/statuses` (`{name, color, is_initial, is_final}`), `PATCH /boards/{id}/statuses/{statusId}`, `PUT /boards/{id}/statuses/order` (`{status_ids}`) and `DELETE /boards/{id}/statuses/{statusId}?target_status_id=N`. Members of any role may read the workflow.
 - New tasks start in the board's initial status. Tasks in the board's final status are done: project analytics count them as done and they are never shown as overdue. A board has exactly one initial and one final status (the flags move by setting them on another status, never by clearing them) and at most 20 statuses; names are unique per board, ignoring case.
-- Deleting a status that holds tasks moves them to the chosen target status of the same board, after its existing tasks, and records a move in each task's activity. The initial status, the final status and the last remaining status cannot be deleted.
+- Deleting a status that holds tasks moves them to the chosen target status of the same board, after its existing tasks, and records a move in each task's activity. Only active tasks count: a status that holds only archived tasks is deleted without a target, and its archived tasks move to the initial status (with a move in their activity), where a restore puts them. The initial status, the final status and the last remaining status cannot be deleted.
 - A task may move to any status of its own board.
 - Workflow editor on the Kanban page for the board owner: add, rename, recolor, reorder, choose the initial column, and delete a column after choosing where its tasks go.
 
@@ -153,7 +159,7 @@ The following functionality has already been implemented in the repository.
 
 ### Activity History
 
-- Task activity records for creation, field edits, moves (including moves caused by deleting a status), and deletion.
+- Task activity records for creation, field edits, moves (including moves caused by deleting a status), archiving, restoring, and deletion.
 - Board workflow history: every column change is recorded in `board_activity` in the same transaction as the change and its `board.workflow_changed` event — `status_created` (name, color, initial and final flags), `status_updated` (the changed fields with their old and new values; an update that changes nothing is recorded too), `statuses_reordered` (old and new column order) and `status_deleted` (name, and the target column and number of moved tasks when tasks were moved). A failed change records nothing. Board names, labels, members and invitations are not recorded.
 - Each record stores the acting user, a timestamp, and the change details. A deleted user's records stay, without the user.
 - Paginated activity APIs, newest first, with `items`, `total`, `limit` (1–100, default 20) and `offset`: `GET /tasks/{id}/activity` and `GET /boards/{id}/activity` (board entries also carry `actor_name`).
@@ -201,7 +207,7 @@ The following functionality has already been implemented in the repository.
 - WebSocket connections.
 - Authenticated WebSocket clients.
 - Origin validation.
-- Real-time task notifications: `task.created`, `task.updated`, `task.moved`, and `task.deleted`.
+- Real-time task notifications: `task.created`, `task.updated`, `task.moved`, `task.archived`, `task.restored`, and `task.deleted`.
 - Real-time workflow notifications: `board.workflow_changed` (`change` is `status_created`, `status_updated`, `statuses_reordered` or `status_deleted`).
 - Membership-based event delivery: events of a board's tasks and workflow reach every member of the board. Administrators receive all events.
 - Live Kanban board: moves, edits, creations, deletions, and workflow changes made in another browser appear without a page refresh. A workflow change makes the board reload its columns and tasks.
@@ -401,6 +407,8 @@ Planned event types include:
 | `task.updated` | A task was edited |
 | `task.deleted` | A task was deleted |
 | `task.moved` | A task changed status or position |
+| `task.archived` | A task was archived |
+| `task.restored` | An archived task was restored to its column |
 | `board.workflow_changed` | A workflow status was created, modified, reordered or deleted (`change` names which) |
 
 Requirements:
@@ -432,7 +440,7 @@ Status: DONE
 
 ### Phase 7 — Extended Project Management
 
-Status: DONE
+Status: IN PROGRESS
 
 - [x] Task assignment.
 - [x] Task priorities.
@@ -443,6 +451,7 @@ Status: DONE
 - [x] Project-level task organization (boards grouped into projects).
 - [x] Project analytics.
 - [x] Background job monitoring dashboard.
+- [ ] Task archive (manual archive and restore, archive list). The API is done; the web UI comes next.
 
 ### Phase 8 — Testing and Product Hardening
 
@@ -694,6 +703,19 @@ Migration 022 creates `projects` (name unique per owner regardless of case, desc
 - **Permissions.** Any user creates projects. The owner or an admin edits and deletes a project and moves the owner's boards in and out of it; a board belongs to at most one project.
 - **Visibility.** A project is visible to its owner, admins and members of any of its boards. Each viewer sees, counts and analyses only the boards they can open; anyone else gets `404`.
 - **Analytics.** Computed in one read-only `REPEATABLE READ` transaction, so all figures come from the same snapshot. A task is done in its board's final column. Overdue and due-soon tasks are open tasks, compared with the database's `CURRENT_DATE`; weeks start on Monday.
+
+### Task archive
+
+Migration 028 adds `tasks.archived_at` and `tasks.archived_by` (`ON DELETE SET NULL`, so a deleted user's archive entries stay without the user), a partial index on `(board_id, archived_at DESC, id DESC)` for archived tasks only, and `archived` and `restored` to the task activity actions. A task is archived while `archived_at` is set; there is no separate table, so comments, labels, activity and the board's foreign keys stay as they are.
+
+- **Archiving keeps the status.** An archived task keeps its `status_id` (its column), but it is not shown in the column: one transaction locks the board row, the task row and the column (the order a move uses), sets `archived_at` and `archived_by`, renumbers the rest of the column, and writes the `task.archived` outbox event and the `archived` activity entry (`status`, `status_id`, `position`). Its old `position` is not used while it is archived.
+- **Restoring appends.** A restore takes the same locks, clears both columns, renumbers the column's active tasks from 0 (deleting a task leaves a gap) and puts the task after them, with `task.restored` and a `restored` activity entry. A move built from a column view that still contains the archived task, or lacks the restored one, gets `409 Conflict`.
+- **Active tasks only.** Every column query (moves, reorders, positions of new tasks), every task count and the project analytics read only tasks with `archived_at IS NULL`. Reading an archived task, its activity and its comments still works.
+- **Read-only until restored.** Editing, moving and comment changes return `409` with `task is archived; restore it first`. The board access checks run first, so a non-member still gets `404` and a viewer `403`. Deleting an archived task is allowed. Removing a member or making them a viewer still unassigns their archived tasks, as it does active ones.
+- **Deleting a column.** Only active tasks need a target: a column holding only archived tasks is deleted without one. Its archived tasks move to the board's initial column in the same transaction, each with a `moved` activity (`reason: status_deleted`), and `moved_tasks` in the workflow history counts active tasks only.
+- **Events.** `task.archived` (`id`, `user_id`, `board_id`, `status_id`, `archived_at`, `archived_by`) and `task.restored` (`id`, `user_id`, `board_id`, `status_id`, `position`) reach the board's members and administrators. They are not sent to the worker stream: there is nothing to process.
+- **Archive list.** `GET /boards/{id}/archived-tasks` reads the access check, the count and the page in one read-only `REPEATABLE READ` transaction. The search is a case-insensitive `ILIKE` on the name with `%`, `_` and `\` escaped, so they match themselves; there is no trigram index, the partial index narrows the scan to the board's archived tasks.
+- **Rollback.** Rolling back migration 028 deletes the `archived` and `restored` activity entries and returns archived tasks to the end of their columns.
 
 ## Progress Tracking
 

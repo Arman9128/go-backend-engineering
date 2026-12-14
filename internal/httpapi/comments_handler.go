@@ -99,6 +99,8 @@ func writeCommentError(w http.ResponseWriter, err error, fallback string) {
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: "you are not allowed to change this comment"})
 	case errors.Is(err, task.ErrInvalidComment):
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: reason(err, task.ErrInvalidComment)})
+	case errors.Is(err, task.ErrTaskArchived):
+		writeJSON(w, http.StatusConflict, errorResponse{Error: task.ErrTaskArchived.Error()})
 	default:
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: fallback})
 	}

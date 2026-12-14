@@ -444,6 +444,125 @@ func TestWorkflowOperationsThroughAPI(t *testing.T) {
 	env.expectStatus(roleOwner, http.MethodDelete, fmt.Sprintf("%s/%d", base, 1<<40), nil, http.StatusNotFound)
 }
 
+func TestTaskArchiveThroughAPI(t *testing.T) {
+	env := newAuthzEnv(t)
+	f := env.newFixture()
+	boardTasks := fmt.Sprintf("/boards/%d/tasks", f.BoardID)
+	archivePath := fmt.Sprintf("/boards/%d/archived-tasks", f.BoardID)
+
+	type archivedTask struct {
+		apiTask
+		ArchivedAt *string `json:"archived_at"`
+		ArchivedBy *struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"archived_by"`
+	}
+	type archiveList struct {
+		Items  []archivedTask `json:"items"`
+		Total  int            `json:"total"`
+		Limit  int            `json:"limit"`
+		Offset int            `json:"offset"`
+	}
+
+	second := env.createTask(roleEditor, map[string]any{"board_id": f.BoardID, "name": "Weekly report"}).ID
+	third := env.createTask(roleEditor, map[string]any{"board_id": f.BoardID, "name": "Third"}).ID
+
+	var archived archivedTask
+	env.must(roleEditor, http.MethodPost, fmt.Sprintf("/tasks/%d/archive", second), nil, http.StatusOK, &archived)
+	if archived.ID != second || archived.ArchivedAt == nil || archived.ArchivedBy == nil ||
+		archived.ArchivedBy.ID != env.userIDs[roleEditor] || archived.ArchivedBy.Email != env.emails[roleEditor] {
+		t.Fatalf("archive response = %+v", archived)
+	}
+
+	// The board, the dashboard and the counts leave it out.
+	var page apiTaskList
+	env.must(roleViewer, http.MethodGet, boardTasks, nil, http.StatusOK, &page)
+	if got := ids(page.Items); !slices.Equal(got, []int64{f.TaskID, third}) || page.Total != 2 {
+		t.Errorf("board tasks = %v (total %d), want [%d %d]", got, page.Total, f.TaskID, third)
+	}
+	env.must(roleEditor, http.MethodGet, "/tasks?limit=100", nil, http.StatusOK, &page)
+	if slices.Contains(ids(page.Items), second) {
+		t.Errorf("GET /tasks lists the archived task: %v", ids(page.Items))
+	}
+	for _, status := range env.listStatuses(f.BoardID) {
+		if status.ID == f.InitialStatus && status.TaskCount != 2 {
+			t.Errorf("initial status task_count = %d, want 2", status.TaskCount)
+		}
+	}
+	var boards struct {
+		Items []struct {
+			ID        int64 `json:"id"`
+			TaskCount int   `json:"task_count"`
+		} `json:"items"`
+	}
+	env.must(roleOwner, http.MethodGet, "/boards", nil, http.StatusOK, &boards)
+	for _, item := range boards.Items {
+		if item.ID == f.BoardID && item.TaskCount != 2 {
+			t.Errorf("board task_count = %d, want 2", item.TaskCount)
+		}
+	}
+
+	// The archive lists it, newest first, with the fixture's archived task.
+	var list archiveList
+	env.must(roleViewer, http.MethodGet, archivePath, nil, http.StatusOK, &list)
+	if list.Total != 2 || list.Limit != 20 || list.Offset != 0 || len(list.Items) != 2 ||
+		list.Items[0].ID != second || list.Items[1].ID != f.ArchivedTaskID {
+		t.Errorf("archive list = %+v", list)
+	}
+	env.must(roleViewer, http.MethodGet, archivePath+"?q=%20WEEKLY%20&limit=1", nil, http.StatusOK, &list)
+	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].ID != second {
+		t.Errorf("search = %+v, want the weekly report", list)
+	}
+	env.must(roleViewer, http.MethodGet, archivePath+"?q=%25", nil, http.StatusOK, &list)
+	if list.Total != 0 {
+		t.Errorf("search for %% = %+v, want nothing", list)
+	}
+	env.must(roleViewer, http.MethodGet, archivePath+"?limit=1&offset=1", nil, http.StatusOK, &list)
+	if list.Total != 2 || len(list.Items) != 1 || list.Items[0].ID != f.ArchivedTaskID {
+		t.Errorf("second page = %+v", list)
+	}
+	for _, query := range []string{"limit=0", "limit=101", "offset=-1", "q=" + strings.Repeat("x", 201), "q=a&q=b", "q=%00"} {
+		env.expectStatus(roleViewer, http.MethodGet, archivePath+"?"+query, nil, http.StatusBadRequest)
+	}
+
+	// The archived task keeps its history and comments readable.
+	var activity struct {
+		Items []struct {
+			Action string `json:"action"`
+		} `json:"items"`
+	}
+	env.must(roleViewer, http.MethodGet, fmt.Sprintf("/tasks/%d/activity", second), nil, http.StatusOK, &activity)
+	if len(activity.Items) == 0 || activity.Items[0].Action != "archived" {
+		t.Errorf("activity = %+v, want the archive first", activity.Items)
+	}
+	env.expectStatus(roleViewer, http.MethodGet, fmt.Sprintf("/tasks/%d/comments", second), nil, http.StatusOK)
+
+	// Restoring puts it at the end of its column.
+	var restored archivedTask
+	env.must(roleOwner, http.MethodPost, fmt.Sprintf("/tasks/%d/restore", second), nil, http.StatusOK, &restored)
+	if restored.ArchivedAt != nil || restored.ArchivedBy != nil || restored.StatusID != f.InitialStatus || restored.Position != 2 {
+		t.Errorf("restore response = %+v", restored)
+	}
+	env.must(roleViewer, http.MethodGet, boardTasks, nil, http.StatusOK, &page)
+	if got := ids(page.Items); !slices.Equal(got, []int64{f.TaskID, third, second}) {
+		t.Errorf("board tasks after restore = %v", got)
+	}
+	env.must(roleViewer, http.MethodGet, archivePath, nil, http.StatusOK, &list)
+	if list.Total != 1 || list.Items[0].ID != f.ArchivedTaskID {
+		t.Errorf("archive after restore = %+v", list)
+	}
+	env.must(roleViewer, http.MethodGet, fmt.Sprintf("/tasks/%d/activity", second), nil, http.StatusOK, &activity)
+	if len(activity.Items) == 0 || activity.Items[0].Action != "restored" {
+		t.Errorf("activity = %+v, want the restore first", activity.Items)
+	}
+
+	// Unknown tasks and boards are not found.
+	env.expectStatus(roleOwner, http.MethodPost, "/tasks/999999999/archive", nil, http.StatusNotFound)
+	env.expectStatus(roleOwner, http.MethodGet, "/boards/999999999/archived-tasks", nil, http.StatusNotFound)
+}
+
 func TestTaskMoveAndOrderThroughAPI(t *testing.T) {
 	env := newAuthzEnv(t)
 	f := env.newFixture()

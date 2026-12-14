@@ -35,7 +35,7 @@ const projectSelect = `
 	SELECT p.id, p.owner_id, p.name, p.description,
 	       (SELECT COUNT(*) FROM boards AS b WHERE b.project_id = p.id AND ` + boardVisible + `),
 	       (SELECT COUNT(*) FROM tasks AS t JOIN boards AS b ON b.id = t.board_id
-	        WHERE b.project_id = p.id AND ` + boardVisible + `),
+	        WHERE b.project_id = p.id AND t.archived_at IS NULL AND ` + boardVisible + `),
 	       p.created_at, p.updated_at
 	FROM projects AS p
 `
@@ -119,7 +119,7 @@ func (s *PostgresStorage) GetProjectContext(ctx context.Context, actor task.Acto
 	}
 	boards, err := s.listBoardsContext(ctx, `
 		SELECT b.id, b.user_id, b.name, b.is_default AND ($2 OR b.user_id = $1), COALESCE(m.role, ''),
-		       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
+		       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL), pr.id, pr.name,
 		       b.created_at, b.updated_at
 		FROM boards b
 		JOIN projects pr ON pr.id = b.project_id
@@ -233,7 +233,7 @@ func (s *PostgresStorage) SetBoardProjectContext(
 
 		board, err = scanBoard(tx.QueryRowContext(ctx, `
 			SELECT b.id, b.user_id, b.name, b.is_default AND ($2 OR b.user_id = $1), COALESCE(m.role, ''),
-			       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
+			       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL), pr.id, pr.name,
 			       b.created_at, b.updated_at
 			FROM boards b
 			LEFT JOIN projects pr ON pr.id = b.project_id
@@ -251,8 +251,9 @@ func (s *PostgresStorage) SetBoardProjectContext(
 	return board, nil
 }
 
-// projectTasks selects the visible tasks of project $3 with their board and
-// whether they are done: in their board's final status.
+// projectTasks selects the visible, active tasks of project $3 with their
+// board and whether they are done: in their board's final status. Archived
+// tasks count nowhere, not even among the tasks created per week.
 const projectTasks = `
 	WITH visible_boards AS (
 		SELECT b.id, b.name FROM boards AS b
@@ -263,6 +264,7 @@ const projectTasks = `
 		FROM tasks AS t
 		JOIN visible_boards AS vb ON vb.id = t.board_id
 		JOIN board_statuses AS s ON s.id = t.status_id
+		WHERE t.archived_at IS NULL
 	)
 `
 

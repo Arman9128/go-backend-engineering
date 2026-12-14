@@ -125,6 +125,9 @@ func (s *PostgresStorage) AddTaskCommentContext(
 		if !actor.Admin && !task.CanEditBoard(role) {
 			return fmt.Errorf("comment as a %s: %w", role, task.ErrForbidden)
 		}
+		if current.Archived {
+			return fmt.Errorf("comment on task %d: %w", taskID, task.ErrTaskArchived)
+		}
 
 		var id int64
 		if err := tx.QueryRowContext(ctx, `
@@ -178,6 +181,9 @@ func (s *PostgresStorage) UpdateTaskCommentContext(
 		if !authorID.Valid || authorID.UUID != actor.ID {
 			return fmt.Errorf("edit another user's comment: %w", task.ErrForbidden)
 		}
+		if current.Archived {
+			return fmt.Errorf("edit comment %d: %w", commentID, task.ErrTaskArchived)
+		}
 
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE task_comments SET body = $1, updated_at = NOW() WHERE id = $2
@@ -212,6 +218,9 @@ func (s *PostgresStorage) DeleteTaskCommentContext(
 		isAuthor := authorID.Valid && authorID.UUID == actor.ID
 		if !isAuthor && !actor.Admin && role != task.BoardRoleOwner {
 			return fmt.Errorf("delete another user's comment: %w", task.ErrForbidden)
+		}
+		if current.Archived {
+			return fmt.Errorf("delete comment %d: %w", commentID, task.ErrTaskArchived)
 		}
 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_comments WHERE id = $1`, commentID); err != nil {

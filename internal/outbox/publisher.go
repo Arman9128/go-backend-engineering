@@ -264,6 +264,7 @@ func (p *Publisher) publish(ctx context.Context, event pendingEvent) error {
 		}
 		return p.notify(ctx, event.id, event.eventType, event.payload)
 	case "task.moved", "task.updated", "task.deleted", "task.comments_changed",
+		"task.archived", "task.restored",
 		"board.workflow_changed", "board.labels_changed", "board.updated", "board.deleted":
 		return p.notify(ctx, event.id, event.eventType, event.payload)
 	default:

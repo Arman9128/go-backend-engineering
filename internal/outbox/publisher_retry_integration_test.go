@@ -277,7 +277,7 @@ func TestPublisherFailsUnsupportedEventImmediately(t *testing.T) {
 	fake := &failingPublisher{failing: map[int64]bool{}}
 	publisher := NewPublisher(db, fake, "tasks:events")
 
-	unsupported := insertOutboxEvent(t, db, 1, "task.archived")
+	unsupported := insertOutboxEvent(t, db, 1, "task.unknown")
 	valid := insertOutboxEvent(t, db, 2, "task.updated")
 
 	if processed, err := publishNext(t, publisher); !processed || err == nil {

@@ -36,6 +36,12 @@ var (
 	// ErrInvalidAssignee means the assignee is not an owner or editor of
 	// the task's board.
 	ErrInvalidAssignee = errors.New("assignee must be an owner or editor of the board")
+	// ErrTaskArchived means the task is archived: it is read-only until it
+	// is restored, and it cannot be archived again.
+	ErrTaskArchived = errors.New("task is archived; restore it first")
+	// ErrNotArchived means a restore was asked for a task that is not
+	// archived.
+	ErrNotArchived = errors.New("task is not archived")
 )
 
 // Task priorities, from most to least urgent, as in Jira.
@@ -190,6 +196,12 @@ type Task struct {
 	ProcessedAt *time.Time
 	// Labels are the task's labels, by name; never nil once loaded.
 	Labels []LabelRef
+	// ArchivedAt is when the task was archived, or nil for an active task.
+	// An archived task keeps its status and is hidden from the board.
+	ArchivedAt *time.Time
+	// ArchivedBy is the user who archived the task; nil for an active task
+	// or once that user's account is deleted.
+	ArchivedBy *UserRef
 }
 
 // UserRef names a user: a task's assignee or a comment's author.
@@ -258,10 +270,12 @@ type Activity struct {
 }
 
 const (
-	ActivityCreated = "created"
-	ActivityUpdated = "updated"
-	ActivityMoved   = "moved"
-	ActivityDeleted = "deleted"
+	ActivityCreated  = "created"
+	ActivityUpdated  = "updated"
+	ActivityMoved    = "moved"
+	ActivityDeleted  = "deleted"
+	ActivityArchived = "archived"
+	ActivityRestored = "restored"
 )
 
 // BoardActivity is one change to a board's workflow. Like task activity it

@@ -80,10 +80,11 @@ func (s *PostgresStorage) saveTask(ctx context.Context, taskData *task.Task, adm
 		}
 
 		// The requested status, or the board's initial one; the new task
-		// goes to the end of that column.
+		// goes to the end of that column's active tasks.
 		err := tx.QueryRowContext(ctx, `
 			SELECT s.id, s.name, s.color,
-			       (SELECT COALESCE(MAX(t.position), -1) + 1 FROM tasks AS t WHERE t.status_id = s.id)
+			       (SELECT COALESCE(MAX(t.position), -1) + 1 FROM tasks AS t
+			        WHERE t.status_id = s.id AND t.archived_at IS NULL)
 			FROM board_statuses AS s
 			WHERE s.board_id = $1 AND (CASE WHEN $2::bigint > 0 THEN s.id = $2 ELSE s.is_initial END)
 		`, boardID, taskData.Status.ID).Scan(&status.ID, &status.Name, &status.Color, &position)
@@ -237,7 +238,7 @@ func (s *PostgresStorage) ListBoardsForUserContext(
                 -- A board is the default only for its owner: a shared default
                 -- board is an ordinary board to its other members.
                 SELECT b.id, b.user_id, b.name, b.is_default AND b.user_id = $1, m.role,
-                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
+                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL), pr.id, pr.name,
                        b.created_at, b.updated_at
                 FROM boards b
                 LEFT JOIN projects pr ON pr.id = b.project_id
@@ -249,7 +250,7 @@ func (s *PostgresStorage) ListBoardsForUserContext(
 func (s *PostgresStorage) ListBoardsForAdminContext(ctx context.Context) ([]task.Board, error) {
 	return s.listBoardsContext(ctx, `
                 SELECT b.id, b.user_id, b.name, b.is_default, '' AS role,
-                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id), pr.id, pr.name,
+                       (SELECT COUNT(*) FROM tasks t WHERE t.board_id = b.id AND t.archived_at IS NULL), pr.id, pr.name,
                        b.created_at, b.updated_at
                 FROM boards b
                 LEFT JOIN projects pr ON pr.id = b.project_id
@@ -371,9 +372,9 @@ func (s *PostgresStorage) ListTasksForAdminBoardContext(
 func (s *PostgresStorage) listBoardTasksContext(ctx context.Context, boardID int64, limit, offset int) ([]task.Task, int, error) {
 	return s.listTasksContext(
 		ctx,
-		`SELECT COUNT(*) FROM tasks WHERE board_id = $1`,
+		`SELECT COUNT(*) FROM tasks WHERE board_id = $1 AND archived_at IS NULL`,
 		taskSelect+`
-			WHERE t.board_id = $1
+			WHERE t.board_id = $1 AND t.archived_at IS NULL
 			ORDER BY t.position ASC, t.id ASC
 			LIMIT $2 OFFSET $3
 		`,
@@ -395,9 +396,9 @@ func (s *PostgresStorage) ListForUserContext(
 
 	return s.listTasksContext(
 		ctx,
-		`SELECT COUNT(*) FROM tasks AS t WHERE `+taskVisibleTo("t", "$1"),
+		`SELECT COUNT(*) FROM tasks AS t WHERE t.archived_at IS NULL AND `+taskVisibleTo("t", "$1"),
 		taskSelect+`
-			WHERE `+taskVisibleTo("t", "$1")+`
+			WHERE t.archived_at IS NULL AND `+taskVisibleTo("t", "$1")+`
 			ORDER BY t.created_at DESC, t.id DESC
 			LIMIT $2 OFFSET $3
 		`,
@@ -414,8 +415,9 @@ func (s *PostgresStorage) ListForAdminContext(
 ) ([]task.Task, int, error) {
 	return s.listTasksContext(
 		ctx,
-		`SELECT COUNT(*) FROM tasks`,
+		`SELECT COUNT(*) FROM tasks WHERE archived_at IS NULL`,
 		taskSelect+`
+			WHERE t.archived_at IS NULL
 			ORDER BY t.created_at DESC, t.id DESC
 			LIMIT $1 OFFSET $2
 		`,
@@ -645,10 +647,12 @@ const taskSelect = `
 	SELECT t.id, t.user_id, t.board_id, s.id, s.name, s.color,
 	       t.name, t.description, t.priority, t.position, t.created_at, t.processed_at,
 	       t.assignee_id, a.name, a.email, t.due_date,
+	       t.archived_at, t.archived_by, ab.name, ab.email,
 	       (SELECT COUNT(*) FROM task_comments AS c WHERE c.task_id = t.id),` + taskLabelsColumn + `
 	FROM tasks AS t
 	JOIN board_statuses AS s ON s.id = t.status_id
 	LEFT JOIN users AS a ON a.id = t.assignee_id
+	LEFT JOIN users AS ab ON ab.id = t.archived_by
 `
 
 type rowScanner interface {
@@ -664,6 +668,10 @@ func scanTask(row rowScanner) (task.Task, error) {
 		assigneeName  sql.NullString
 		assigneeEmail sql.NullString
 		dueDate       sql.NullTime
+		archivedAt    sql.NullTime
+		archivedByID  uuid.NullUUID
+		archivedName  sql.NullString
+		archivedEmail sql.NullString
 		labels        []byte
 	)
 	if err := row.Scan(
@@ -683,10 +691,19 @@ func scanTask(row rowScanner) (task.Task, error) {
 		&assigneeName,
 		&assigneeEmail,
 		&dueDate,
+		&archivedAt,
+		&archivedByID,
+		&archivedName,
+		&archivedEmail,
 		&foundTask.CommentCount,
 		&labels,
 	); err != nil {
 		return task.Task{}, err
+	}
+	if archivedAt.Valid {
+		foundTask.ArchivedAt = &archivedAt.Time
+		// The archiving user is nil once their account is deleted.
+		foundTask.ArchivedBy = scanAssignee(archivedByID, archivedName, archivedEmail)
 	}
 	var err error
 	if foundTask.Labels, err = decodeLabels(labels); err != nil {
@@ -781,6 +798,9 @@ func (s *PostgresStorage) updateTaskContext(
 		current, err := lockTaskForUpdate(ctx, tx, id, userID)
 		if err != nil {
 			return fmt.Errorf("update task %d: %w", id, err)
+		}
+		if current.Archived {
+			return fmt.Errorf("update task %d: %w", id, task.ErrTaskArchived)
 		}
 		// An empty priority keeps the current one.
 		priority := edit.Priority
@@ -1027,6 +1047,10 @@ type lockedTask struct {
 	OwnerID     uuid.NullUUID
 	BoardID     int64
 	Position    int64
+	// Archived is true while the task is in the board's archive. Callers
+	// that change the task refuse an archived one with task.ErrTaskArchived,
+	// after their own access checks.
+	Archived bool
 }
 
 // owner returns the owner ID for event payloads: a string, or nil for a
@@ -1042,6 +1066,9 @@ func (t lockedTask) owner() any {
 // userID is set, the user must be allowed to change the task: a task the
 // user cannot see is reported as task.ErrNotFound, so callers cannot tell
 // foreign tasks from missing ones, and a viewer gets task.ErrForbidden.
+// It does not refuse archived tasks: callers check lockedTask.Archived
+// after their access checks, so a user who may not see the task still
+// gets task.ErrNotFound rather than task.ErrTaskArchived.
 func lockTaskForUpdate(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1057,7 +1084,7 @@ func lockTaskForUpdate(
 	)
 	err := tx.QueryRowContext(ctx, `
 		SELECT t.status_id, s.name, t.user_id, t.name, t.description, t.priority, t.board_id, t.position,
-		       t.assignee_id, a.name, a.email, t.due_date
+		       t.assignee_id, a.name, a.email, t.due_date, t.archived_at IS NOT NULL
 		FROM tasks AS t
 		JOIN board_statuses AS s ON s.id = t.status_id
 		LEFT JOIN users AS a ON a.id = t.assignee_id
@@ -1076,6 +1103,7 @@ func lockTaskForUpdate(
 		&assigneeName,
 		&assigneeEmail,
 		&dueDate,
+		&current.Archived,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return lockedTask{}, task.ErrNotFound
@@ -1239,6 +1267,9 @@ func (s *PostgresStorage) moveTask(
 		}
 		if current.BoardID != move.BoardID {
 			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrNotFound)
+		}
+		if current.Archived {
+			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrTaskArchived)
 		}
 
 		// Any status of the board is a valid destination.
@@ -1423,13 +1454,14 @@ func taskVisibleTo(alias, param string) string {
 	)`, alias, param)
 }
 
-// lockColumnTaskIDs locks the tasks of one status column and returns their
-// IDs in display order. A column holds the tasks of all the board's members.
+// lockColumnTaskIDs locks the active tasks of one status column and returns
+// their IDs in display order. A column holds the tasks of all the board's
+// members; archived tasks keep their status but are not in the column.
 func lockColumnTaskIDs(ctx context.Context, tx *sql.Tx, statusID int64) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id
 		FROM tasks
-		WHERE status_id = $1
+		WHERE status_id = $1 AND archived_at IS NULL
 		ORDER BY position ASC, id ASC
 		FOR UPDATE
 	`, statusID)
@@ -1452,14 +1484,15 @@ func lockColumnTaskIDs(ctx context.Context, tx *sql.Tx, statusID int64) ([]int64
 	return ids, nil
 }
 
-// setColumnOrder sets the positions of a column's tasks to their indexes in
-// taskIDs, in a single statement.
+// setColumnOrder sets the positions of a column's active tasks to their
+// indexes in taskIDs, in a single statement. Archived tasks are never
+// renumbered.
 func setColumnOrder(ctx context.Context, tx *sql.Tx, statusID int64, taskIDs []int64) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE tasks AS t
 		SET position = ordered.ordinality - 1
 		FROM unnest($1::bigint[]) WITH ORDINALITY AS ordered(id, ordinality)
-		WHERE t.id = ordered.id AND t.status_id = $2
+		WHERE t.id = ordered.id AND t.status_id = $2 AND t.archived_at IS NULL
 	`, taskIDs, statusID); err != nil {
 		return fmt.Errorf("update positions of status %d: %w", statusID, err)
 	}

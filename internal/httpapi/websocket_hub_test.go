@@ -648,6 +648,88 @@ func TestWebSocketHubDeliversLabelChangesToBoardMembers(t *testing.T) {
 	}
 }
 
+func TestWebSocketHubDeliversArchiveEventsToBoardMembers(t *testing.T) {
+	hub := NewWebSocketHub()
+	memberID, ownerID := uuid.New(), uuid.New()
+	hub.SetMembershipResolver(func(_ context.Context, boardID int64) ([]uuid.UUID, error) {
+		if boardID != 4 {
+			t.Errorf("resolved board = %d, want 4", boardID)
+		}
+		return []uuid.UUID{memberID}, nil
+	})
+
+	member, _ := hub.Register(identity.User{ID: memberID, Role: identity.RoleUser})
+	// The task's creator is no longer a member: archive events follow the
+	// board's membership only.
+	formerOwner, _ := hub.Register(identity.User{ID: ownerID, Role: identity.RoleUser})
+	stranger, _ := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})
+	admin, _ := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleAdmin})
+	defer hub.Unregister(member)
+	defer hub.Unregister(formerOwner)
+	defer hub.Unregister(stranger)
+	defer hub.Unregister(admin)
+
+	events := map[string]string{
+		"task.archived": fmt.Sprintf(`{"id":5,"user_id":%q,"board_id":4,"status_id":2,"archived_at":"2026-12-14T10:00:00Z","archived_by":%q}`,
+			ownerID, memberID),
+		"task.restored": fmt.Sprintf(`{"id":5,"user_id":%q,"board_id":4,"status_id":2,"position":0}`, ownerID),
+	}
+	eventID := int64(50)
+	for eventType, payload := range events {
+		eventID++
+		if err := hub.Broadcast(eventID, eventType, []byte(payload)); err != nil {
+			t.Fatalf("broadcast %s: %v", eventType, err)
+		}
+		for client, want := range map[*WebSocketClient]int{member: 1, admin: 1, formerOwner: 0, stranger: 0} {
+			if got := len(client.Messages()); got != want {
+				t.Errorf("%s: client of user %s got %d messages, want %d", eventType, client.userID, got, want)
+			}
+		}
+		for _, client := range []*WebSocketClient{member, admin} {
+			var envelope statusNotificationEnvelope
+			if err := json.Unmarshal(<-client.Messages(), &envelope); err != nil {
+				t.Fatalf("decode %s: %v", eventType, err)
+			}
+			if envelope.EventType != eventType || envelope.EventID != eventID {
+				t.Errorf("envelope = %+v, want %s #%d", envelope, eventType, eventID)
+			}
+		}
+	}
+}
+
+func TestWebSocketHubRejectsInvalidArchivePayloads(t *testing.T) {
+	actor := uuid.NewString()
+	tests := []struct {
+		name      string
+		eventType string
+		payload   string
+	}{
+		{"archived invalid JSON", "task.archived", `{`},
+		{"archived invalid ID", "task.archived", `{"id":0,"board_id":4,"status_id":2,"archived_at":"2026-12-14T10:00:00Z","archived_by":"` + actor + `"}`},
+		{"archived without board", "task.archived", `{"id":5,"status_id":2,"archived_at":"2026-12-14T10:00:00Z","archived_by":"` + actor + `"}`},
+		{"archived without status", "task.archived", `{"id":5,"board_id":4,"archived_at":"2026-12-14T10:00:00Z","archived_by":"` + actor + `"}`},
+		{"archived without time", "task.archived", `{"id":5,"board_id":4,"status_id":2,"archived_by":"` + actor + `"}`},
+		{"archived without actor", "task.archived", `{"id":5,"board_id":4,"status_id":2,"archived_at":"2026-12-14T10:00:00Z"}`},
+		{"archived nil owner UUID", "task.archived", `{"id":5,"user_id":"00000000-0000-0000-0000-000000000000","board_id":4,"status_id":2,"archived_at":"2026-12-14T10:00:00Z","archived_by":"` + actor + `"}`},
+		{"restored invalid JSON", "task.restored", `{`},
+		{"restored invalid ID", "task.restored", `{"id":0,"board_id":4,"status_id":2,"position":0}`},
+		{"restored without board", "task.restored", `{"id":5,"status_id":2,"position":0}`},
+		{"restored without status", "task.restored", `{"id":5,"board_id":4,"position":0}`},
+		{"restored without position", "task.restored", `{"id":5,"board_id":4,"status_id":2}`},
+		{"restored negative position", "task.restored", `{"id":5,"board_id":4,"status_id":2,"position":-1}`},
+		{"restored nil owner UUID", "task.restored", `{"id":5,"user_id":"00000000-0000-0000-0000-000000000000","board_id":4,"status_id":2,"position":0}`},
+	}
+
+	hub := NewWebSocketHub()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := hub.Broadcast(60, test.eventType, []byte(test.payload)); err == nil {
+				t.Fatal("expected invalid archive payload to be rejected")
+			}
+		})
+	}
+}
+
 func TestWebSocketHubClientCount(t *testing.T) {
 	hub := NewWebSocketHub()
 	first, err := hub.Register(identity.User{ID: uuid.New(), Role: identity.RoleUser})

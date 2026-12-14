@@ -308,6 +308,61 @@ func TestRealtimeEventsReachBoardMembersOnly(t *testing.T) {
 	}
 }
 
+// Archiving and restoring a task reach the board's members and the
+// administrator, in order, and nobody else.
+func TestRealtimeArchiveEventsReachBoardMembersOnly(t *testing.T) {
+	env := newAuthzEnv(t)
+	pipeline := newRealtimePipeline(t, env)
+	f := env.newFixture()
+	pipeline.flush()
+
+	clients := map[string]*realtimeClient{}
+	for _, role := range authzRoles[:5] {
+		clients[role] = pipeline.connect(role)
+	}
+
+	work := env.createTask(roleEditor, map[string]any{"board_id": f.BoardID, "name": "To archive"})
+	env.must(roleEditor, http.MethodPost, fmt.Sprintf("/tasks/%d/archive", work.ID), nil, http.StatusOK, nil)
+	env.must(roleOwner, http.MethodPost, fmt.Sprintf("/tasks/%d/restore", work.ID), nil, http.StatusOK, nil)
+	// Changes on boards of their own end the outsider's stream.
+	outsiderOwn := env.createTask(roleOutsider, map[string]any{"name": "Outsider's own"})
+	pipeline.flush()
+
+	want := []string{
+		realtimeEvent{EventType: "task.created", BoardID: f.BoardID, TaskID: work.ID}.String(),
+		realtimeEvent{EventType: "task.archived", BoardID: f.BoardID, TaskID: work.ID}.String(),
+		realtimeEvent{EventType: "task.restored", BoardID: f.BoardID, TaskID: work.ID}.String(),
+	}
+	for _, role := range []string{roleOwner, roleEditor, roleViewer, roleAdmin} {
+		events := clients[role].until(t, eventIs("task.restored", f.BoardID, work.ID))
+		if got := onBoard(events, f.BoardID); !slices.Equal(got, want) {
+			t.Errorf("%s received:\n  %v\nwant\n  %v", role, got, want)
+		}
+		for _, event := range events {
+			if event.EventType != "task.archived" && event.EventType != "task.restored" {
+				continue
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				t.Fatalf("decode %s: %v", event.EventType, err)
+			}
+			if payload["status_id"] != float64(f.InitialStatus) {
+				t.Errorf("%s payload = %v, want the initial status", event.EventType, payload)
+			}
+			if event.EventType == "task.archived" && payload["archived_by"] != env.userIDs[roleEditor] {
+				t.Errorf("task.archived payload = %v, want archived by the editor", payload)
+			}
+			if event.EventType == "task.restored" && payload["position"] == nil {
+				t.Errorf("task.restored payload = %v, want a position", payload)
+			}
+		}
+	}
+	outsiderEvents := clients[roleOutsider].until(t, eventIs("task.created", outsiderOwn.BoardID, outsiderOwn.ID))
+	if len(outsiderEvents) != 1 {
+		t.Errorf("outsider received %v, want only the change on their own board", outsiderEvents)
+	}
+}
+
 // The hub looks up a board's members when it delivers an event, not when
 // the change is committed. An event still in the outbox when a member leaves
 // therefore no longer reaches them: access that was taken away is not

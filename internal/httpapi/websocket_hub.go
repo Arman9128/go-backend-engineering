@@ -107,6 +107,23 @@ type taskDeletedPayload struct {
 	BoardID *int64     `json:"board_id"`
 }
 
+type taskArchivedPayload struct {
+	ID         int64      `json:"id"`
+	UserID     *uuid.UUID `json:"user_id"`
+	BoardID    int64      `json:"board_id"`
+	StatusID   int64      `json:"status_id"`
+	ArchivedAt time.Time  `json:"archived_at"`
+	ArchivedBy uuid.UUID  `json:"archived_by"`
+}
+
+type taskRestoredPayload struct {
+	ID       int64      `json:"id"`
+	UserID   *uuid.UUID `json:"user_id"`
+	BoardID  int64      `json:"board_id"`
+	StatusID int64      `json:"status_id"`
+	Position *int64     `json:"position"`
+}
+
 type statusNotificationEnvelope struct {
 	EventID   int64           `json:"event_id"`
 	EventType string          `json:"event_type"`
@@ -282,6 +299,36 @@ func (h *WebSocketHub) Broadcast(eventID int64, eventType string, payload []byte
 		}
 		userID = comments.UserID
 		boardID = comments.BoardID
+
+	case "task.archived":
+		// Archive events reach the board's members and administrators only.
+		var archived taskArchivedPayload
+		if err := json.Unmarshal(payload, &archived); err != nil {
+			return fmt.Errorf("decode task archived notification: %w", err)
+		}
+		if archived.ID <= 0 ||
+			archived.BoardID <= 0 ||
+			(archived.UserID != nil && *archived.UserID == uuid.Nil) ||
+			archived.StatusID <= 0 ||
+			archived.ArchivedAt.IsZero() ||
+			archived.ArchivedBy == uuid.Nil {
+			return fmt.Errorf("broadcast task archived notification: incomplete or invalid payload")
+		}
+		boardID = &archived.BoardID
+
+	case "task.restored":
+		var restored taskRestoredPayload
+		if err := json.Unmarshal(payload, &restored); err != nil {
+			return fmt.Errorf("decode task restored notification: %w", err)
+		}
+		if restored.ID <= 0 ||
+			restored.BoardID <= 0 ||
+			(restored.UserID != nil && *restored.UserID == uuid.Nil) ||
+			restored.StatusID <= 0 ||
+			restored.Position == nil || *restored.Position < 0 {
+			return fmt.Errorf("broadcast task restored notification: incomplete or invalid payload")
+		}
+		boardID = &restored.BoardID
 
 	case "board.workflow_changed":
 		// Board events have no task owner: they reach the board's members.
