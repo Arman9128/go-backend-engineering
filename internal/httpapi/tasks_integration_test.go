@@ -496,6 +496,21 @@ func TestTaskMoveAndOrderThroughAPI(t *testing.T) {
 		t.Errorf("refused move changed the source column: %v", got)
 	}
 
+	// After a teammate reorders the destination column, a move built from
+	// the old order is refused as well and changes nothing.
+	env.must(roleEditor, http.MethodPatch, fmt.Sprintf("%s/%d/move", boardTasks, second), map[string]any{
+		"status_id": f.OtherStatus, "task_ids": []int64{first, second},
+	}, http.StatusOK, nil)
+	env.expectStatus(roleEditor, http.MethodPatch, fmt.Sprintf("%s/%d/move", boardTasks, third), map[string]any{
+		"status_id": f.OtherStatus, "task_ids": []int64{second, third, first},
+	}, http.StatusConflict)
+	if got := column(f.OtherStatus); !slices.Equal(got, []int64{first, second}) {
+		t.Errorf("stale-order move changed the destination column: %v", got)
+	}
+	if got := column(f.InitialStatus); !slices.Equal(got, []int64{third}) {
+		t.Errorf("stale-order move changed the source column: %v", got)
+	}
+
 	// A reorder names the complete column too.
 	env.expectStatus(roleEditor, http.MethodPatch, boardTasks+"/order", map[string]any{
 		"status_id": f.OtherStatus, "task_ids": []int64{first},

@@ -306,6 +306,120 @@ func TestPostgresStorageMoveTaskRejectsStaleOrderWithoutChanges(t *testing.T) {
 	}
 }
 
+func TestSameRelativeOrder(t *testing.T) {
+	const a, b, c, x = 1, 2, 3, 10
+
+	tests := []struct {
+		name    string
+		current []int64
+		got     []int64
+		moved   int64
+		want    bool
+	}{
+		{name: "cross column keeps order", current: []int64{a, b}, got: []int64{a, x, b}, moved: x, want: true},
+		{name: "cross column swaps order", current: []int64{a, b}, got: []int64{b, x, a}, moved: x, want: false},
+		{name: "same column moves task to end", current: []int64{a, b, c}, got: []int64{b, c, a}, moved: a, want: true},
+		{name: "same column swaps others", current: []int64{a, b, c}, got: []int64{c, b, a}, moved: a, want: false},
+		{name: "empty column", current: []int64{}, got: []int64{x}, moved: x, want: true},
+		{name: "identical", current: []int64{a, b, c}, got: []int64{a, b, c}, moved: b, want: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sameRelativeOrder(test.current, test.got, test.moved); got != test.want {
+				t.Fatalf("sameRelativeOrder(%v, %v, %d) = %v, want %v",
+					test.current, test.got, test.moved, got, test.want)
+			}
+		})
+	}
+}
+
+// TestPostgresStorageMoveTaskRejectsStaleColumnOrder builds moves from a
+// view taken before a teammate reordered the destination column. They fail
+// with task.ErrOrderConflict and change nothing; moves rebuilt from the
+// current order succeed.
+func TestPostgresStorageMoveTaskRejectsStaleColumnOrder(t *testing.T) {
+	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
+		t.Skip("PostgreSQL integration test is disabled")
+	}
+
+	ctx := context.Background()
+
+	move := func(t *testing.T, b *moveTestBoard, taskID, statusID int64, taskIDs []int64) error {
+		t.Helper()
+		return b.storage.MoveTaskForUserContext(ctx, b.userID, task.TaskMove{
+			BoardID: b.board.ID, TaskID: taskID, StatusID: statusID, TaskIDs: taskIDs,
+		})
+	}
+	mustMove := func(t *testing.T, b *moveTestBoard, taskID, statusID int64, taskIDs []int64) {
+		t.Helper()
+		if err := move(t, b, taskID, statusID, taskIDs); err != nil {
+			t.Fatalf("move task %d to %v: %v", taskID, taskIDs, err)
+		}
+	}
+
+	t.Run("cross column", func(t *testing.T) {
+		b := newMoveTestBoard(t)
+		first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
+
+		mustMove(t, b, first, b.progress, []int64{first})
+		mustMove(t, b, second, b.progress, []int64{first, second})
+		// A teammate reorders the processing column.
+		mustMove(t, b, second, b.progress, []int64{second, first})
+
+		// Built from the view before the teammate's reorder.
+		err := move(t, b, third, b.progress, []int64{first, third, second})
+		if !errors.Is(err, task.ErrOrderConflict) {
+			t.Fatalf("stale move error = %v, want %v", err, task.ErrOrderConflict)
+		}
+		assertIDs(t, "pending column", b.column(t, b.todo), []int64{third})
+		assertIDs(t, "processing column", b.column(t, b.progress), []int64{second, first})
+		if events, activities := b.countMoves(t, third); events != 0 || activities != 0 {
+			t.Fatalf("rejected move recorded events=%d activities=%d, want 0", events, activities)
+		}
+
+		// Rebuilt from the current order.
+		fresh := []int64{second, third, first}
+		mustMove(t, b, third, b.progress, fresh)
+		if pending := b.column(t, b.todo); len(pending) != 0 {
+			t.Fatalf("pending column = %v, want empty", pending)
+		}
+		assertIDs(t, "processing column", b.column(t, b.progress), fresh)
+		if events, activities := b.countMoves(t, third); events != 1 || activities != 1 {
+			t.Fatalf("fresh move recorded events=%d activities=%d, want 1", events, activities)
+		}
+	})
+
+	t.Run("same column", func(t *testing.T) {
+		b := newMoveTestBoard(t)
+		first, second, third := b.pending[0].ID, b.pending[1].ID, b.pending[2].ID
+
+		// A teammate moves the third task to the top.
+		mustMove(t, b, third, b.todo, []int64{third, first, second})
+
+		// Built from the view [first, second, third] before that reorder.
+		err := move(t, b, first, b.todo, []int64{second, third, first})
+		if !errors.Is(err, task.ErrOrderConflict) {
+			t.Fatalf("stale move error = %v, want %v", err, task.ErrOrderConflict)
+		}
+		assertIDs(t, "pending column", b.column(t, b.todo), []int64{third, first, second})
+		if events, activities := b.countMoves(t, first); events != 0 || activities != 0 {
+			t.Fatalf("rejected move recorded events=%d activities=%d, want 0", events, activities)
+		}
+		if events, activities := b.countMoves(t, third); events != 1 || activities != 1 {
+			t.Fatalf("teammate move recorded events=%d activities=%d, want 1", events, activities)
+		}
+
+		// Rebuilt from the current order.
+		fresh := []int64{third, second, first}
+		mustMove(t, b, first, b.todo, fresh)
+		assertIDs(t, "pending column", b.column(t, b.todo), fresh)
+		if events, activities := b.countMoves(t, first); events != 1 || activities != 1 {
+			t.Fatalf("fresh move recorded events=%d activities=%d, want 1", events, activities)
+		}
+	})
+}
+
 func TestPostgresStorageMoveTaskRollsBackWhenOutboxInsertFails(t *testing.T) {
 	if os.Getenv("POSTGRES_INTEGRATION") != "1" {
 		t.Skip("PostgreSQL integration test is disabled")

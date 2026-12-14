@@ -12,7 +12,8 @@ var (
 	ErrBoardNotFound = errors.New("board not found")
 	ErrInvalidMove   = errors.New("invalid task move")
 	// ErrOrderConflict means the client's view of a column is out of date:
-	// the task IDs it sent no longer match the column contents.
+	// the task IDs it sent no longer match the column contents or, apart
+	// from the moved task, the column order.
 	ErrOrderConflict = errors.New("task order is out of date")
 	// ErrForbidden means the user can see the board but their role does not
 	// allow the change.

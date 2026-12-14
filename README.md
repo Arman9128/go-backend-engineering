@@ -149,7 +149,7 @@ The following functionality has already been implemented in the repository.
 - Drag and drop between columns and within a column.
 - Persistent task positions per board and status column.
 - Atomic task move: `PATCH /boards/{id}/tasks/{taskId}/move` (`{status_id, task_ids}`) changes the status, saves the destination column order, closes the gap in the source column, and records the `task.moved` Outbox event and the activity entry in one transaction.
-- Concurrent moves on a board are serialized by a board row lock; a move built from an outdated view of the column is rejected with `409 Conflict` and changes nothing.
+- Concurrent moves on a board are serialized by a board row lock; a move built from an outdated view of the column (a task added, removed or reordered by someone else) is rejected with `409 Conflict` and changes nothing.
 
 ### Activity History
 
@@ -541,7 +541,7 @@ A Kanban move used to be two requests: a status update followed by a column reor
 
 1. Lock the board row (`SELECT … FOR UPDATE`). All moves on a board are serialized, and the lock also checks the caller's role: a non-member gets `404`, a viewer `403`.
 2. Lock the task row and confirm that it belongs to the board.
-3. Lock the destination column and compare its tasks with the `task_ids` sent by the client. A mismatch means the client's view is outdated: the request fails with `409 Conflict` and nothing changes.
+3. Lock the destination column and compare its tasks with the `task_ids` sent by the client, both as a set and, apart from the moved task, in order. A mismatch means the client's view is outdated: the request fails with `409 Conflict` and nothing changes.
 4. Update the status, write all destination positions with one `UPDATE … FROM unnest(…)` statement, and renumber the source column.
 5. Insert the `task.moved` Outbox event and the `moved` activity entry.
 
@@ -616,7 +616,7 @@ Access to a board is decided by a row in `board_members (board_id, user_id, role
 - **Adding members.** A registered user is added directly by email; the lookup is case-insensitive. An email without an account gets an invitation when SMTP is configured (see *Board invitations*). The owner role cannot be assigned, changed, or removed, so a board can never be left without an owner.
 - **Default boards.** Each user's default board stays personal: when it is shared, other members see it as an ordinary board.
 - **Real-time delivery.** Task events carry `board_id`. The WebSocket hub looks up the board's members before taking its lock and delivers the event to all of them. If the lookup fails, the event still reaches the task's owner and the error is logged; clients reconcile through the REST API on their next reconnect. Members are looked up at delivery, not at commit: an event still in the outbox when a member leaves no longer reaches them, so a delivery delay never extends access that was taken away.
-- **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column returns `409 Conflict`. An integration test runs two members' moves at the same time.
+- **Concurrent edits.** Moves by different members on one board are serialized by the board row lock; a move built from an outdated view of a column, including a column a teammate only reordered, returns `409 Conflict`. The moved task's own position is last-writer-wins: when two people move the same task, the later move wins. An integration test runs two members' moves at the same time.
 - **Conflicting moves retry instead of reloading.** The teammate's change that caused a `409` is usually already on its way over the WebSocket. The board waits 300 ms for it, places the task again next to the card it was dropped on in the updated column, and retries once; it reloads the board only if that fails too, or answers nothing if the drop target was deleted meanwhile.
 
 ### Board workflows

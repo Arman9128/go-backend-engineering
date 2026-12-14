@@ -1219,8 +1219,10 @@ func (s *PostgresStorage) MoveTaskForAdminContext(
 // moveTask changes the task's status and the order of its destination
 // column (closing the gap in the source column) in one transaction,
 // together with the task.moved outbox event and the activity entry. The board row lock serializes moves on a board, and a
-// destination order built from a stale view fails with task.ErrOrderConflict
-// without changing anything.
+// destination order built from a stale view of the column (a task added or
+// removed, or the other tasks in a different order) fails with
+// task.ErrOrderConflict without changing anything. The moved task's own
+// position is last-writer-wins.
 func (s *PostgresStorage) moveTask(
 	ctx context.Context,
 	userID, actorID *uuid.UUID,
@@ -1256,6 +1258,11 @@ func (s *PostgresStorage) moveTask(
 			expectedIDs = append(slices.Clone(columnIDs), move.TaskID)
 		}
 		if !sameTaskIDSet(expectedIDs, move.TaskIDs) {
+			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrOrderConflict)
+		}
+		// Apart from the moved task, the client must keep the column's
+		// current order; otherwise it was built before a teammate's reorder.
+		if !sameRelativeOrder(columnIDs, move.TaskIDs, move.TaskID) {
 			return fmt.Errorf("move task %d: %w", move.TaskID, task.ErrOrderConflict)
 		}
 
@@ -1477,6 +1484,16 @@ func sameTaskIDSet(want, got []int64) bool {
 		delete(remaining, id)
 	}
 	return len(remaining) == 0
+}
+
+// sameRelativeOrder reports whether current and got list the same IDs in
+// the same order once moved is removed from both.
+func sameRelativeOrder(current, got []int64, moved int64) bool {
+	isMoved := func(id int64) bool { return id == moved }
+	return slices.Equal(
+		slices.DeleteFunc(slices.Clone(current), isMoved),
+		slices.DeleteFunc(slices.Clone(got), isMoved),
+	)
 }
 
 var (
