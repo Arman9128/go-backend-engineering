@@ -2,6 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import {
   announceLabelsChanged,
   MAX_BOARD_LABELS,
@@ -120,8 +122,14 @@ export default function BoardLabels({ boardId, labels, onClose }: BoardLabelsPro
     <aside className="board-members board-workflow board-labels" aria-label="Board labels">
       <header className="board-members-header">
         <h2>Labels</h2>
-        <button type="button" className="board-members-close" onClick={onClose}>
-          Close
+        <button
+          type="button"
+          className="board-panel-close"
+          aria-label="Close"
+          title="Close"
+          onClick={onClose}
+        >
+          <FontAwesomeIcon icon={faXmark} />
         </button>
       </header>
 

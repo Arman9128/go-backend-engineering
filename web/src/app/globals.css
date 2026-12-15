@@ -2848,6 +2848,35 @@ h1 span {
   color: #c2413b;
 }
 
+.board-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: #f1f2f6;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.board-panel-close:hover,
+.board-panel-close:focus-visible {
+  background: #fdecea;
+  color: #c2413b;
+}
+
+.board-panel-close:focus-visible {
+  outline: 2px solid #c2413b;
+  outline-offset: 2px;
+}
+
 .board-members-form {
   display: flex;
   gap: 8px;

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faArrowLeft, faArrowRight } from "@fortawesome/free-solid-svg-icons";
+import { faArrowLeft, faArrowRight, faXmark } from "@fortawesome/free-solid-svg-icons";
 import type { BoardStatus } from "@/components/boards/use-board-live-updates";
 import { readError } from "@/lib/api-error";
 
@@ -478,8 +478,14 @@ export default function BoardWorkflow({
     <aside className="board-members board-workflow" aria-label="Board workflow">
       <header className="board-members-header">
         <h2>Workflow</h2>
-        <button type="button" className="board-members-close" onClick={onClose}>
-          Close
+        <button
+          type="button"
+          className="board-panel-close"
+          aria-label="Close"
+          title="Close"
+          onClick={onClose}
+        >
+          <FontAwesomeIcon icon={faXmark} />
         </button>
       </header>
 

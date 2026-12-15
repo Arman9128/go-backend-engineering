@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import { readError } from "@/lib/api-error";
 
 export type BoardRole = "owner" | "editor" | "viewer" | "admin";
@@ -247,8 +249,14 @@ export default function BoardMembers({
     <aside className="board-members" aria-label="Board members">
       <header className="board-members-header">
         <h2>Members</h2>
-        <button type="button" className="board-members-close" onClick={onClose}>
-          Close
+        <button
+          type="button"
+          className="board-panel-close"
+          aria-label="Close"
+          title="Close"
+          onClick={onClose}
+        >
+          <FontAwesomeIcon icon={faXmark} />
         </button>
       </header>
 
