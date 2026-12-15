@@ -1298,6 +1298,12 @@ h1 span {
     max-width: none;
   }
 
+  /* The dropdown's root is the flex item around the .board-select trigger. */
+  .board-toolbar .ui-select,
+  .archive-filters .ui-select {
+    flex: 1;
+  }
+
   .board-create-form {
     width: 100%;
   }
@@ -1872,7 +1878,7 @@ h1 span {
   box-shadow: 0 0 0 3px rgb(91 103 232 / 10%);
 }
 
-.boards-create-form button {
+.boards-create-form > button {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1892,19 +1898,19 @@ h1 span {
   transition: background .2s, transform .2s, box-shadow .2s;
 }
 
-.boards-create-form button:hover:not(:disabled) {
+.boards-create-form > button:hover:not(:disabled) {
   transform: translateY(-1px);
   background: #4d59d4;
   box-shadow: 0 5px 12px rgb(91 103 232 / 25%);
 }
 
-.boards-create-form button:disabled {
+.boards-create-form > button:disabled {
   cursor: not-allowed;
   opacity: .55;
   box-shadow: none;
 }
 
-.boards-create-form button span {
+.boards-create-form > button span {
   font-size: 17px;
   font-weight: 400;
   line-height: 1;
@@ -2156,7 +2162,7 @@ h1 span {
     width: 100%;
   }
 
-  .boards-create-form button {
+  .boards-create-form > button {
     padding: 0 11px;
     font-size: 9px;
   }
@@ -2616,7 +2622,7 @@ h1 span {
   stroke-linejoin: round;
 }
 
-.boards-create-form button svg {
+.boards-create-form > button svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -2627,7 +2633,7 @@ h1 span {
   transition: transform .2s ease;
 }
 
-.boards-create-form button:hover:not(:disabled) svg {
+.boards-create-form > button:hover:not(:disabled) svg {
   transform: rotate(90deg);
 }
 
@@ -2647,7 +2653,7 @@ h1 span {
 }
 
 .board-card:focus-visible,
-.boards-create-form button:focus-visible {
+.boards-create-form > button:focus-visible {
   outline: 3px solid rgb(91 103 232 / 28%);
   outline-offset: 3px;
 }
@@ -2656,7 +2662,7 @@ h1 span {
   .board-card-icon,
   .board-card-icon svg,
   .board-card-arrow,
-  .boards-create-form button svg {
+  .boards-create-form > button svg {
     transition: none;
   }
 }
@@ -2889,8 +2895,8 @@ h1 span {
 }
 
 .board-members-form input,
-.board-members-form select,
-.board-members-list select {
+.board-members-role,
+.board-workflow-target {
   padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2899,7 +2905,12 @@ h1 span {
   font-size: 13px;
 }
 
-.board-members-form button {
+/* Fits "Editor" and "Viewer" without the trigger changing width. */
+.board-members-role {
+  min-width: 92px;
+}
+
+.board-members-form > button {
   padding: 7px 14px;
   border: none;
   border-radius: 8px;
@@ -2910,7 +2921,7 @@ h1 span {
   cursor: pointer;
 }
 
-.board-members-form button:disabled {
+.board-members-form > button:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -3046,7 +3057,7 @@ h1 span {
   font-size: 12px;
 }
 
-.board-workflow-delete label {
+.board-workflow-delete-field {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3100,8 +3111,12 @@ h1 span {
   background: #fff;
 }
 
-.priority-select select {
+.priority-select .ui-select {
   flex: 1;
+  min-width: 0;
+}
+
+.priority-select-trigger {
   padding: 8px 0;
   border: none;
   background: transparent;
@@ -3292,8 +3307,12 @@ h1 span {
   font-weight: 650;
 }
 
+.task-modal-field > .ui-select {
+  width: 100%;
+}
+
 .task-modal-field input,
-.task-modal-field select {
+.task-modal-select {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -3308,7 +3327,7 @@ h1 span {
 }
 
 .task-modal-field input:focus,
-.task-modal-field select:focus,
+.task-modal-select:focus,
 .priority-select:focus-within {
   border-color: var(--primary);
   outline: none;
@@ -4024,8 +4043,142 @@ h1 span {
   grid-column: 1 / -1;
 }
 
-.kanban-label-filter {
-  appearance: auto;
+/* =========================================================
+   Shared dropdown (components/ui/select.tsx)
+   Each call site styles the trigger through its own class (board-select,
+   task-modal-select, kanban-filter, …). The defaults below use :where() so
+   any such class wins regardless of order. Tailwind's preflight resets
+   buttons and lists, so the list styles are explicit.
+   ========================================================= */
+
+.ui-select {
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+:where(.ui-select-trigger) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+:where(.ui-select-trigger):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* .board-select triggers show only their own :focus ring (box-shadow). */
+.board-select:focus-visible {
+  outline: none;
+}
+
+.ui-select-trigger:disabled {
+  cursor: default;
+  opacity: .6;
+}
+
+.ui-select-value,
+.ui-select-placeholder {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-select-placeholder {
+  color: #98a2b3;
+}
+
+.ui-select-chevron {
+  display: inline-flex;
+  flex: none;
+  font-size: .8em;
+  opacity: .6;
+  transition: transform .15s ease;
+}
+
+.ui-select-trigger[aria-expanded="true"] .ui-select-chevron {
+  transform: rotate(180deg);
+}
+
+.ui-select .ui-select-listbox {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(320px, 90vw);
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 12px 30px rgb(16 24 40 / 16%);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+  list-style: none;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+}
+
+.ui-select .ui-select-listbox[hidden] {
+  display: none;
+}
+
+/* Two classes, to win over list item rules of the surrounding page such as
+   .board-members-list li. */
+.ui-select .ui-select-option {
+  display: block;
+  margin: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--foreground);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.ui-select .ui-select-option.is-active {
+  background: #f1f3f8;
+}
+
+.ui-select .ui-select-option[aria-selected="true"] {
+  color: var(--primary);
+  font-weight: 650;
+}
+
+.ui-select .ui-select-option[aria-disabled="true"] {
+  opacity: .45;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-select-chevron {
+    transition: none;
+  }
 }
 
 /* Projects */
@@ -4146,17 +4299,27 @@ h1 span {
   font-size: 10px;
 }
 
-.boards-create-form select {
-  width: 100%;
+.boards-create-form .ui-select {
+  flex: 1;
   min-width: 0;
+}
+
+.boards-create-select {
   height: 39px;
   padding: 0 10px;
   border: 1px solid #e6eaf1;
   border-radius: 8px;
+  outline: none;
   background: #fafbfd;
   color: #253247;
-  font: inherit;
   font-size: 11px;
+  transition: border-color .2s, box-shadow .2s, background .2s;
+}
+
+.boards-create-select:focus-visible {
+  border-color: #858df0;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgb(91 103 232 / 10%);
 }
 
 .project-board-list {

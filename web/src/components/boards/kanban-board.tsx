@@ -21,6 +21,7 @@ import TaskModal from "@/components/tasks/task-modal";
 import { DueDateBadge } from "@/components/tasks/due-date";
 import { PriorityIcon, descriptionText } from "@/components/tasks/priority";
 import { AssigneeAvatar } from "@/components/tasks/assignee";
+import { Select } from "@/components/ui/select";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faChevronLeft,
@@ -489,21 +490,16 @@ export default function KanbanBoard({
               Only my tasks
             </button>
             {boardLabels && boardLabels.length > 0 && (
-              <select
+              <Select<number | "">
                 className={`kanban-filter kanban-label-filter${activeLabelFilter !== null ? " is-active" : ""}`}
                 value={activeLabelFilter ?? ""}
-                onChange={(event) =>
-                  setLabelFilter(event.target.value === "" ? null : Number(event.target.value))
-                }
+                onChange={(value) => setLabelFilter(value === "" ? null : value)}
+                options={[
+                  { value: "", label: "All labels" },
+                  ...boardLabels.map((label) => ({ value: label.id, label: label.name })),
+                ]}
                 aria-label="Filter by label"
-              >
-                <option value="">All labels</option>
-                {boardLabels.map((label) => (
-                  <option key={label.id} value={label.id}>
-                    {label.name}
-                  </option>
-                ))}
-              </select>
+              />
             )}
           </div>
         </div>

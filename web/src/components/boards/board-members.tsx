@@ -4,10 +4,16 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
+import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
 
 export type BoardRole = "owner" | "editor" | "viewer" | "admin";
 type AssignableRole = "editor" | "viewer";
+
+const roleOptions: { value: AssignableRole; label: string }[] = [
+  { value: "editor", label: "Editor" },
+  { value: "viewer", label: "Viewer" },
+];
 
 type BoardMember = {
   user_id: string;
@@ -283,15 +289,14 @@ export default function BoardMembers({
             disabled={busy}
             aria-label="Member email"
           />
-          <select
+          <Select
+            className="board-members-role"
             value={newRole}
-            onChange={(event) => setNewRole(event.target.value as AssignableRole)}
+            onChange={setNewRole}
+            options={roleOptions}
             disabled={busy}
             aria-label="Member role"
-          >
-            <option value="editor">Editor</option>
-            <option value="viewer">Viewer</option>
-          </select>
+          />
           <button type="submit" disabled={busy || email.trim() === ""}>
             Add
           </button>
@@ -321,17 +326,14 @@ export default function BoardMembers({
                 </div>
 
                 {canManage && !isOwner ? (
-                  <select
-                    value={member.role}
-                    onChange={(event) =>
-                      changeRole(member, event.target.value as AssignableRole)
-                    }
+                  <Select
+                    className="board-members-role"
+                    value={member.role as AssignableRole}
+                    onChange={(role) => changeRole(member, role)}
+                    options={roleOptions}
                     disabled={busy}
                     aria-label={`Role of ${member.email}`}
-                  >
-                    <option value="editor">Editor</option>
-                    <option value="viewer">Viewer</option>
-                  </select>
+                  />
                 ) : (
                   <span className={`board-role-badge board-role-${member.role}`}>
                     {roleLabels[member.role]}

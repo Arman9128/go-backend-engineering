@@ -9,6 +9,7 @@ import type {
   TaskStatusRef,
 } from "@/components/boards/use-board-live-updates";
 import { AssigneeAvatar, assigneeLabel } from "@/components/tasks/assignee";
+import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
 
 // ArchiveBoard is a board the user can open, with their role on it.
@@ -260,18 +261,13 @@ export default function TaskArchive({
         <>
           <section className="boards-toolbar archive-toolbar">
             <div className="archive-filters">
-              <select
+              <Select
                 className="board-select"
                 value={boardId}
-                onChange={(event) => selectBoard(Number(event.target.value))}
+                onChange={selectBoard}
+                options={boards.map((item) => ({ value: item.id, label: item.name }))}
                 aria-label="Board"
-              >
-                {boards.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
+              />
               <input
                 type="search"
                 className="archive-search"

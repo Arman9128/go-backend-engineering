@@ -25,6 +25,7 @@ import {
   PrioritySelect,
   type TaskPriority,
 } from "@/components/tasks/priority";
+import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
 
 type ModalStatus = {
@@ -269,20 +270,20 @@ export default function TaskModal({
 
             <div className="task-modal-row">
               {creating && statuses && statuses.length > 0 && (
-                <label className="task-modal-field">
+                <div className="task-modal-field">
                   <span>Status</span>
-                  <select
+                  <Select
+                    className="task-modal-select"
                     value={statusId}
-                    onChange={(event) => setStatusId(Number(event.target.value))}
+                    onChange={setStatusId}
+                    options={statuses.map((status) => ({
+                      value: status.id,
+                      label: status.name,
+                    }))}
                     disabled={busy}
-                  >
-                    {statuses.map((status) => (
-                      <option key={status.id} value={status.id}>
-                        {status.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    aria-label="Status"
+                  />
+                </div>
               )}
 
               <div className="task-modal-field">
@@ -311,19 +312,20 @@ export default function TaskModal({
                   )
                 ) : (
                   <>
-                    <select
+                    <Select
+                      className="task-modal-select"
                       value={assigneeId}
-                      onChange={(event) => setAssigneeId(event.target.value)}
+                      onChange={setAssigneeId}
+                      options={[
+                        { value: "", label: "Unassigned" },
+                        ...assigneeOptions.map((member) => ({
+                          value: member.id,
+                          label: assigneeLabel(member),
+                        })),
+                      ]}
                       disabled={busy}
                       aria-label="Assignee"
-                    >
-                      <option value="">Unassigned</option>
-                      {assigneeOptions.map((member) => (
-                        <option key={member.id} value={member.id}>
-                          {assigneeLabel(member)}
-                        </option>
-                      ))}
-                    </select>
+                    />
                     {canAssignMe && (
                       <button
                         type="button"

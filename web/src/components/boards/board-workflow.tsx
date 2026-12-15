@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowLeft, faArrowRight, faXmark } from "@fortawesome/free-solid-svg-icons";
 import type { BoardStatus } from "@/components/boards/use-board-live-updates";
+import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
 
 // The API allows at most this many statuses on one board.
@@ -594,28 +595,22 @@ export default function BoardWorkflow({
 
               {deleting ? (
                 <div className="board-workflow-delete">
-                  <label>
-                    Move {status.task_count}{" "}
-                    {status.task_count === 1 ? "task" : "tasks"} to
-                    <select
+                  <div className="board-workflow-delete-field">
+                    <span id={`workflow-delete-target-${status.id}`}>
+                      Move {status.task_count}{" "}
+                      {status.task_count === 1 ? "task" : "tasks"} to
+                    </span>
+                    <Select
+                      className="board-workflow-target"
                       value={deletion.target}
-                      onChange={(event) =>
-                        setDeletion({
-                          id: status.id,
-                          target: Number(event.target.value),
-                        })
-                      }
-                      disabled={busy}
-                    >
-                      {ordered
+                      onChange={(target) => setDeletion({ id: status.id, target })}
+                      options={ordered
                         .filter((item) => item.id !== status.id)
-                        .map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
+                        .map((item) => ({ value: item.id, label: item.name }))}
+                      disabled={busy}
+                      aria-labelledby={`workflow-delete-target-${status.id}`}
+                    />
+                  </div>
                   <button
                     type="button"
                     className="board-members-remove"

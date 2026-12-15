@@ -30,6 +30,7 @@ import {
   type ConnectionState,
   type TaskAssignee,
 } from "@/components/boards/use-board-live-updates";
+import { Select } from "@/components/ui/select";
 
 // The task list shows tasks across columns, so it has no column position.
 type TaskItem = Omit<BoardTask, "position">;
@@ -1057,16 +1058,13 @@ export default function TaskLiveView({
             <p aria-live="polite">{connectionLabels[connectionState]}</p>
           </div>
           <div className="board-toolbar">
-            <select
+            <Select
               className="board-select"
               value={selectedBoardId}
-              onChange={(event) => selectBoard(Number(event.target.value))}
+              onChange={selectBoard}
+              options={boards.map((board) => ({ value: board.id, label: board.name }))}
               aria-label="Select board"
-            >
-              {boards.map((board) => (
-                <option key={board.id} value={board.id}>{board.name}</option>
-              ))}
-            </select>
+            />
             <form
               className="board-create-form"
               onSubmit={(event) => {

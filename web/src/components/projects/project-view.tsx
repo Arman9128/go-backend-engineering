@@ -13,6 +13,7 @@ import {
   faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import ProjectAnalyticsView from "@/components/projects/project-analytics";
+import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
 import {
   type ProjectAnalytics,
@@ -199,22 +200,22 @@ export default function ProjectView({
 
           {project.can_manage && (
             <form className="boards-create-form" onSubmit={addBoard}>
-              <select
+              <Select
+                className="boards-create-select"
                 value={selectedBoard}
-                onChange={(event) => setSelectedBoard(event.target.value)}
+                onChange={setSelectedBoard}
+                options={candidates.map((board) => ({
+                  value: String(board.id),
+                  label: board.project
+                    ? `${board.name} (moves from ${board.project.name})`
+                    : board.name,
+                }))}
+                placeholder={
+                  candidates.length === 0 ? "No boards to add" : "Choose a board…"
+                }
                 aria-label="Board to add"
                 disabled={candidates.length === 0 || working}
-              >
-                <option value="">
-                  {candidates.length === 0 ? "No boards to add" : "Choose a board…"}
-                </option>
-                {candidates.map((board) => (
-                  <option key={board.id} value={board.id}>
-                    {board.name}
-                    {board.project ? ` (moves from ${board.project.name})` : ""}
-                  </option>
-                ))}
-              </select>
+              />
               <button type="submit" disabled={!selectedBoard || working}>
                 <FontAwesomeIcon icon={faPlus} />
                 Add board

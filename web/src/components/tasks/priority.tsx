@@ -7,6 +7,7 @@ import {
   faEquals,
   type IconDefinition,
 } from "@fortawesome/free-solid-svg-icons";
+import { Select } from "@/components/ui/select";
 
 export type TaskPriority = "highest" | "high" | "medium" | "low" | "lowest";
 
@@ -74,18 +75,17 @@ export function PrioritySelect({
   return (
     <div className="priority-select">
       <PriorityIcon priority={value} />
-      <select
+      <Select
+        className="priority-select-trigger"
         value={value}
-        onChange={(event) => onChange(event.target.value as TaskPriority)}
+        onChange={onChange}
+        options={priorities.map((priority) => ({
+          value: priority.value,
+          label: priority.label,
+        }))}
         disabled={disabled}
         aria-label="Priority"
-      >
-        {priorities.map((priority) => (
-          <option key={priority.value} value={priority.value}>
-            {priority.label}
-          </option>
-        ))}
-      </select>
+      />
     </div>
   );
 }

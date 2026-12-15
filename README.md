@@ -236,6 +236,7 @@ The following functionality has already been implemented in the repository.
 - Next.js API proxy routes for boards, board tasks, members, workflow statuses, board workflow history, and the task archive (archive, restore, archive list).
 - Kanban columns rendered from the board's workflow, and the workflow editor.
 - Dashboard task statistics by priority.
+- A shared keyboard-accessible dropdown (`web/src/components/ui/select.tsx`, a WAI-ARIA select-only combobox) for every choice list (board pickers, member roles, the column a deleted column's tasks move to, the board to add to a project, task priority, status and assignee, and the Kanban label filter) instead of the native `<select>`.
 - Live connection status.
 - Real-time task updates.
 - Responsive dashboard interface.
