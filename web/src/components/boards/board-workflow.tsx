@@ -167,6 +167,19 @@ function WorkflowHistory({ boardId, statuses, reloadToken }: WorkflowHistoryProp
     firstPageOf.boardId === boardId &&
     firstPageOf.statuses === statuses &&
     firstPageOf.reloadToken === reloadToken;
+  // The inputs whose first page failed to load. Without it the button would
+  // keep saying "Loading…" after such a failure although nothing is loading;
+  // it stays disabled until a later reload succeeds.
+  const [failedPageOf, setFailedPageOf] = useState<{
+    boardId: number;
+    statuses: BoardStatus[];
+    reloadToken: number;
+  } | null>(null);
+  const firstPageFailed =
+    failedPageOf !== null &&
+    failedPageOf.boardId === boardId &&
+    failedPageOf.statuses === statuses &&
+    failedPageOf.reloadToken === reloadToken;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -191,6 +204,7 @@ function WorkflowHistory({ boardId, statuses, reloadToken }: WorkflowHistoryProp
             ? loadError.message
             : "Unable to load workflow history",
         );
+        setFailedPageOf({ boardId, statuses, reloadToken });
       } finally {
         if (!controller.signal.aborted) setLoaded(true);
       }
@@ -271,7 +285,9 @@ function WorkflowHistory({ boardId, statuses, reloadToken }: WorkflowHistoryProp
           onClick={() => void loadMore()}
           disabled={loadingMore || !firstPageReady}
         >
-          {loadingMore || !firstPageReady ? "Loading…" : "Load more"}
+          {loadingMore || (!firstPageReady && !firstPageFailed)
+            ? "Loading…"
+            : "Load more"}
         </button>
       )}
     </section>
