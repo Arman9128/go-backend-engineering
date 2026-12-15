@@ -2,8 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faChevronLeft, faChevronRight } from "@fortawesome/free-solid-svg-icons";
 import type {
   TaskAssignee,
   TaskStatusRef,
@@ -53,20 +51,6 @@ function formatArchivedAt(value: string | null): string {
   if (value === null) return "—";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : archivedAtFormat.format(date);
-}
-
-// pageNumbers returns the pages to offer: the first, the last, and those
-// around the current one, with null for each gap (as on the Boards page).
-function pageNumbers(current: number, last: number): (number | null)[] {
-  const pages: (number | null)[] = [];
-  for (let page = 1; page <= last; page++) {
-    if (page === 1 || page === last || Math.abs(page - current) <= 1) {
-      pages.push(page);
-    } else if (pages[pages.length - 1] !== null) {
-      pages.push(null);
-    }
-  }
-  return pages;
 }
 
 // archiveURL is the page's address for a board, page and search term, so a
@@ -231,9 +215,6 @@ export default function TaskArchive({
     }
   }
 
-  const firstShown = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
-  const lastShown = (page - 1) * PAGE_SIZE + (items?.length ?? 0);
-
   return (
     <div className="boards-page">
       <section className="boards-heading">
@@ -371,51 +352,33 @@ export default function TaskArchive({
                 </tbody>
               </table>
             </div>
-          </section>
 
-          {total > PAGE_SIZE && (
-            <nav className="boards-pagination" aria-label="Archive pages">
+            <nav className="tasks-pagination" aria-label="Archive pages">
               <span>
-                {firstShown}–{lastShown} of {total}
+                Page {page} of {lastPage}
               </span>
-              <div className="boards-pagination-pages">
+              <div className="tasks-pagination-actions">
                 <button
                   type="button"
+                  className="task-action-button secondary"
                   onClick={() => goToPage(page - 1)}
                   disabled={loading || page <= 1}
                   aria-label="Previous page"
                 >
-                  <FontAwesomeIcon icon={faChevronLeft} />
+                  Previous
                 </button>
-                {pageNumbers(page, lastPage).map((number, index) =>
-                  number === null ? (
-                    <span key={`gap-${index}`} className="boards-pagination-gap">
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      key={number}
-                      className={number === page ? "is-current" : undefined}
-                      onClick={() => goToPage(number)}
-                      disabled={loading}
-                      aria-current={number === page ? "page" : undefined}
-                    >
-                      {number}
-                    </button>
-                  ),
-                )}
                 <button
                   type="button"
+                  className="task-action-button secondary"
                   onClick={() => goToPage(page + 1)}
                   disabled={loading || page >= lastPage}
                   aria-label="Next page"
                 >
-                  <FontAwesomeIcon icon={faChevronRight} />
+                  Next
                 </button>
               </div>
             </nav>
-          )}
+          </section>
         </>
       )}
     </div>
