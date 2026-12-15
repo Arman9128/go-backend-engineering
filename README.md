@@ -240,6 +240,7 @@ The following functionality has already been implemented in the repository.
 - Live connection status.
 - Real-time task updates.
 - Responsive dashboard interface.
+- Design tokens (CSS custom properties for colours, radii and shadows) in the `:root` block of `web/src/app/globals.css`.
 
 ### Testing and Quality
 
