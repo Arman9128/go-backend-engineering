@@ -9,7 +9,7 @@ type DashboardUser = {
 
 type DashboardLayoutProps = {
   user: DashboardUser;
-  activeNav: "overview" | "projects" | "boards" | "tasks" | "jobs";
+  activeNav: "overview" | "projects" | "boards" | "tasks" | "archive" | "jobs";
   breadcrumb: string;
   children: ReactNode;
 };
@@ -20,6 +20,7 @@ function Icon({ name }: { name: string }) {
     pulse: "M3 12h4l3-8 4 16 3-8h4",
     folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
     tasks: "M9 5h11 M9 12h11 M9 19h11 M4 5h.01 M4 12h.01 M4 19h.01",
+    archive: "M3 4h18v4H3z M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8 M10 12h4",
   };
 
   return (
@@ -71,6 +72,11 @@ export default function DashboardLayout({
           <Link className={`nav-item ${activeNav === "tasks" ? "active" : ""}`} href="/#tasks">
             <Icon name="tasks" />
             Tasks
+          </Link>
+
+          <Link className={`nav-item ${activeNav === "archive" ? "active" : ""}`} href="/archive">
+            <Icon name="archive" />
+            Archive
           </Link>
 
           {user.role === "admin" && (

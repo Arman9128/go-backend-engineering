@@ -249,7 +249,7 @@ export default function KanbanBoard({
   }
 
   const redirectToLogin = useCallback(() => router.replace("/login"), [router]);
-  const { connectionState, resync } = useBoardLiveUpdates({
+  const { connectionState, resync, removeTask } = useBoardLiveUpdates({
     boardId: board.id,
     wsUrl,
     tasks,
@@ -750,6 +750,9 @@ export default function KanbanBoard({
           canModerate={canManageWorkflow}
           currentUserId={currentUserId}
           onSaved={resync}
+          // A task archived from the popup leaves the board at once; its
+          // live event finds it gone and does not count it again.
+          onArchived={canEdit ? removeTask : undefined}
           onClose={() => setModal(null)}
         />
       )}

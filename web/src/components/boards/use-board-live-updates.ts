@@ -156,6 +156,16 @@ type BoardEvent =
       event_id: number;
       event_type: "task.deleted";
       payload: { id: number };
+    }
+  | {
+      event_id: number;
+      event_type: "task.archived";
+      payload: { id: number; board_id: number };
+    }
+  | {
+      event_id: number;
+      event_type: "task.restored";
+      payload: { id: number; board_id: number };
     };
 
 function isPositiveInteger(value: unknown): value is number {
@@ -232,6 +242,9 @@ function parseBoardEvent(data: string): BoardEvent | null {
         : null;
     case "task.deleted":
       return event as BoardEvent;
+    case "task.archived":
+    case "task.restored":
+      return isPositiveInteger(payload.board_id) ? (event as BoardEvent) : null;
     default:
       return null;
   }
@@ -302,7 +315,10 @@ async function loadBoardTasks(
  * to the same task, are ignored.
  *
  * The returned resync function reloads the board on demand, for example
- * after this browser changed the workflow.
+ * after this browser changed the workflow. removeTask takes a task off the
+ * board once, for example after this browser archived it: the total drops
+ * only if the task was still on the board, so the live event of the same
+ * change does not count it twice.
  */
 export function useBoardLiveUpdates({
   boardId,
@@ -327,7 +343,11 @@ export function useBoardLiveUpdates({
   onBoardRenamed?: (name: string) => void;
   // The board was deleted by its owner or an administrator.
   onBoardDeleted?: () => void;
-}): { connectionState: ConnectionState; resync: () => void } {
+}): {
+  connectionState: ConnectionState;
+  resync: () => void;
+  removeTask: (id: number) => void;
+} {
   const [connectionState, setConnectionState] =
     useState<ConnectionState>("connecting");
   const resyncRef = useRef<() => void>(() => {});
@@ -347,6 +367,19 @@ export function useBoardLiveUpdates({
     onBoardDeletedRef.current = onBoardDeleted;
   });
 
+  // removeTask drops a task and counts it out of the total, once: the ref is
+  // updated at once, so a second call for the same task (a live event after
+  // this browser's own change, or the other way round) changes nothing.
+  const removeTask = useCallback(
+    (id: number) => {
+      if (!tasksRef.current.some((task) => task.id === id)) return;
+      tasksRef.current = tasksRef.current.filter((task) => task.id !== id);
+      setTasks((current) => current.filter((task) => task.id !== id));
+      setTotal((current) => Math.max(0, current - 1));
+    },
+    [setTasks, setTotal],
+  );
+
   useEffect(() => {
     let active = true;
     let socket: WebSocket | null = null;
@@ -361,10 +394,6 @@ export function useBoardLiveUpdates({
     // Comment events carry only the comment count, so they are ordered
     // among themselves, apart from the task's other events.
     const lastCommentEventByTask = new Map<number, number>();
-
-    function hasTask(id: number): boolean {
-      return tasksRef.current.some((task) => task.id === id);
-    }
 
     function isStale(event: BoardEvent): boolean {
       if (appliedEventIDs.has(event.event_id)) return true;
@@ -488,13 +517,20 @@ export function useBoardLiveUpdates({
           return;
         }
 
-        case "task.deleted": {
-          const { id } = event.payload;
-          if (!hasTask(id)) return;
-          setTasks((current) => current.filter((task) => task.id !== id));
-          setTotal((current) => Math.max(0, current - 1));
+        case "task.deleted":
+          removeTask(event.payload.id);
           return;
-        }
+
+        case "task.archived":
+          // Like a deletion for the board.
+          if (event.payload.board_id === boardId) removeTask(event.payload.id);
+          return;
+
+        case "task.restored":
+          // The payload lacks the fields a card needs, so reload the board,
+          // as for a new task.
+          if (event.payload.board_id === boardId) requestResync();
+          return;
       }
     }
 
@@ -622,8 +658,8 @@ export function useBoardLiveUpdates({
       syncController?.abort();
       socket?.close();
     };
-  }, [boardId, wsUrl, setTasks, setTotal, setStatuses]);
+  }, [boardId, wsUrl, setTasks, setTotal, setStatuses, removeTask]);
 
   const resync = useCallback(() => resyncRef.current(), []);
-  return { connectionState, resync };
+  return { connectionState, resync, removeTask };
 }

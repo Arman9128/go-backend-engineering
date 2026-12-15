@@ -55,7 +55,7 @@ type TaskActivity = {
   id: number;
   task_id: number;
   actor_id: string | null;
-  action: "created" | "updated" | "moved" | "deleted";
+  action: "created" | "updated" | "moved" | "archived" | "restored" | "deleted";
   details: Record<string, unknown>;
   created_at: string;
 };
@@ -124,10 +124,27 @@ function activityDescription(activity: TaskActivity): string {
       return details.old_status_id === details.new_status_id
         ? `Reordered within ${value("new_status")}.`
         : `Moved: ${value("old_status")} → ${value("new_status")}.`;
+    case "archived":
+      return value("status")
+        ? `Archived from ${value("status")}.`
+        : "Archived.";
+    case "restored":
+      return value("status")
+        ? `Restored to ${value("status")}.`
+        : "Restored.";
     case "deleted":
       return `Deleted task "${value("name")}".`;
   }
 }
+
+const activityLabels: Record<TaskActivity["action"], string> = {
+  created: "Created",
+  updated: "Updated",
+  moved: "Moved",
+  archived: "Archived",
+  restored: "Restored",
+  deleted: "Deleted",
+};
 
 type TaskMovedEvent = {
   event_id: number;
@@ -193,12 +210,32 @@ type TaskDeletedEvent = {
   };
 };
 
+type TaskArchivedEvent = {
+  event_id: number;
+  event_type: "task.archived";
+  payload: {
+    id: number;
+    board_id: number;
+  };
+};
+
+type TaskRestoredEvent = {
+  event_id: number;
+  event_type: "task.restored";
+  payload: {
+    id: number;
+    board_id: number;
+  };
+};
+
 type TaskEvent =
   | TaskMovedEvent
   | TaskCreatedEvent
   | TaskUpdatedEvent
   | TaskCommentsChangedEvent
-  | TaskDeletedEvent;
+  | TaskDeletedEvent
+  | TaskArchivedEvent
+  | TaskRestoredEvent;
 
 const TASKS_PAGE_SIZE = 20;
 
@@ -385,13 +422,39 @@ function isTaskDeletedEvent(value: unknown): value is TaskDeletedEvent {
   );
 }
 
+// isTaskArchiveEvent accepts task.archived and task.restored: both concern
+// one task of one board, and the list reloads for either.
+function isTaskArchiveEvent(
+  value: unknown,
+): value is TaskArchivedEvent | TaskRestoredEvent {
+  if (typeof value !== "object" || value === null) return false;
+
+  const event = value as {
+    event_id?: unknown;
+    event_type?: unknown;
+    payload?: Record<string, unknown> | null;
+  };
+  const payload = event.payload;
+
+  return (
+    isPositiveInteger(event.event_id) &&
+    (event.event_type === "task.archived" || event.event_type === "task.restored") &&
+    typeof payload === "object" &&
+    payload !== null &&
+    isPositiveInteger(payload.id) &&
+    isPositiveInteger(payload.board_id) &&
+    isPositiveInteger(payload.status_id)
+  );
+}
+
 function isTaskEvent(value: unknown): value is TaskEvent {
   return (
     isTaskCreatedEvent(value) ||
     isTaskMovedEvent(value) ||
     isTaskUpdatedEvent(value) ||
     isTaskCommentsChangedEvent(value) ||
-    isTaskDeletedEvent(value)
+    isTaskDeletedEvent(value) ||
+    isTaskArchiveEvent(value)
   );
 }
 
@@ -587,6 +650,14 @@ export default function TaskLiveView({
       ? tasks.find((task) => task.id === modal.taskId)
       : undefined;
 
+  // A task archived from the popup leaves the list at once; the reload
+  // brings the new total, so its live event changes nothing more.
+  function handleArchived(taskID: number) {
+    setTasks((current) => current.filter((task) => task.id !== taskID));
+    if (activityTaskID === taskID) closeTaskActivity();
+    refreshTasks();
+  }
+
   async function deleteTask(taskID: number) {
     if (!window.confirm("Are you sure you want to delete this task?")) return;
 
@@ -701,6 +772,22 @@ export default function TaskLiveView({
               : task,
           ),
         );
+        return;
+      }
+
+      // An archived task leaves the list like a deleted one, and a restored
+      // task comes back like a new one; the reload brings the total.
+      if (event.event_type === "task.archived") {
+        if (event.payload.board_id !== selectedBoardId) return;
+        knownTaskIDs.delete(event.payload.id);
+        setTasks((current) => current.filter((task) => task.id !== event.payload.id));
+        reloadTasks();
+        return;
+      }
+
+      if (event.event_type === "task.restored") {
+        if (event.payload.board_id !== selectedBoardId) return;
+        reloadTasks();
         return;
       }
 
@@ -1151,10 +1238,7 @@ export default function TaskLiveView({
                                   <li key={activity.id} className="task-activity-item">
                                     <div className="task-activity-meta">
                                       <strong>
-                                        {activity.action === "created" ? "Created" :
-                                          activity.action === "updated" ? "Updated" :
-                                          activity.action === "moved" ? "Moved" :
-                                          "Deleted"}
+                                        {activityLabels[activity.action] ?? activity.action}
                                       </strong>
                                       <span>
                                         {activity.actor_id
@@ -1232,6 +1316,7 @@ export default function TaskLiveView({
           canModerate={selectedRole === "owner" || selectedRole === "admin"}
           currentUserId={currentUserId}
           onSaved={refreshTasks}
+          onArchived={selectedRole === "viewer" ? undefined : handleArchived}
           onClose={() => setModal(null)}
         />
       )}

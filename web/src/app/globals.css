@@ -4870,6 +4870,87 @@ h1 span {
 }
 
 /* =========================================================
+   Task archive: the popup's Archive button and the Archive page
+   ========================================================= */
+
+/* The Archive button sits apart from Cancel and Save, on the left. */
+.task-modal-footer .task-modal-archive {
+  margin-right: auto;
+}
+
+/* Board selector and search; the page reuses the Boards page layout and
+   the dashboard task table. */
+.archive-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  width: min(100%, 640px);
+}
+
+.archive-filters .board-select {
+  max-width: 240px;
+}
+
+.archive-search {
+  flex: 1;
+  min-width: 180px;
+  min-height: 38px;
+  padding: 0 11px;
+  border: 1px solid #e5eaf2;
+  border-radius: 8px;
+  outline: none;
+  background: #fff;
+  color: #344258;
+  font: inherit;
+  font-size: 11px;
+  transition: border-color .2s, box-shadow .2s;
+}
+
+.archive-search:focus {
+  border-color: #929cf0;
+  box-shadow: 0 0 0 3px rgba(105, 116, 232, .10);
+}
+
+.archive-hint {
+  color: #929daf;
+  font-size: 11px;
+  text-align: right;
+}
+
+.archive-panel .table-wrap {
+  border-top: 0;
+}
+
+.archive-panel .table-wrap.is-loading {
+  opacity: 0.6;
+  transition: opacity .15s ease;
+}
+
+/* Long task names wrap instead of widening the table. */
+.archive-task-name {
+  max-width: 420px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .archive-filters .board-select {
+    max-width: none;
+  }
+
+  .archive-hint {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .archive-panel .table-wrap.is-loading {
+    transition: none;
+  }
+}
+
+/* =========================================================
    Application shell — the page itself never scrolls
    .dashboard and .main-content only had a minimum height, so a long page
    (a board with many tasks) grew <body> and put a scrollbar on <html>.

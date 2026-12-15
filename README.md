@@ -106,7 +106,7 @@ The following functionality has already been implemented in the repository.
 - Task assignment: a task can be assigned to an owner or editor of its board; responses and events carry `assignee {id, name, email}`.
 - Due dates: a calendar day, `due_date: "YYYY-MM-DD"` or `null`, without a time or time zone.
 - Task comments in rich text, sanitized like descriptions: `GET /tasks/{id}/comments?limit&offset`, `POST /tasks/{id}/comments`, `PATCH` and `DELETE /tasks/{id}/comments/{commentId}`. Tasks carry `comment_count`.
-- Task archive (API only; the web UI is planned):
+- Task archive (web UI: see Frontend):
   - `POST /tasks/{id}/archive` and `POST /tasks/{id}/restore` (owner, editors and administrators) return the task. Archiving an archived task, or restoring an active one, returns `409 Conflict`.
   - `GET /boards/{id}/archived-tasks?q&limit&offset` lists a board's archived tasks for members of any role and administrators, newest first, as `{items, total, limit, offset}` (`limit` 1–100, default 20). `q` is a case-insensitive substring of the name, at most 200 characters.
   - Tasks carry `archived_at` and `archived_by {id, name, email}`, both `null` for an active task.
@@ -210,7 +210,7 @@ The following functionality has already been implemented in the repository.
 - Real-time task notifications: `task.created`, `task.updated`, `task.moved`, `task.archived`, `task.restored`, and `task.deleted`.
 - Real-time workflow notifications: `board.workflow_changed` (`change` is `status_created`, `status_updated`, `statuses_reordered` or `status_deleted`).
 - Membership-based event delivery: events of a board's tasks and workflow reach every member of the board. Administrators receive all events.
-- Live Kanban board: moves, edits, creations, deletions, and workflow changes made in another browser appear without a page refresh. A workflow change makes the board reload its columns and tasks.
+- Live Kanban board: moves, edits, creations, deletions, archives and restores, and workflow changes made in another browser appear without a page refresh. A workflow change makes the board reload its columns and tasks.
 - Reconciliation with the REST API after every (re)connection; events that arrive meanwhile are buffered and applied afterwards.
 - Duplicate events, and events older than one already applied to the same task, are ignored on the Kanban board and the dashboard.
 - Slow-client handling.
@@ -232,7 +232,8 @@ The following functionality has already been implemented in the repository.
 - Label picker in the task popup, which can also create a label; label chips on Kanban cards and in the dashboard list; a label filter and a **Labels** panel (add, rename, recolor, delete) on the Kanban board.
 - Due date picker in the task popup; due badges on Kanban cards and a due column on the dashboard, amber on the day and red once overdue.
 - Comments in the task popup: add, edit your own, delete, and load more; a comment count on Kanban cards. Open popups reload comments when another browser changes them.
-- Next.js API proxy routes for boards, board tasks, members, workflow statuses, and board workflow history.
+- Task archive: an **Archive** button in the task popup (owners, editors and administrators, on the Kanban board and the dashboard) takes the task off the board at once. The **Archive** page in the sidebar (`/archive?board&page&q`) lists one board's archived tasks at a time (task, column, who archived it and when), with a board selector, a search by name, 20 per page with page numbers, and a **Restore** button for owners, editors and administrators; viewers only read the list. The page is not updated live: it reloads when the board, page or search changes and after a restore. Archived tasks leave and restored tasks return on open Kanban pages and the dashboard without a refresh. Task activity shows **Archived** and **Restored** entries.
+- Next.js API proxy routes for boards, board tasks, members, workflow statuses, board workflow history, and the task archive (archive, restore, archive list).
 - Kanban columns rendered from the board's workflow, and the workflow editor.
 - Dashboard task statistics by priority.
 - Live connection status.
@@ -440,7 +441,7 @@ Status: DONE
 
 ### Phase 7 — Extended Project Management
 
-Status: IN PROGRESS
+Status: DONE
 
 - [x] Task assignment.
 - [x] Task priorities.
@@ -451,7 +452,7 @@ Status: IN PROGRESS
 - [x] Project-level task organization (boards grouped into projects).
 - [x] Project analytics.
 - [x] Background job monitoring dashboard.
-- [ ] Task archive (manual archive and restore, archive list). The API is done; the web UI comes next.
+- [x] Task archive (manual archive and restore, archive list).
 
 ### Phase 8 — Testing and Product Hardening
 

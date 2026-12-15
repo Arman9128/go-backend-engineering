@@ -59,6 +59,9 @@ type TaskModalProps = {
   // Board owners and admins may delete any comment.
   canModerate?: boolean;
   onSaved: () => void;
+  // Called after the task was archived, before the popup closes. With it,
+  // an existing task that the user may edit shows an "Archive" button.
+  onArchived?: (taskId: number) => void;
   onClose: () => void;
 };
 
@@ -76,6 +79,7 @@ export default function TaskModal({
   canModerate = false,
   currentUserId,
   onSaved,
+  onArchived,
   onClose,
 }: TaskModalProps) {
   const router = useRouter();
@@ -109,19 +113,50 @@ export default function TaskModal({
     members?.some((member) => member.id === currentUserId);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  // A save or an archive request is running.
+  const busy = saving || archiving;
+  const canArchive = !creating && !readOnly && onArchived !== undefined;
 
-  // Escape closes the modal, unless a save is running.
+  // Escape closes the modal, unless a request is running.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) onClose();
+      if (event.key === "Escape" && !busy) onClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, saving]);
+  }, [onClose, busy]);
+
+  // archive moves the task to the board's archive; it can be restored from
+  // the Archive page.
+  async function archive() {
+    if (task === undefined || readOnly || onArchived === undefined || busy) return;
+
+    setArchiving(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/tasks/${task.id}/archive`, { method: "POST" });
+
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(await readError(response, "Unable to archive task"));
+      }
+
+      onArchived(task.id);
+      onClose();
+    } catch (archiveError) {
+      setError(archiveError instanceof Error ? archiveError.message : "Request failed");
+    } finally {
+      setArchiving(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (readOnly) return;
+    if (readOnly || busy) return;
     if (!name.trim()) {
       setError("Summary is required.");
       return;
@@ -186,7 +221,7 @@ export default function TaskModal({
     <div
       className="task-modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
       <div
@@ -210,7 +245,7 @@ export default function TaskModal({
               type="button"
               className="task-modal-close"
               onClick={onClose}
-              disabled={saving}
+              disabled={busy}
               aria-label="Close"
             >
               <FontAwesomeIcon icon={faXmark} />
@@ -239,7 +274,7 @@ export default function TaskModal({
                   <select
                     value={statusId}
                     onChange={(event) => setStatusId(Number(event.target.value))}
-                    disabled={saving}
+                    disabled={busy}
                   >
                     {statuses.map((status) => (
                       <option key={status.id} value={status.id}>
@@ -258,7 +293,7 @@ export default function TaskModal({
                   <PrioritySelect
                     value={priority}
                     onChange={setPriority}
-                    disabled={saving}
+                    disabled={busy}
                   />
                 )}
               </div>
@@ -279,7 +314,7 @@ export default function TaskModal({
                     <select
                       value={assigneeId}
                       onChange={(event) => setAssigneeId(event.target.value)}
-                      disabled={saving}
+                      disabled={busy}
                       aria-label="Assignee"
                     >
                       <option value="">Unassigned</option>
@@ -294,7 +329,7 @@ export default function TaskModal({
                         type="button"
                         className="task-modal-link"
                         onClick={() => setAssigneeId(currentUserId!)}
-                        disabled={saving}
+                        disabled={busy}
                       >
                         Assign to me
                       </button>
@@ -322,7 +357,7 @@ export default function TaskModal({
                       type="date"
                       value={dueDate}
                       onChange={(event) => setDueDate(event.target.value)}
-                      disabled={saving}
+                      disabled={busy}
                       aria-label="Due date"
                     />
                     {dueDate !== "" && (
@@ -330,7 +365,7 @@ export default function TaskModal({
                         type="button"
                         className="task-modal-link"
                         onClick={() => setDueDate("")}
-                        disabled={saving}
+                        disabled={busy}
                       >
                         Clear
                       </button>
@@ -358,7 +393,7 @@ export default function TaskModal({
                       value={labelIds}
                       onChange={setLabelIds}
                       canCreate
-                      disabled={saving}
+                      disabled={busy}
                     />
                     {labelsError && <small className="task-modal-hint">{labelsError}</small>}
                   </>
@@ -392,11 +427,22 @@ export default function TaskModal({
           </div>
 
           <footer className="task-modal-footer">
+            {canArchive && (
+              <button
+                type="button"
+                className="task-modal-secondary task-modal-archive"
+                onClick={() => void archive()}
+                disabled={busy}
+                title="Hide the task from the board; restore it from the Archive page"
+              >
+                {archiving ? "Archiving…" : "Archive"}
+              </button>
+            )}
             <button
               type="button"
               className="task-modal-secondary"
               onClick={onClose}
-              disabled={saving}
+              disabled={busy}
             >
               {readOnly ? "Close" : "Cancel"}
             </button>
@@ -404,7 +450,7 @@ export default function TaskModal({
               <button
                 type="submit"
                 className="task-modal-primary"
-                disabled={saving || name.trim() === ""}
+                disabled={busy || name.trim() === ""}
               >
                 {saving ? "Saving…" : creating ? "Create" : "Save"}
               </button>
