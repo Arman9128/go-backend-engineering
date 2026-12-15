@@ -1,0 +1,56 @@
+/* =========================================================
+   Priorities
+   ========================================================= */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.priority-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.priority-label {
+  color: var(--color-text-base);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.priority-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+
+.priority-select .ui-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.priority-select-trigger {
+  padding: 8px 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text-base);
+  font-size: 13px;
+  outline: none;
+}
+
+.task-name-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}

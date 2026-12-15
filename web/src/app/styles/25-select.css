@@ -1,0 +1,137 @@
+/* =========================================================
+   Shared dropdown (components/ui/select.tsx)
+   Each call site styles the trigger through its own class (board-select,
+   task-modal-select, kanban-filter, …). The defaults below use :where() so
+   any such class wins regardless of order. Tailwind's preflight resets
+   buttons and lists, so the list styles are explicit.
+   ========================================================= */
+
+.ui-select {
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+:where(.ui-select-trigger) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text-base);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+:where(.ui-select-trigger):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* .board-select triggers show only their own :focus ring (box-shadow). */
+.board-select:focus-visible {
+  outline: none;
+}
+
+.ui-select-trigger:disabled {
+  cursor: default;
+  opacity: .6;
+}
+
+.ui-select-value,
+.ui-select-placeholder {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-select-placeholder {
+  color: #98a2b3;
+}
+
+.ui-select-chevron {
+  display: inline-flex;
+  flex: none;
+  font-size: .8em;
+  opacity: .6;
+  transition: transform .15s ease;
+}
+
+.ui-select-trigger[aria-expanded="true"] .ui-select-chevron {
+  transform: rotate(180deg);
+}
+
+.ui-select .ui-select-listbox {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(320px, 90vw);
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-text-base);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+  list-style: none;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+}
+
+.ui-select .ui-select-listbox[hidden] {
+  display: none;
+}
+
+/* Two classes, to win over list item rules of the surrounding page such as
+   .board-members-list li. */
+.ui-select .ui-select-option {
+  display: block;
+  margin: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--color-text-base);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.ui-select .ui-select-option.is-active {
+  background: var(--color-bg-subtle);
+}
+
+.ui-select .ui-select-option[aria-selected="true"] {
+  color: var(--color-primary);
+  font-weight: 650;
+}
+
+.ui-select .ui-select-option[aria-disabled="true"] {
+  opacity: .45;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-select-chevron {
+    transition: none;
+  }
+}

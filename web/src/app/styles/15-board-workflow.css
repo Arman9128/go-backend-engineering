@@ -1,0 +1,105 @@
+/* =========================================================
+   Board workflow editor
+   ========================================================= */
+
+.board-workflow-hint {
+  margin: -4px 0 14px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.board-workflow-list li {
+  flex-wrap: wrap;
+}
+
+.board-workflow-list input.board-workflow-name {
+  flex: 1;
+  min-width: 140px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text-base);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.board-workflow-color {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.board-workflow-count {
+  min-width: 56px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-workflow-initial {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #eef0fd;
+  color: var(--color-primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.board-workflow-order {
+  display: flex;
+  gap: 4px;
+}
+
+.board-workflow-order button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.board-workflow-order button:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.board-workflow-order button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.board-workflow-delete {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.board-workflow-delete-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-workflow-form {
+  margin: 14px 0 0;
+}
+
+/* Task status pill colored by its workflow status (--status-color). */
+.status[style*="--status-color"] {
+  border-color: color-mix(in srgb, var(--status-color) 22%, #fff);
+  background: color-mix(in srgb, var(--status-color) 10%, #fff);
+  color: color-mix(in srgb, var(--status-color) 85%, #000);
+}

@@ -1,0 +1,99 @@
+/* =========================================================
+   Kanban board — SVG icon polish
+   ========================================================= */
+
+.kanban-back-link svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s ease;
+}
+
+.kanban-back-link:hover svg {
+  transform: translateX(-3px);
+}
+
+.kanban-status-indicator {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  border-radius: 7px;
+}
+
+/* Each column sets --status-color to its workflow status color. */
+.kanban-column .kanban-status-indicator {
+  background: color-mix(in srgb, var(--status-color, var(--color-text-muted)) 14%, #fff);
+  color: var(--status-color, var(--color-text-muted));
+}
+
+.kanban-column {
+  border-top: 3px solid var(--status-color, #e9edf4);
+}
+
+.kanban-status-indicator svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kanban-drag-hint {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 7px;
+  background: #f6f7fb;
+  color: #9aa6b7;
+  transition:
+    background 0.2s ease,
+    color 0.2s ease;
+}
+
+.kanban-drag-hint svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+.kanban-task-card:hover .kanban-drag-hint {
+  background: var(--color-primary-tint);
+  color: #6a75df;
+}
+
+.kanban-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 9px;
+  background: #f4f5ff;
+  color: #858ee7;
+}
+
+.kanban-empty-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kanban-back-link svg,
+  .kanban-drag-hint {
+    transition: none;
+  }
+}

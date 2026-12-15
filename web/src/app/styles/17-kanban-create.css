@@ -1,0 +1,83 @@
+/* =========================================================
+   Kanban task creation
+   ========================================================= */
+
+.kanban-create-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border: none;
+  border-radius: 8px;
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.kanban-create-button:hover {
+  filter: brightness(1.08);
+}
+
+.kanban-column-add {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  margin-left: auto;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #8994a6;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.kanban-column-add:hover {
+  background: #e3e8f0;
+  color: var(--color-primary);
+}
+
+/* Previous / next column buttons above the column strip. */
+.kanban-scroll-controls {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.kanban-scroll-controls button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: #64708a;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.kanban-scroll-controls button:hover:not(:disabled) {
+  border-color: #d9ddf9;
+  background: #eef0fd;
+  color: var(--color-primary);
+}
+
+.kanban-scroll-controls button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.kanban-scroll-controls button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.kanban-task-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}

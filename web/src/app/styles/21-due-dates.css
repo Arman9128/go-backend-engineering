@@ -1,0 +1,47 @@
+/* Due dates */
+
+.kanban-task-card-footer {
+  gap: 8px;
+}
+
+.kanban-task-card-footer > :first-child {
+  margin-right: auto;
+}
+
+.due-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.due-badge svg {
+  font-size: 10px;
+}
+
+.due-badge.due-today {
+  background: #fff4e0;
+  color: #b45309;
+}
+
+.due-badge.due-overdue {
+  background: #fde8e8;
+  color: #c62828;
+}
+
+.task-modal-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-modal-date input {
+  flex: 1;
+  min-width: 0;
+}

@@ -10,7 +10,8 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 
 // Charts use one hue: magnitude, not identity, is what they show. Colors
-// live in CSS (.viz-*); see globals.css.
+// live in CSS (.viz-*); see web/src/app/styles/27-analytics.css and
+// 28-jobs.css.
 
 type Tooltip = { text: string; x: number; y: number } | null;
 

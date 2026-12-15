@@ -1,0 +1,124 @@
+/* =========================================================
+   Boards overview — icon polish
+   ========================================================= */
+
+.board-card-icon {
+  border: 1px solid rgb(91 103 232 / 6%);
+  transition:
+    transform .22s ease,
+    border-color .22s ease,
+    box-shadow .22s ease;
+}
+
+.board-card-icon svg {
+  width: 22px;
+  height: 22px;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .22s ease;
+}
+
+.board-card:hover .board-card-icon {
+  transform: translateY(-2px) rotate(-3deg);
+  border-color: rgb(91 103 232 / 13%);
+  box-shadow: 0 5px 12px rgb(36 48 91 / 7%);
+}
+
+.board-card:hover .board-card-icon svg {
+  transform: scale(1.06);
+}
+
+.board-card-arrow {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  transition:
+    color .2s ease,
+    transform .2s ease,
+    background .2s ease,
+    border-color .2s ease;
+}
+
+.board-card-arrow svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.board-card:hover .board-card-arrow {
+  border-color: #e8eaff;
+  background: #f3f4ff;
+}
+
+.board-task-count-icon {
+  display: grid;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  margin-right: 1px;
+  border-radius: 7px;
+  background: #f1f2ff;
+}
+
+.board-task-count-icon svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.boards-create-form > button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .2s ease;
+}
+
+.boards-create-form > button:hover:not(:disabled) svg {
+  transform: rotate(90deg);
+}
+
+.boards-empty-icon {
+  border: 1px solid #e8eaff;
+  box-shadow: 0 5px 16px rgb(91 103 232 / 7%);
+}
+
+.boards-empty-icon svg {
+  width: 34px;
+  height: 34px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.board-card:focus-visible,
+.boards-create-form > button:focus-visible {
+  outline: 3px solid rgb(91 103 232 / 28%);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-card-icon,
+  .board-card-icon svg,
+  .board-card-arrow,
+  .boards-create-form > button svg {
+    transition: none;
+  }
+}

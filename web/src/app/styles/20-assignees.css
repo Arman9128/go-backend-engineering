@@ -1,0 +1,74 @@
+/* =========================================================
+   Assignees
+   ========================================================= */
+
+.assignee-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: var(--radius-round);
+  color: var(--color-text-inverse);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+.kanban-task-card-footer .assignee-avatar {
+  margin-right: 6px;
+}
+
+.assignee-cell,
+.assignee-readonly {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--color-text-base);
+  font-size: 12px;
+}
+
+.task-modal-link {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.task-modal-link:hover {
+  text-decoration: underline;
+}
+
+.task-modal-hint {
+  color: var(--color-danger);
+  font-size: 11px;
+}
+
+.kanban-filters {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.kanban-filter {
+  padding: 5px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kanban-filter:hover,
+.kanban-filter.is-active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.kanban-filter.is-active {
+  background: #eef0fd;
+}

@@ -1,0 +1,41 @@
+/* Global scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c5ccd8 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #c5ccd8;
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #929daf;
+  background-clip: padding-box;
+}
+
+/* Dark sidebar scrollbar */
+.sidebar {
+  scrollbar-color: #46546a transparent;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  background: #46546a;
+  background-clip: padding-box;
+}
+
+.sidebar::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+  background-clip: padding-box;
+}

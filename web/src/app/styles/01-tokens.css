@@ -1,0 +1,52 @@
+@theme inline {
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-text-base);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+/* Design tokens. Media queries cannot use custom properties; the breakpoints
+   used in this file are 480px, 700px, 701px, 1000px, 1100px, 1200px and
+   1500px. */
+:root {
+  /* Colour: backgrounds and surfaces */
+  --color-bg: #f4f6fb;
+  --color-bg-subtle: #f1f3f8;
+  --color-surface: #fff;
+  --color-surface-subtle: #fafbfd;
+
+  /* Colour: text */
+  --color-text-base: #182338;
+  --color-text-strong: #253247;
+  --color-text: #3b475b;
+  --color-text-secondary: #5d6a7e;
+  --color-text-muted: #8490a3;
+  --color-text-faint: #8b97aa;
+  --color-text-subtle: #929daf;
+  --color-text-inverse: #fff;
+
+  /* Colour: borders */
+  --color-border: #e7ebf2;
+  --color-border-subtle: #e9edf3;
+  --color-divider: #f0f2f6;
+
+  /* Colour: accent */
+  --color-primary: #5965e8;
+  --color-primary-legacy: #5b67e8; /* P2b: unify with --color-primary */
+  --color-primary-tint: #f0f1ff;
+  --color-primary-border-soft: #c9cff8;
+
+  /* Colour: status */
+  --color-danger: #c2413b;
+  --color-success: #0aac23;
+  --color-success-border: #d9f0e5;
+  --color-success-bg: #effaf4;
+
+  /* Radius */
+  --radius-round: 50%;
+  --radius-pill: 999px;
+
+  /* Shadow */
+  --shadow-card: 0 2px 8px rgba(25, 39, 64, .035), 0 12px 32px rgba(25, 39, 64, .025);
+  --shadow-popover: 0 12px 30px rgb(16 24 40 / 16%);
+}

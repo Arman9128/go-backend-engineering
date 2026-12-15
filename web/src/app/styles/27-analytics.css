@@ -1,0 +1,373 @@
+/* Project analytics. One accent hue for magnitude; its lighter step is the
+   track. Status colors (critical, warning) always come with an icon and a
+   label. Text stays in text colors. */
+
+.viz-root {
+  --viz-accent: #5b67e8;
+  --viz-track: #eceefd;
+  --viz-critical: #dc3c3d;
+  --viz-warning: #b97a00;
+  --viz-text: #253247;
+  --viz-text-secondary: #7d889a;
+  --viz-grid: #e9edf3;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.viz-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.viz-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 15px 16px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.viz-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--viz-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.viz-stat strong {
+  color: var(--viz-text);
+  font-size: 26px;
+  font-weight: 750;
+  letter-spacing: -.6px;
+}
+
+.viz-stat-detail {
+  color: #98a2b3;
+  font-size: 10px;
+}
+
+.viz-stat-critical .viz-stat-label svg { color: var(--viz-critical); }
+.viz-stat-critical { box-shadow: inset 3px 0 var(--viz-critical); }
+.viz-stat-warning .viz-stat-label svg { color: var(--viz-warning); }
+.viz-stat-warning { box-shadow: inset 3px 0 #fbb315; }
+
+.viz-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1000px) {
+  .viz-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.viz-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 13px;
+  background: var(--color-surface);
+}
+
+.viz-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.viz-card-header h3 {
+  margin: 0 0 4px;
+  color: var(--viz-text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.viz-card-header p {
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-size: 10px;
+}
+
+.viz-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #e6eaf1;
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: #6b778a;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.viz-view-toggle:hover {
+  border-color: var(--color-primary-border-soft);
+  color: var(--color-primary-legacy);
+}
+
+.viz-card-body {
+  position: relative;
+  flex: 1;
+}
+
+.viz-tooltip {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, calc(-100% - 8px));
+  max-width: 260px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #182333;
+  color: var(--color-text-inverse);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgb(24 35 51 / 18%);
+  white-space: nowrap;
+}
+
+.viz-bars,
+.viz-meters {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.viz-bars li,
+.viz-meters li {
+  display: grid;
+  grid-template-columns: minmax(80px, 140px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+  padding: 0 6px;
+  border-radius: 6px;
+  outline: none;
+}
+
+.viz-bars li:hover,
+.viz-bars li:focus-visible,
+.viz-meters li:hover,
+.viz-meters li:focus-visible {
+  background: #f6f7fe;
+}
+
+.viz-bars li:focus-visible,
+.viz-meters li:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-primary-border-soft);
+}
+
+.viz-bar-label,
+.viz-meter-name,
+.viz-text-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--viz-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viz-bar-track {
+  display: flex;
+  height: 12px;
+  border-left: 1px solid var(--viz-grid);
+}
+
+.viz-bar {
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+  background: var(--viz-accent);
+}
+
+.viz-bar-value {
+  min-width: 22px;
+  color: var(--viz-text);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.viz-meter-track {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--viz-track);
+  overflow: hidden;
+}
+
+.viz-meter-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--viz-accent);
+}
+
+.viz-meter-figure {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--viz-text);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.viz-meter-overdue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--viz-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.viz-meter-overdue svg {
+  color: var(--viz-critical);
+}
+
+.viz-columns {
+  position: relative;
+  padding-left: 26px;
+}
+
+.viz-columns-max {
+  position: absolute;
+  top: 18px;
+  left: 0;
+  color: var(--viz-text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  transform: translateY(-50%);
+}
+
+.viz-columns-plot {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  /* The dashed line marks the top of the scale; the solid one the baseline. */
+  background: linear-gradient(to right, var(--viz-grid) 50%, transparent 0) 0 18px / 6px 1px repeat-x;
+}
+
+.viz-columns-plot li {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  border-radius: 6px;
+  outline: none;
+}
+
+.viz-columns-plot li:hover,
+.viz-columns-plot li:focus-visible {
+  background: #f6f7fe;
+}
+
+.viz-columns-plot li:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-primary-border-soft);
+}
+
+.viz-column-slot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 160px;
+  padding-top: 18px;
+  border-bottom: 1px solid #d5dbe5;
+}
+
+.viz-column {
+  position: relative;
+  width: min(60%, 28px);
+  border-radius: 4px 4px 0 0;
+  background: var(--viz-accent);
+}
+
+.viz-column-value {
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: 50%;
+  color: var(--viz-text);
+  font-size: 11px;
+  font-weight: 650;
+  transform: translateX(-50%);
+}
+
+.viz-column-label {
+  padding-top: 7px;
+  color: var(--viz-text-secondary);
+  font-size: 10px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.viz-table-wrap {
+  overflow-x: auto;
+}
+
+.viz-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.viz-table th,
+.viz-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid #eef1f6;
+  color: var(--viz-text);
+  text-align: left;
+}
+
+.viz-table th {
+  color: var(--viz-text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .5px;
+}
+
+.viz-table td:not(:first-child),
+.viz-table th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-note {
+  margin: 0;
+  color: var(--viz-text-secondary);
+  font-size: 12px;
+}
+
+.viz-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 1px dashed #dfe4ec;
+  border-radius: 13px;
+  color: #7d889a;
+  font-size: 12px;
+}
+
+.viz-empty p {
+  margin: 0;
+}

@@ -1,0 +1,10 @@
+/* Task creation */
+.task-create {
+  position: relative;
+}
+
+@media (max-width: 700px) {
+  .task-create {
+    align-self: flex-end;
+  }
+}
