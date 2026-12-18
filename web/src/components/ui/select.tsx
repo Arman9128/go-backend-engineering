@@ -10,6 +10,7 @@ import {
 } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons";
+import { useOutsideClick } from "@/hooks/use-outside-click";
 
 export type SelectOption<T extends string | number> = {
   value: T;
@@ -82,14 +83,7 @@ export function Select<T extends string | number>({
     isOpen && clamped >= 0 && !options[clamped].disabled ? clamped : -1;
 
   // A click outside closes the list without a change.
-  useEffect(() => {
-    if (!isOpen) return;
-    function onPointerDown(event: PointerEvent) {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    }
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [isOpen]);
+  useOutsideClick(rootRef, () => setOpen(false), isOpen);
 
   // Keep the active option visible.
   useEffect(() => {

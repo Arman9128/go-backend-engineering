@@ -10,6 +10,7 @@ import { AssigneeAvatar, assigneeLabel } from "@/components/tasks/assignee";
 import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
 import { formatDateTime } from "@/lib/format";
+import { clampPage, lastPage as lastPageOf, pageOffset } from "@/lib/pagination";
 
 // ArchiveBoard is a board the user can open, with their role on it.
 export type ArchiveBoard = {
@@ -89,7 +90,7 @@ export default function TaskArchive({
 
   const board = boards.find((item) => item.id === boardId);
   const canRestore = board !== undefined && board.role !== "viewer";
-  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const lastPage = lastPageOf(total, PAGE_SIZE);
 
   // load reads the current page. A successful load clears a restore error,
   // unless keepActionError is set: the reload right after a failed restore
@@ -102,7 +103,7 @@ export default function TaskArchive({
       try {
         const params = new URLSearchParams({
           limit: String(PAGE_SIZE),
-          offset: String((page - 1) * PAGE_SIZE),
+          offset: String(pageOffset(page, PAGE_SIZE)),
         });
         if (search !== "") params.set("q", search);
 
@@ -122,7 +123,7 @@ export default function TaskArchive({
         if (data.items.length === 0 && page > 1) {
           // Past the end (tasks were restored, or an old link): show the
           // last page that has tasks; the page change loads it.
-          setPage(Math.max(1, Math.ceil(data.total / PAGE_SIZE)));
+          setPage(lastPageOf(data.total, PAGE_SIZE));
           return;
         }
         setItems(data.items);
@@ -171,7 +172,7 @@ export default function TaskArchive({
   }
 
   function goToPage(target: number) {
-    const next = Math.min(Math.max(target, 1), lastPage);
+    const next = clampPage(target, lastPage);
     if (next === page) return;
     setActionError(null);
     setPage(next);

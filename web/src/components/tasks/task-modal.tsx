@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
@@ -26,6 +26,7 @@ import {
   type TaskPriority,
 } from "@/components/tasks/priority";
 import { Select } from "@/components/ui/select";
+import { useEscapeKey } from "@/hooks/use-escape-key";
 import { readError } from "@/lib/api-error";
 
 type ModalStatus = {
@@ -120,13 +121,9 @@ export default function TaskModal({
   const canArchive = !creating && !readOnly && onArchived !== undefined;
 
   // Escape closes the modal, unless a request is running.
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, busy]);
+  useEscapeKey(() => {
+    if (!busy) onClose();
+  });
 
   // archive moves the task to the board's archive; it can be restored from
   // the Archive page.

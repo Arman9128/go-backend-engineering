@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCheck, faPlus, faXmark } from "@fortawesome/free-solid-svg-icons";
+import { useOutsideClick } from "@/hooks/use-outside-click";
 import { readError } from "@/lib/api-error";
 
 // TaskLabel is a label as tasks and events carry it.
@@ -174,14 +175,7 @@ export function LabelPicker({
   const full = value.length >= MAX_TASK_LABELS;
 
   // A click outside closes the list.
-  useEffect(() => {
-    if (!open) return;
-    function onPointerDown(event: PointerEvent) {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    }
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  useOutsideClick(rootRef, () => setOpen(false), open);
 
   function toggle(id: number) {
     if (value.includes(id)) {

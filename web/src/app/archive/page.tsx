@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { goAPI } from "@/lib/server/go-api";
+import { parsePageParam } from "@/lib/pagination";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import TaskArchive, { type ArchiveBoard } from "@/components/archive/task-archive";
 
@@ -33,9 +34,7 @@ function single(value: SearchParam): string | undefined {
 async function ArchivePage({ searchParams }: PageProps) {
   const params = await searchParams;
   const boardParam = single(params.board);
-  const pageParam = single(params.page);
-  const requestedPage =
-    pageParam !== undefined && /^[1-9]\d{0,5}$/.test(pageParam) ? Number(pageParam) : 1;
+  const requestedPage = parsePageParam(params.page);
   const requestedSearch = (single(params.q) ?? "").trim().slice(0, MAX_SEARCH_LENGTH).trim();
 
   const cookieStore = await cookies();

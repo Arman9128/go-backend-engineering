@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { goAPI } from "@/lib/server/go-api";
+import { pageOffset, parsePageParam } from "@/lib/pagination";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import BoardsOverview from "@/components/boards/boards-overview";
 import { BOARDS_PAGE_SIZE } from "@/components/boards/boards-pagination";
@@ -36,10 +37,7 @@ type PageProps = {
 
 async function BoardsPage({ searchParams }: PageProps) {
   const { page: pageParam } = await searchParams;
-  const requestedPage =
-    typeof pageParam === "string" && /^[1-9]\d{0,5}$/.test(pageParam)
-      ? Number(pageParam)
-      : 1;
+  const requestedPage = parsePageParam(pageParam);
 
   const cookieStore = await cookies();
   const cookieHeader = cookieStore
@@ -61,7 +59,7 @@ async function BoardsPage({ searchParams }: PageProps) {
 
   const user = (await authResponse.json()) as UserResponse;
 
-  const offset = (requestedPage - 1) * BOARDS_PAGE_SIZE;
+  const offset = pageOffset(requestedPage, BOARDS_PAGE_SIZE);
   const boardsResponse = await goAPI(
     `/boards?limit=${BOARDS_PAGE_SIZE}&offset=${offset}`,
     { headers },

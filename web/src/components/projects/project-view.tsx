@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition, type FormEvent } from "react";
+import { useState, useTransition, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -14,6 +14,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import ProjectAnalyticsView from "@/components/projects/project-analytics";
 import { Select } from "@/components/ui/select";
+import { useEscapeKey } from "@/hooks/use-escape-key";
 import { readError } from "@/lib/api-error";
 import {
   type ProjectAnalytics,
@@ -51,14 +52,9 @@ export default function ProjectView({
 
   const working = busy || refreshing;
 
-  useEffect(() => {
-    if (!dialog) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !busy) setDialog(null);
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialog, busy]);
+  useEscapeKey(() => {
+    if (!busy) setDialog(null);
+  }, dialog !== null);
 
   // send runs one request and reports whether it succeeded.
   async function send(

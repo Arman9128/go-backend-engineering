@@ -32,6 +32,7 @@ import {
 } from "@/components/boards/use-board-live-updates";
 import { Select } from "@/components/ui/select";
 import { formatDate, formatDateTime } from "@/lib/format";
+import { clampPage, lastPage as lastPageOf } from "@/lib/pagination";
 
 // The task list shows tasks across columns, so it has no column position.
 type TaskItem = Omit<BoardTask, "position">;
@@ -631,8 +632,8 @@ export default function TaskLiveView({
   }
 
   function changePage(nextPage: number) {
-    const totalPages = Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE));
-    const page = Math.min(Math.max(nextPage, 1), totalPages);
+    const totalPages = lastPageOf(total, TASKS_PAGE_SIZE);
+    const page = clampPage(nextPage, totalPages);
 
     if (page === currentPageRef.current) return;
 
@@ -1266,7 +1267,7 @@ export default function TaskLiveView({
         </div>
         <div className="tasks-pagination" aria-label="Task pagination">
           <span>
-            Page {currentPage} of {Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE))}
+            Page {currentPage} of {lastPageOf(total, TASKS_PAGE_SIZE)}
           </span>
           <div className="tasks-pagination-actions">
             <button
@@ -1282,7 +1283,7 @@ export default function TaskLiveView({
               type="button"
               className="task-action-button secondary"
               onClick={() => changePage(currentPage + 1)}
-              disabled={currentPage >= Math.max(1, Math.ceil(total / TASKS_PAGE_SIZE))}
+              disabled={currentPage >= lastPageOf(total, TASKS_PAGE_SIZE)}
               aria-label="Next page"
             >
               Next

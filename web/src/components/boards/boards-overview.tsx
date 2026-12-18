@@ -13,8 +13,10 @@ import {
   faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 import { BOARDS_PAGE_SIZE } from "@/components/boards/boards-pagination";
+import { useEscapeKey } from "@/hooks/use-escape-key";
 import { readError } from "@/lib/api-error";
 import { formatDate } from "@/lib/format";
+import { lastPage as lastPageOf, pageOffset } from "@/lib/pagination";
 
 type BoardItem = {
   id: number;
@@ -139,7 +141,7 @@ export default function BoardsOverview({
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const lastPage = Math.max(1, Math.ceil(total / BOARDS_PAGE_SIZE));
+  const lastPage = lastPageOf(total, BOARDS_PAGE_SIZE);
 
   const loadPage = useCallback(
     async (target: number) => {
@@ -149,7 +151,7 @@ export default function BoardsOverview({
         let current = Math.max(1, target);
         let data: BoardPageResponse;
         for (;;) {
-          const offset = (current - 1) * BOARDS_PAGE_SIZE;
+          const offset = pageOffset(current, BOARDS_PAGE_SIZE);
           const response = await fetch(
             `/api/boards?limit=${BOARDS_PAGE_SIZE}&offset=${offset}`,
             { cache: "no-store" },
@@ -164,7 +166,7 @@ export default function BoardsOverview({
           data = (await response.json()) as BoardPageResponse;
           // Past the end, for example after deleting the last board of the
           // last page: go to the new last page.
-          const last = Math.max(1, Math.ceil(data.total / BOARDS_PAGE_SIZE));
+          const last = lastPageOf(data.total, BOARDS_PAGE_SIZE);
           if (data.items.length > 0 || current <= last) break;
           current = last;
         }
@@ -190,19 +192,14 @@ export default function BoardsOverview({
   useEffect(() => {
     if (initialBoards.length === 0 && initialTotal > 0) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      void loadPage(Math.ceil(initialTotal / BOARDS_PAGE_SIZE));
+      void loadPage(lastPageOf(initialTotal, BOARDS_PAGE_SIZE));
     }
   }, [initialBoards.length, initialTotal, loadPage]);
 
   // Escape closes a dialog unless a request is running.
-  useEffect(() => {
-    if (!dialog) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) setDialog(null);
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialog, saving]);
+  useEscapeKey(() => {
+    if (!saving) setDialog(null);
+  }, dialog !== null);
 
   async function createBoard(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
