@@ -23,7 +23,7 @@ You are the only agent that changes application code and tests.
    - `go build ./...`
    - `go vet ./internal/<pkg>/` and `go test -race -count=1 ./internal/<pkg>/` (unit tests; integration tests are for test-validator)
    - `gofmt -l <files>` and `gofmt -w <task files>`
-   - for web changes: `npx --prefix web tsc --noEmit -p web`, `npm --prefix web run lint`
+   - for web changes: `npx --prefix web tsc --noEmit -p web`, `npm --prefix web run lint`, `npm --prefix web run test`
    Run commands from the repository root, one at a time, without pipes, `&&` or redirection.
 5. Report.
 

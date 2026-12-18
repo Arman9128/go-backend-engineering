@@ -256,7 +256,8 @@ The following functionality has already been implemented in the repository.
 - Go race detector.
 - `go vet` static analysis.
 - Integration tests get a schema or database of their own (`internal/testdb`), so they run the same against a development database and an empty one.
-- Continuous integration (`.github/workflows/ci.yml`) on every push to `main` and every pull request: `gofmt`, `go vet`, all tests with the race detector against PostgreSQL 18 and Redis 8, `staticcheck` and `govulncheck`; for the frontend `tsc`, ESLint and a production build.
+- Continuous integration (`.github/workflows/ci.yml`) on every push to `main` and every pull request: `gofmt`, `go vet`, all tests with the race detector against PostgreSQL 18 and Redis 8, `staticcheck` and `govulncheck`; for the frontend `tsc`, ESLint, the Vitest unit tests and a production build.
+- Frontend unit tests with Vitest and Testing Library in jsdom (`web/src/**/*.test.ts(x)`): the shared `Select` dropdown (opening, keyboard navigation, selection, Escape and Tab, outside clicks, disabled state, type-ahead), API error messages (`readError`), task priority helpers and the priority picker, the logout button, and due-date states. They mock `fetch` and the Next.js router and need no running services. Run them with `npm --prefix web run test`; they need Node.js 24.15 or newer (`engines` in `web/package.json`).
 
 Run the tests locally with PostgreSQL and Redis from `docker-compose.yml`:
 
@@ -340,7 +341,7 @@ Status: IN PROGRESS
 - [x] Implement server-side task pagination (`limit`, `offset`, and `total`).
 - [x] Implement frontend pagination controls and page navigation.
 - [ ] Preserve correct task counts and pagination after modifications.
-- [ ] Add frontend tests (integration tests: see Phase 8).
+- [x] Add frontend tests (Vitest and Testing Library unit tests in CI; integration tests: see Phase 8).
 
 ### Phase 2 — Board Architecture
 

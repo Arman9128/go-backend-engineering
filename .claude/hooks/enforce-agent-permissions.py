@@ -315,7 +315,7 @@ def gofmt_ok(role, args):
 
 def web_ok(name, args):
     if name == "npm":
-        return args in (["--prefix", "web", "run", "lint"], ["--prefix", "web", "run", "build"])
+        return args in (["--prefix", "web", "run", "lint"], ["--prefix", "web", "run", "build"], ["--prefix", "web", "run", "test"])
     if name == "npx":
         # -p web: npx runs tsc from the repository root, which has no tsconfig.
         return args == ["--prefix", "web", "tsc", "--noEmit", "-p", "web"]

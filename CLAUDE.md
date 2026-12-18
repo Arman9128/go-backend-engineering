@@ -25,9 +25,9 @@ Instructions in this file and in `.claude/agents/` describe intent; the hook is 
 |---|---|---|---|
 | Orchestrator (main session) | `.claude/workflow/`, `docs/agent-workflow/` | read-only `ls/cat/head/tail/wc/grep`; read-only git; `git add/commit/push` with user confirmation | always |
 | spec-planner | nothing | nothing | M and L tasks |
-| full-stack-developer | the active task's `allowed_paths` (README.md only when listed) | `go build/vet/test` (unit), `gofmt -l`, `gofmt -w` on task files, web `tsc`/`lint` | implementation |
+| full-stack-developer | the active task's `allowed_paths` (README.md only when listed) | `go build/vet/test` (unit), `gofmt -l`, `gofmt -w` on task files, web `tsc`/`lint`/`test` | implementation |
 | code-reviewer | nothing | read-only git | M and L tasks; S when the user asks |
-| test-validator | nothing | `go vet/test`, `scripts/integration-test.sh`, `gofmt -l`, `staticcheck`, `govulncheck`, web lint/build/tsc, hook tests | every task |
+| test-validator | nothing | `go vet/test`, `scripts/integration-test.sh`, `gofmt -l`, `staticcheck`, `govulncheck`, web lint/build/tsc/test, hook tests | every task |
 | security-auditor | nothing | nothing | L tasks touching auth, sessions, tokens, rate limits, invitations, secrets |
 | architecture-reviewer | nothing | nothing | L tasks touching migrations, events, public APIs, component boundaries |
 | documentation-guardian | the active task's `docs_paths` | nothing | optional, for documentation-only work |
@@ -53,6 +53,8 @@ The user decides at these points, and only these, unless something unexpected co
 3. **Result and commit.** The Orchestrator reports what changed, review findings, the exact validation results, and remaining risks, then asks whether to commit and push. Commit and push each need the user's confirmation in the hook prompt.
 
 Between checkpoints the Orchestrator moves on by itself: developer → review/validation → fixes → re-validation. Review or validation failures go back to the developer within the approved scope, up to two rounds; after that, stop and ask the user.
+
+When a task changes frontend tests, `web/package.json` scripts or the Vitest configuration, run test-validator only after code-reviewer has approved the diff, not in parallel: `npm --prefix web run test` executes code the developer wrote.
 
 ## 6. Workflow records
 
@@ -109,6 +111,7 @@ go test -race -count=1 ./...
 scripts/integration-test.sh ./cmd/... ./internal/...      # needs the Postgres and Redis containers
 gofmt -l cmd internal
 npm --prefix web run lint
+npm --prefix web run test
 npx --prefix web tsc --noEmit -p web
 npm --prefix web run build
 python3 -m unittest discover -s .claude/hooks/tests

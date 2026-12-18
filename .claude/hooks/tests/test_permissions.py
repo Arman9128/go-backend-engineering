@@ -205,6 +205,9 @@ class GitTests(HookTestCase):
     def test_reviewer_cannot_commit(self):
         self.assertEqual(self.bash("code-reviewer", "git add internal/x.go"), "deny")
 
+    def test_reviewer_cannot_run_frontend_tests(self):
+        self.assertEqual(self.bash("code-reviewer", "npm --prefix web run test"), "deny")
+
     def test_add_asks_with_explicit_paths(self):
         self.assertEqual(self.bash("orchestrator", "git add internal/x.go README.md"), "ask")
 
@@ -263,7 +266,7 @@ class DeveloperShellTests(HookTestCase):
     def test_build_vet_and_unit_tests(self):
         for command in ("go build ./...", "go vet ./internal/tasks/", "go test ./internal/tasks/",
                         "go test -race -count=1 -run TestX ./internal/tasks/...", "gofmt -l internal/tasks/service.go",
-                        "npx --prefix web tsc --noEmit -p web", "npm --prefix web run lint"):
+                        "npx --prefix web tsc --noEmit -p web", "npm --prefix web run lint", "npm --prefix web run test"):
             with self.subTest(command=command):
                 self.assertIsNone(self.bash("full-stack-developer", command))
 
@@ -276,7 +279,10 @@ class DeveloperShellTests(HookTestCase):
         for command in ("python3 -c 'print(1)'", "go run ./cmd/api", "go test -exec sh ./...",
                         "scripts/integration-test.sh ./...",
                         # Without -p web, tsc runs from the root and checks nothing.
-                        "npx --prefix web tsc --noEmit"):
+                        "npx --prefix web tsc --noEmit",
+                        # Only the plain test script: no watch mode, no other runners, no installs.
+                        "npm --prefix web run test -- --watch", "npx --prefix web vitest run", "npm --prefix web install",
+                        "npm --prefix web run test:watch", "npm --prefix web test"):
             with self.subTest(command=command):
                 self.assertEqual(self.bash("full-stack-developer", command), "deny")
 
@@ -287,7 +293,7 @@ class ValidatorTests(HookTestCase):
                         "POSTGRES_INTEGRATION=1 REDIS_INTEGRATION=1 go test -race -count=1 ./...",
                         "scripts/integration-test.sh ./cmd/... ./internal/...",
                         "./scripts/integration-test.sh -v -run TestListen ./internal/outbox/",
-                        "gofmt -l cmd internal", "staticcheck ./...", "npm --prefix web run build",
+                        "gofmt -l cmd internal", "staticcheck ./...", "npm --prefix web run build", "npm --prefix web run test",
                         "python3 -m unittest discover -s .claude/hooks/tests"):
             with self.subTest(command=command):
                 self.assertIsNone(self.bash("test-validator", command))
