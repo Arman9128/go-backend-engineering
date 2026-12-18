@@ -11,6 +11,7 @@ import {
   type TaskCommentsChangedDetail,
 } from "@/components/boards/use-board-live-updates";
 import { readError } from "@/lib/api-error";
+import { formatDateTime } from "@/lib/format";
 
 type TaskComment = {
   id: number;
@@ -40,13 +41,6 @@ type TaskCommentsProps = {
   // Board owners and admins may delete any comment.
   canModerate: boolean;
 };
-
-function formatTime(value: string): string {
-  return new Date(value).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
 
 /**
  * TaskComments lists a task's comments, oldest first, and lets members add
@@ -277,9 +271,9 @@ export default function TaskComments({
                   <strong>
                     {comment.author ? assigneeLabel(comment.author) : "Deleted user"}
                   </strong>
-                  <time dateTime={comment.created_at}>{formatTime(comment.created_at)}</time>
+                  <time dateTime={comment.created_at}>{formatDateTime(comment.created_at)}</time>
                   {comment.updated_at !== comment.created_at && (
-                    <span className="muted-text" title={formatTime(comment.updated_at)}>
+                    <span className="muted-text" title={formatDateTime(comment.updated_at)}>
                       (edited)
                     </span>
                   )}

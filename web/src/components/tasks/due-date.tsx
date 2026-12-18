@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCalendarDay } from "@fortawesome/free-solid-svg-icons";
+import { formatDay } from "@/lib/format";
 
 // localDay formats a date as the "YYYY-MM-DD" day in the browser's time zone.
 function localDay(date: Date): string {
@@ -37,12 +38,7 @@ export function dueState(dueDate: string, today: string | null): DueState {
 }
 
 export function formatDueDate(dueDate: string, withYear = false): string {
-  const [year, month, day] = dueDate.split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(withYear ? { year: "numeric" } : {}),
-  });
+  return formatDay(dueDate, { withYear });
 }
 
 /**

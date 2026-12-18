@@ -12,16 +12,7 @@ import {
 } from "@/components/charts/chart-kit";
 import { PriorityIcon, priorities } from "@/components/tasks/priority";
 import type { ProjectAnalytics } from "@/components/projects/types";
-
-const weekFormat = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
-
-function formatWeek(weekStart: string) {
-  return weekFormat.format(new Date(`${weekStart}T00:00:00Z`));
-}
+import { formatDay } from "@/lib/format";
 
 /**
  * ProjectAnalyticsView summarises the tasks on the project's boards that the
@@ -217,7 +208,7 @@ export default function ProjectAnalyticsView({ analytics }: { analytics: Project
               <tbody>
                 {weeks.map((week) => (
                   <tr key={week.week_start}>
-                    <td>{formatWeek(week.week_start)}</td>
+                    <td>{formatDay(week.week_start)}</td>
                     <td>{week.count}</td>
                   </tr>
                 ))}
@@ -229,9 +220,9 @@ export default function ProjectAnalyticsView({ analytics }: { analytics: Project
             <ColumnChart
               columns={weeks.map((week) => ({
                 key: week.week_start,
-                label: formatWeek(week.week_start),
+                label: formatDay(week.week_start),
                 value: week.count,
-                tip: `Week of ${formatWeek(week.week_start)}: ${plural(week.count, "task")} created`,
+                tip: `Week of ${formatDay(week.week_start)}: ${plural(week.count, "task")} created`,
               }))}
               // Only the busiest and the current week are labelled.
               labelled={(index) => index === busiest || index === weeks.length - 1}

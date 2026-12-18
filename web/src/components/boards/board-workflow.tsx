@@ -7,6 +7,7 @@ import { faArrowLeft, faArrowRight, faXmark } from "@fortawesome/free-solid-svg-
 import type { BoardStatus } from "@/components/boards/use-board-live-updates";
 import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
+import { formatDateTime } from "@/lib/format";
 
 // The API allows at most this many statuses on one board.
 const MAX_STATUSES = 20;
@@ -272,7 +273,7 @@ function WorkflowHistory({ boardId, statuses, reloadToken }: WorkflowHistoryProp
                 {describeChange(entry, statuses)}
               </span>
               <time dateTime={entry.created_at}>
-                {new Date(entry.created_at).toLocaleString()}
+                {formatDateTime(entry.created_at)}
               </time>
             </li>
           ))}

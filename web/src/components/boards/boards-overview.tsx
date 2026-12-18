@@ -14,6 +14,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons";
 import { BOARDS_PAGE_SIZE } from "@/components/boards/boards-pagination";
 import { readError } from "@/lib/api-error";
+import { formatDate } from "@/lib/format";
 
 type BoardItem = {
   id: number;
@@ -95,18 +96,6 @@ type BoardPageResponse = {
 };
 
 type Dialog = { kind: "rename" | "delete"; board: BoardItem } | null;
-
-function formatDate(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) return "Recently updated";
-
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-}
 
 // pageNumbers returns the pages to offer: the first, the last, and those
 // around the current one, with null for each gap.
@@ -443,7 +432,7 @@ export default function BoardsOverview({
                   </div>
 
                   <span className="board-updated">
-                    Updated {formatDate(board.updated_at)}
+                    Updated {formatDate(board.updated_at, "Recently updated")}
                   </span>
                 </div>
               </article>

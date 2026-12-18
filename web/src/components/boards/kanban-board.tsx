@@ -30,6 +30,7 @@ import {
   faPlus,
 } from "@fortawesome/free-solid-svg-icons";
 import { readError } from "@/lib/api-error";
+import { formatDate } from "@/lib/format";
 
 type BoardItem = {
   id: number;
@@ -134,20 +135,6 @@ function AddIcon() {
       <path d="M10 4v12M4 10h12" />
     </svg>
   );
-}
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Recently created";
-  }
-
-  return new Intl.DateTimeFormat("en", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
 }
 
 // How long a move that hit a conflict waits for the teammate's events
@@ -683,7 +670,7 @@ export default function KanbanBoard({
                       )}
 
                       <footer className="kanban-task-card-footer">
-                        <span>{formatDate(task.created_at)}</span>
+                        <span>{formatDate(task.created_at, "Recently created")}</span>
                         {task.due_date && (
                           <DueDateBadge dueDate={task.due_date} done={doneColumn} />
                         )}

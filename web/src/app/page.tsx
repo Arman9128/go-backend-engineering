@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { goAPI } from "@/lib/server/go-api";
+import { formatLongDate } from "@/lib/format";
 import TaskLiveView from "@/components/tasks/task-live-view";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import type {
@@ -137,12 +138,7 @@ async function Dashboard() {
       <section className="welcome-row">
         <div>
           <div className="eyebrow">
-            {new Intl.DateTimeFormat("en-US", {
-              weekday: "long",
-              month: "long",
-              day: "numeric",
-              year: "numeric",
-            }).format(new Date()).toUpperCase()}
+            {formatLongDate(new Date()).toUpperCase()}
           </div>
           <h1>Welcome back, {user.name} <span>✦</span></h1>
           <p className="page-subtitle">

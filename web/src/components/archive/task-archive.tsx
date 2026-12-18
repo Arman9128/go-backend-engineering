@@ -9,6 +9,7 @@ import type {
 import { AssigneeAvatar, assigneeLabel } from "@/components/tasks/assignee";
 import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
+import { formatDateTime } from "@/lib/format";
 
 // ArchiveBoard is a board the user can open, with their role on it.
 export type ArchiveBoard = {
@@ -38,20 +39,6 @@ const PAGE_SIZE = 20;
 const SEARCH_DELAY_MS = 300;
 // The API accepts search terms of at most this many characters.
 const MAX_SEARCH_LENGTH = 200;
-
-const archivedAtFormat = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "2-digit",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
-function formatArchivedAt(value: string | null): string {
-  if (value === null) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : archivedAtFormat.format(date);
-}
 
 // archiveURL is the page's address for a board, page and search term, so a
 // reload or a shared link shows the same list.
@@ -331,7 +318,7 @@ export default function TaskArchive({
                         </td>
                         <td className="date-cell">
                           <time dateTime={task.archived_at ?? undefined}>
-                            {formatArchivedAt(task.archived_at)}
+                            {formatDateTime(task.archived_at)}
                           </time>
                         </td>
                         {canRestore && (

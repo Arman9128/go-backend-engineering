@@ -6,6 +6,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faXmark } from "@fortawesome/free-solid-svg-icons";
 import { Select } from "@/components/ui/select";
 import { readError } from "@/lib/api-error";
+import { formatDateTime } from "@/lib/format";
 
 export type BoardRole = "owner" | "editor" | "viewer" | "admin";
 type AssignableRole = "editor" | "viewer";
@@ -31,13 +32,6 @@ type BoardInvitation = {
   created_at: string;
   expires_at: string;
 };
-
-const invitationDate = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
 
 type BoardMembersProps = {
   boardId: number;
@@ -373,7 +367,7 @@ export default function BoardMembers({
                       {roleLabels[invitation.role]} ·{" "}
                       {expired
                         ? "link expired"
-                        : `expires ${invitationDate.format(new Date(invitation.expires_at))}`}
+                        : `expires ${formatDateTime(invitation.expires_at)}`}
                     </span>
                   </div>
                   <button

@@ -31,6 +31,7 @@ import {
   type TaskAssignee,
 } from "@/components/boards/use-board-live-updates";
 import { Select } from "@/components/ui/select";
+import { formatDate, formatDateTime } from "@/lib/format";
 
 // The task list shows tasks across columns, so it has no column position.
 type TaskItem = Omit<BoardTask, "position">;
@@ -1175,7 +1176,7 @@ export default function TaskLiveView({
                         )}
                       </td>
                       <td className="date-cell">
-                        {new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric" }).format(new Date(task.created_at))}
+                        {formatDate(task.created_at)}
                       </td>
                       <td>
                         <div className="task-actions">
@@ -1244,13 +1245,7 @@ export default function TaskLiveView({
                                           : "System"}
                                       </span>
                                       <time dateTime={activity.created_at}>
-                                        {new Intl.DateTimeFormat("en-US", {
-                                          month: "short",
-                                          day: "2-digit",
-                                          year: "numeric",
-                                          hour: "2-digit",
-                                          minute: "2-digit",
-                                        }).format(new Date(activity.created_at))}
+                                        {formatDateTime(activity.created_at)}
                                       </time>
                                     </div>
                                     <p>{activityDescription(activity)}</p>

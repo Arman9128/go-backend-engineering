@@ -22,6 +22,7 @@ import {
 } from "@/components/charts/chart-kit";
 import type { JobSnapshot } from "@/components/jobs/types";
 import { readError } from "@/lib/api-error";
+import { formatDateTime, formatTime } from "@/lib/format";
 
 const REFRESH_MS = 5000;
 
@@ -51,30 +52,6 @@ function formatDuration(ms: number | null): string {
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
   if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
   return `${(ms / 3_600_000).toFixed(1)} h`;
-}
-
-const timeFormat = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-});
-
-const dateTimeFormat = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
-const hourFormat = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
-function formatDateTime(value: string | null): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : dateTimeFormat.format(date);
 }
 
 // Stage is one step of the pipeline with its health and key figures.
@@ -264,7 +241,7 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
         <div className="jobs-refresh">
           <span>
             {paused ? "Paused" : `Every ${REFRESH_MS / 1000} s`} · updated{" "}
-            {timeFormat.format(new Date(snapshot.generated_at))}
+            {formatTime(snapshot.generated_at, { seconds: true })}
           </span>
           <button type="button" onClick={() => setPaused((value) => !value)} aria-pressed={paused}>
             <FontAwesomeIcon icon={paused ? faPlay : faPause} />
@@ -383,16 +360,13 @@ export default function JobsDashboard({ initialSnapshot }: { initialSnapshot: Jo
           >
             {({ handlers }) => (
               <ColumnChart
-                columns={hours.map((hour, index) => {
-                  const start = new Date(hour.hour);
-                  return {
-                    key: hour.hour,
-                    // Every sixth hour is named; the rest only in tooltips.
-                    label: index % 6 === 0 ? hourFormat.format(start) : "",
-                    value: hour.created,
-                    tip: `${formatDateTime(hour.hour)}: ${plural(hour.created, "event")} created, ${hour.published} published`,
-                  };
-                })}
+                columns={hours.map((hour, index) => ({
+                  key: hour.hour,
+                  // Every sixth hour is named; the rest only in tooltips.
+                  label: index % 6 === 0 ? formatTime(hour.hour) : "",
+                  value: hour.created,
+                  tip: `${formatDateTime(hour.hour)}: ${plural(hour.created, "event")} created, ${hour.published} published`,
+                }))}
                 labelled={(index) => index === busiestHour || index === hours.length - 1}
                 handlers={handlers}
               />

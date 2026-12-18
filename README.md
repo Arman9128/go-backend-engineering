@@ -241,6 +241,7 @@ The following functionality has already been implemented in the repository.
 - Real-time task updates.
 - Responsive dashboard interface.
 - Design tokens (CSS custom properties for colours, radii and shadows) in `web/src/app/styles/01-tokens.css`; `web/src/app/globals.css` imports Tailwind and the ordered style partials in `web/src/app/styles/`.
+- Dates and times are formatted in one en-US style through `web/src/lib/format.ts`: "Dec 8, 2026", "Dec 8, 2026, 2:05 PM" (always with the year), "2:05 PM". Client components use the browser's local time, the server-rendered dashboard date uses the server's time zone, and calendar days such as due dates and analytics weeks ("Dec 8") are read as UTC days, so they show the same day in every time zone.
 
 ### Testing and Quality
 
@@ -257,7 +258,7 @@ The following functionality has already been implemented in the repository.
 - `go vet` static analysis.
 - Integration tests get a schema or database of their own (`internal/testdb`), so they run the same against a development database and an empty one.
 - Continuous integration (`.github/workflows/ci.yml`) on every push to `main` and every pull request: `gofmt`, `go vet`, all tests with the race detector against PostgreSQL 18 and Redis 8, `staticcheck` and `govulncheck`; for the frontend `tsc`, ESLint, the Vitest unit tests and a production build.
-- Frontend unit tests with Vitest and Testing Library in jsdom (`web/src/**/*.test.ts(x)`): the shared `Select` dropdown (opening, keyboard navigation, selection, Escape and Tab, outside clicks, disabled state, type-ahead), API error messages (`readError`), task priority helpers and the priority picker, the logout button, and due-date states. They mock `fetch` and the Next.js router and need no running services. Run them with `npm --prefix web run test`; they need Node.js 24.15 or newer (`engines` in `web/package.json`).
+- Frontend unit tests with Vitest and Testing Library in jsdom (`web/src/**/*.test.ts(x)`): the shared `Select` dropdown (opening, keyboard navigation, selection, Escape and Tab, outside clicks, disabled state, type-ahead), API error messages (`readError`), task priority helpers and the priority picker, the logout button, due-date states, and the date formatters (`web/src/lib/format.ts`). They mock `fetch` and the Next.js router and need no running services. Run them with `npm --prefix web run test`; they need Node.js 24.15 or newer (`engines` in `web/package.json`).
 
 Run the tests locally with PostgreSQL and Redis from `docker-compose.yml`:
 
